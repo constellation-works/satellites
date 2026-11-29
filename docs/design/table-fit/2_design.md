@@ -13,7 +13,7 @@ summary: How a cw-cli table shares width between prose columns, drops optional c
 
 This document describes four additions to `cw-cli`. None is built. They change only what a table looks like on a terminal: with no width nothing is cut, dropped or left out, and tab-separated and JSON output are untouched. The reasons are in the [overview](1_overview.md).
 
-The operator approved a first version on 2026-11-29. A review then found three points that version got wrong or left open: the drop order (section 2), the readable width (section 2) and the last resort (section 4). Those three are marked and wait for the operator. The rest is the approved design with its open wording closed.
+The operator approved a first version on 2026-11-29. A review then found three points that version got wrong or left open: the drop order (section 2), the readable width (section 2) and the last resort (section 4). All three are marked. The operator approved the drop order on 2026-11-29, so no table is reordered to control what it loses; the other two wait. The rest is the approved design with its open wording closed.
 
 ## 1. Sharing the shortfall
 
@@ -34,7 +34,7 @@ A table with one truncatable column fits exactly as it does today.
 
 ## 2. Optional columns
 
-`Column::optional(order)` marks a column the program can leave out, and says when: columns are left out in ascending `order`, and two with the same `order` go rightmost first. It combines with `right()` and `truncatable()`. *Changed after review, waits for the operator: the approved version dropped rightmost first with no stated order, which put a table's column order in charge of what a reader loses.*
+`Column::optional(order)` marks a column the program can leave out, and says when: columns are left out in ascending `order`, and two with the same `order` go rightmost first. It combines with `right()` and `truncatable()`. *Changed after review and approved by the operator on 2026-11-29: the first version dropped rightmost first with no stated order, which put a table's column order in charge of what a reader loses.*
 
 - **When.** After the cap is found, if it is below the readable width and it cuts some column, the next optional column is left out and the cap is found again. This repeats until the cap reaches the readable width, nothing is cut, or no optional column is left.
 - **The readable width is 20 columns.** *Changed after review, waits for the operator: the approved version said 24. Twenty is what the one shipped table that already does this reserves for its prose.*

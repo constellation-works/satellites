@@ -11,7 +11,7 @@ summary: Why cut columns share one cap, why optional columns go at a readable wi
 
 # Table fit — Decisions
 
-The operator approved the first, second and last entries with the first version of the [design](2_design.md) on 2026-11-29. A review changed one number in the second and added the third and fourth, which wait for the operator. None is built.
+The operator approved the first, second and last entries with the first version of the [design](2_design.md) on 2026-11-29. A review changed one number in the second, which waits for the operator, and added the third and fourth. The operator approved the third on 2026-11-29; the fourth waits. None is built.
 
 ## Cut columns share one cap
 
@@ -50,7 +50,7 @@ Optional columns are left out while the cap is below 20 columns, the room the on
 
 ## A program states the order optional columns go in
 
-**Recorded:** 2026-11 · changed after review, waits for the operator
+**Recorded:** 2026-11 · changed after review, approved by the operator on 2026-11-29, not built
 
 ### Context
 

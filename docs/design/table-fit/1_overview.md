@@ -13,7 +13,7 @@ summary: The cw-cli table shares a narrow terminal fairly between prose columns,
 
 # Table fit — Overview
 
-The operator approved a first version of this design on 2026-11-29. A review found three points to change, which wait for the operator ([design](2_design.md)). Nothing is built yet. `cw-cli` already fits a table to the terminal by cutting the columns a program marks truncatable. This adds the three fit rules it lacks and one text helper, so every command line built on the kit gets them at once. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
+The operator approved a first version of this design on 2026-11-29. A review found three points to change ([design](2_design.md)). The operator approved the first, the stated drop order, on 2026-11-29; the other two wait. Nothing is built yet. `cw-cli` already fits a table to the terminal by cutting the columns a program marks truncatable. This adds the three fit rules it lacks and one text helper, so every command line built on the kit gets them at once. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 
