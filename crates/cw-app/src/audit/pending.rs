@@ -1,5 +1,6 @@
 //! The record of one command between its start and its outcome.
 
+use super::instruction::Instruction;
 use super::itemized::Live;
 use super::line::{Phase, Record, Status};
 use super::log::AuditLog;
@@ -78,6 +79,8 @@ impl Pending {
             command: meta.command().to_owned(),
             status: Status::Unknown,
             target: subject,
+            instruction_session: None,
+            instruction_message: None,
             error_code: None,
             duration_ms: None,
         };
@@ -97,14 +100,21 @@ impl Pending {
 
     /// Record how the command ended: on success the record it acted on, if
     /// it names one (otherwise the started line's subject stays); on failure
-    /// the stable error code, with the subject kept beside it.
-    pub(crate) fn mark(&mut self, result: std::result::Result<Option<String>, &'static str>) {
+    /// the stable error code, with the subject kept beside it. Either outcome
+    /// keeps the instruction IDs noted during the run.
+    pub(crate) fn mark(
+        &mut self,
+        result: std::result::Result<Option<String>, &'static str>,
+        instruction: Instruction,
+    ) {
         let Some(Owed::Single(entry)) = self.entry.as_mut() else {
             return;
         };
         let record = &mut entry.record;
         record.duration_ms =
             Some(u64::try_from(entry.started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        record.instruction_session = instruction.session;
+        record.instruction_message = instruction.message;
         match result {
             Ok(target) => {
                 record.status = Status::Success;

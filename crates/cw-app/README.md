@@ -77,7 +77,7 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   commit. `cw_app::testing::exec_admitting(runtime, origin, command, wrote)` runs the command
   and panics when it is itemized, returned `Ok`, admitted nothing, and `wrote()` says the
   store changed.
-- No format change: each item is an ordinary started and outcome pair, and `AuditLog::read`
+- Each item is an ordinary started and outcome pair, and `AuditLog::read`
   pairs them by id. The started lines precede the commit rather than the run; the guarantee
   is the same: no committed write lacks its audit line, and a failed start append refuses
   the write.
@@ -85,11 +85,12 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
 ## The audit log
 
 - **Identifiers only.** A line holds the time, surface, self-reported actor, host `euid`,
-  command name, status, target, stable error code and duration: never an argument value or an
-  error message. The self-reported actor is the client's claim, recorded only when it is an
+  command name, status, target, `instruction_session`, `instruction_message`, stable error code
+  and duration. The self-reported actor is the client's claim, recorded only when it is an
   identifier (at most 64 bytes of ASCII letters, digits and `.` `_` `-` `@` `+` `:` `/`), else
-  as `<invalid>`. The target is the app's, under the same rule (at most 128 bytes), else
-  `<invalid>`.
+  as `<invalid>`. The target and both instruction IDs use the same rule with a 128-byte limit.
+  A missing ID is `null`. Supply resolved IDs only and keep instruction text, argument values
+  and error messages out of the log.
 - **Host identity.** Each line records `euid`, the effective user ID of the process that
   wrote it, stamped at write time: a value a caller passes in is replaced. It sits beside
   `self_reported_actor`, which is a claim and never identity. `euid` names the account the
@@ -103,31 +104,35 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   still name their record. On success `App::target(outcome)` wins when it names a record
   (a newly created id); otherwise the subject stays. Return a resolved id, never the selector
   the user typed.
+- **The instruction is known during the run.** A single-record command calls
+  `ctx.audit().instruction_session(id)` once it resolves the session and
+  `ctx.audit().instruction_message(id)` once it finds the message. The notes go on the
+  outcome line on success or refusal. Its started line has neither ID. Read-only and
+  detached contexts ignore notes. An item supplies the IDs via
+  `Item::on_instruction(session, message)`, and both of its lines carry them.
 - **Its own lock.** Appends go through `cw_fs::append` under `<root>/.audit.lock`, never a
   program's own lock, so a command that timed out on that lock still records its failure.
 - **Write-ahead.** A started append failure stops the command. An outcome append failure
   returns a warning and preserves the command's result. The reader pairs lines by ID and
   returns one record per command in start order. A start with no outcome has `Status::Unknown`
   and no duration. A completed record reports its duration in `Record::duration_ms` as `Some`.
-- **Versioned.** Format 5 names the claim `self_reported_actor` (format 4 wrote it as `actor`)
-  and adds `euid`. Format 4 adds `phase`, with `started` and `outcome` lines sharing an `id`.
-  Formats 1 through 4 upgrade through their declared steps; direct `AuditLog::append` calls
+- **Versioned.** Format 6 adds `instruction_session` and `instruction_message`. Format 5
+  names the claim `self_reported_actor` (format 4 wrote it as `actor`) and adds `euid`.
+  Format 4 adds `phase`, with `started` and `outcome` lines sharing an `id`.
+  Formats 1 through 5 upgrade through their declared steps. Direct `AuditLog::append` calls
   are written in the newest format. A newer line is refused in its place while other lines
   are read. A torn last line is left out by the reader and closed with a line break by the
   next append. An append reads the last 64 KiB under the lock and refuses a log whose newest
   readable format is newer than this build or cannot be found in a tail cut from a longer log.
-- **Existing logs.** A line in formats 1 through 4 reads as before, with its claim under the
-  new name: `actor` reads as `self_reported_actor`, and `euid` reads as `None`, because no
-  host identity was recorded for it. Nothing is rewritten; new lines are appended to the same
-  file in format 5. A build that writes format 4 refuses to append once the log's newest
-  readable line is format 5, and it reads a format 5 line as `NewerFormat`, so it never mixes
-  its lines into the log. `Record::actor` is now `Record::self_reported_actor`, a rename of a
-  public field: a reader that names `actor` must change.
+- **Existing logs.** Lines in formats 1 through 5 read with both instruction IDs absent.
+  In formats 1 through 4, `actor` reads as `self_reported_actor` and `euid` reads as `None`.
+  New lines are appended to the same file in format 6. A build that writes format 5 refuses
+  to append once the log's newest readable line is format 6 and reads a format 6 line as
+  `NewerFormat`. Code that used `Record::actor` now uses `Record::self_reported_actor`.
 
 For the next `rust-cli-template` pin, account for `Status::Unknown`, the optional
-`Record::duration_ms`, `Record::self_reported_actor` and `Record::euid` in readers. Builds
-that write format 3 refuse to append once the log contains a format 4 line as its newest
-readable line; builds that write format 4 refuse once it contains a format 5 line.
+`Record::duration_ms`, `Record::self_reported_actor`, `Record::euid`,
+`Record::instruction_session` and `Record::instruction_message` in readers.
 
 Read the log back using only `cw_app` paths, including its byte cap:
 

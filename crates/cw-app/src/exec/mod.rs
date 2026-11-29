@@ -17,7 +17,7 @@ pub use context::{Ctx, Runtime};
 pub use finished::Finished;
 pub use origin::{Origin, Surface};
 
-use crate::audit::{AuditHandle, AuditMeta, Live, Pending};
+use crate::audit::{AuditHandle, AuditMeta, InstructionNotes, Live, Pending};
 
 /// Run `command` of app `A` against `runtime`, for the client `origin`.
 ///
@@ -78,11 +78,16 @@ fn exec_single<A: App>(
         Ok(audit) => audit,
         Err(error) => return Finished::new(Err(error), Pending::none()),
     };
+    let notes = InstructionNotes::default();
+    let ctx = runtime.ctx_with(origin, AuditHandle::single(&notes));
     let result = A::run(&ctx, command).map_err(Into::into);
     // The target and the subject exist for the audit line alone: a read-only
     // command's outcome is never handed to `A::target`, nor the command to
     // `A::subject`.
-    audit.mark(result.as_ref().map(A::target).map_err(cw_base::Error::code));
+    audit.mark(
+        result.as_ref().map(A::target).map_err(cw_base::Error::code),
+        notes.into_inner(),
+    );
     Finished::new(result, audit)
 }
 

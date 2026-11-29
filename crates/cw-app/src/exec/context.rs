@@ -85,8 +85,7 @@ impl<S> Runtime<S> {
         Ctx::new(&self.state, self.clock, origin)
     }
 
-    /// The context [`super::exec()`] runs a command in, with `audit` as the
-    /// handle through which an itemized command admits its items.
+    /// The context [`super::exec()`] runs a command in, with its audit handle.
     pub(super) fn ctx_with<'a>(&'a self, origin: &'a Origin, audit: AuditHandle<'a>) -> Ctx<'a, S> {
         Ctx {
             audit,
@@ -109,7 +108,8 @@ pub struct Ctx<'a, S> {
 impl<'a, S> Ctx<'a, S> {
     /// A context over `state`, reading the time from `clock`, for `origin`.
     /// A test of one command builds it directly; its audit handle is
-    /// detached ([`AuditHandle::admit`] writes nothing and succeeds).
+    /// detached ([`AuditHandle::admit`] writes nothing and succeeds, and
+    /// instruction notes have no effect).
     #[must_use]
     pub fn new(state: &'a S, clock: Clock, origin: &'a Origin) -> Self {
         Self {
@@ -150,9 +150,11 @@ impl<'a, S> Ctx<'a, S> {
         self.origin.actor()
     }
 
-    /// How an itemized command admits its items: call
+    /// The handle for auditing the command. An itemized command calls
     /// [`AuditHandle::admit`] inside the transaction, after the last write
-    /// and before the commit.
+    /// and before the commit. A single-record command calls
+    /// [`AuditHandle::instruction_session`] and
+    /// [`AuditHandle::instruction_message`] as it resolves those IDs.
     #[must_use]
     pub fn audit(&self) -> &AuditHandle<'a> {
         &self.audit
