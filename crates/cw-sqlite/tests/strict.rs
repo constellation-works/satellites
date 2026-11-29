@@ -184,6 +184,28 @@ fn a_strict_read_with_a_missing_wal_or_shm_is_refused_and_creates_nothing() -> T
 }
 
 #[test]
+fn a_strict_read_names_a_missing_sidecar_beside_the_path_it_was_given() -> TestResult {
+    // The directory is reached through a link, so the database is inspected
+    // at its real path; the refusal still names the path the caller gave.
+    // This holds on every Unix host, not only where the temp root is a link.
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("real"))?;
+    std::os::unix::fs::symlink(root.path().join("real"), root.path().join("link"))?;
+    let db = Db::new(root.path().join("link").join("store.db"), MIGRATIONS);
+    insert(&db, 1)?;
+    commit_and_leave_wal(&db, 2)?;
+    std::fs::remove_file(sidecar(&db, "-wal"))?;
+
+    let err = db.read_strict().err().ok_or("a strict read was served")?;
+    let Error::WalUnavailable { path, missing, .. } = &err else {
+        return Err(format!("{err:?}").into());
+    };
+    assert_eq!(path, db.path());
+    assert_eq!(missing, &[sidecar(&db, "-wal")]);
+    Ok(())
+}
+
+#[test]
 fn a_strict_read_of_a_database_that_does_not_exist_or_holds_nothing_is_missing() -> TestResult {
     let root = tempfile::tempdir()?;
     let db = Db::new(root.path().join("store.db"), MIGRATIONS);

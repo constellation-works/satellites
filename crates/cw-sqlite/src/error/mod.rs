@@ -49,7 +49,9 @@ pub enum Error {
     WalUnavailable {
         /// The database file.
         path: PathBuf,
-        /// The `-wal` and `-shm` files that do not exist.
+        /// The `-wal` and `-shm` files that do not exist, named beside `path`
+        /// as the caller gave it, even when the directory is reached through
+        /// a link.
         missing: Vec<PathBuf>,
         /// SQLite's error, when the files exist but cannot be used as they are.
         #[source]
