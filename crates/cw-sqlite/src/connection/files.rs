@@ -111,21 +111,23 @@ pub(crate) fn wal_has_content(path: &Path) -> Result<bool> {
     }
 }
 
-/// The `-wal` and `-shm` files beside the database at `path` that do not
-/// exist, by name and without opening them. A strict read needs both, since
-/// SQLite would create a missing one when it opens the database in a
-/// directory this process can write.
+/// The suffixes (`-wal`, `-shm`) of the companions beside the database at
+/// `path` that do not exist, by name and without opening them. A strict read
+/// needs both, since SQLite would create a missing one when it opens the
+/// database in a directory this process can write. `path` is the resolved
+/// database path; the caller names the suffixes beside the path it was given,
+/// which can spell the directory differently.
 #[expect(
     clippy::disallowed_methods,
     reason = "looks at the -wal and -shm by name, without opening them, so a strict read can refuse to create them"
 )]
-pub(crate) fn missing_sidecars(path: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn missing_sidecars(path: &Path) -> Result<Vec<&'static str>> {
     let mut missing = Vec::new();
     for suffix in ["-wal", "-shm"] {
         let file = sidecar(path, suffix);
         match std::fs::symlink_metadata(&file) {
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(suffix),
             Err(source) => {
                 return Err(Error::File(cw_fs::Error::Io {
                     action: "inspect",

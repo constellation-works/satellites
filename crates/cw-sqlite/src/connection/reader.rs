@@ -1,7 +1,7 @@
 //! Opening a read-only connection.
 
 use super::deadline::Deadline;
-use super::files::{directory_writable, is_empty_file, missing_sidecars, wal_has_content};
+use super::files::{directory_writable, is_empty_file, missing_sidecars, sidecar, wal_has_content};
 use super::{get_pragma, inspect, resolve, set_pragma};
 use crate::error::{Error, Result, is_wal_unreadable};
 use crate::migration;
@@ -108,7 +108,7 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
     if !missing.is_empty() {
         return Err(Error::WalUnavailable {
             path: path.to_path_buf(),
-            missing,
+            missing: missing.iter().map(|suffix| sidecar(path, suffix)).collect(),
             source: None,
         });
     }
