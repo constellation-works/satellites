@@ -6,12 +6,11 @@
 //! outcome after rendering, appending it under the same ID.
 //!
 //! - **Identifiers only.** A line carries the command name, the record it
-//!   acted on or was aimed at, the outcome, the stable error code, the
-//!   surface, the self-reported actor and the host's `euid`: never an
-//!   argument value or an error message, which can hold the data itself or a
-//!   path. The self-reported actor is what the client claimed and the target
-//!   is what the app supplied, so each is written only when it reads as an
-//!   identifier ([`ACTOR_PLACEHOLDER`] and [`TARGET_PLACEHOLDER`] otherwise).
+//!   acted on or was aimed at, the instruction's session and message IDs,
+//!   the outcome, the stable error code, the surface, the self-reported actor
+//!   and the host's `euid`. The actor, target and instruction IDs are written
+//!   only when they read as identifiers ([`ACTOR_PLACEHOLDER`] for an invalid
+//!   actor and [`TARGET_PLACEHOLDER`] for an invalid target or instruction ID).
 //! - **Host identity.** Each line records the effective user ID of the process
 //!   that wrote it, stamped at write time, so no caller's value is kept. It
 //!   sits beside the self-reported actor, which is never used as identity.
@@ -22,6 +21,11 @@
 //!   a refused write and a start with no outcome still name their record.
 //! - **An explicit unknown outcome.** The reader pairs starts and outcomes
 //!   by ID. A start without an outcome reads as [`Status::Unknown`].
+//! - **The instruction is known during the run.** A single-record command
+//!   notes the resolved IDs through [`AuditHandle::instruction_session`] and
+//!   [`AuditHandle::instruction_message`]. Its outcome line carries them on
+//!   success or refusal. An item supplies them via [`Item::on_instruction`],
+//!   and both of the item's lines carry them.
 //! - **Its own lock.** Lines are appended through [`cw_fs::append`] under
 //!   `<root>/.audit.lock`, never a program's own lock, so a command that
 //!   timed out waiting for the program's lock still records its failure.
@@ -51,6 +55,7 @@
 mod actor;
 mod host;
 mod identifier;
+mod instruction;
 mod itemized;
 mod line;
 mod log;
@@ -59,6 +64,7 @@ mod pending;
 mod target;
 
 pub use actor::{ACTOR_MAX_LEN, ACTOR_PLACEHOLDER};
+pub(crate) use instruction::InstructionNotes;
 pub(crate) use itemized::Live;
 pub use itemized::{AuditHandle, Batch, Item};
 pub use line::{FORMAT, Record, Status};

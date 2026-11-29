@@ -1,6 +1,7 @@
 //! An itemized command's audit: zero or many started and outcome pairs,
 //! admitted inside the command's transaction.
 
+use super::instruction::{Instruction, InstructionNotes};
 use super::line::{Phase, Record, Status};
 use super::log::AuditLog;
 use super::meta::AuditMeta;
@@ -20,6 +21,7 @@ use time::OffsetDateTime;
 pub struct Item {
     subject: Option<String>,
     refusal: Option<&'static str>,
+    instruction: Instruction,
 }
 
 impl Item {
@@ -33,6 +35,7 @@ impl Item {
         Self {
             subject,
             refusal: None,
+            instruction: Instruction::default(),
         }
     }
 
@@ -43,7 +46,17 @@ impl Item {
         Self {
             subject,
             refusal: Some(code),
+            instruction: Instruction::default(),
         }
+    }
+
+    /// Name the instruction's resolved session and message IDs on both of
+    /// this item's lines. Supply only resolved IDs. A missing ID stays absent
+    /// and an invalid ID uses the same placeholder as the target.
+    #[must_use]
+    pub fn on_instruction(mut self, session: Option<String>, message: Option<String>) -> Self {
+        self.instruction = Instruction { session, message };
+        self
     }
 
     /// The id of the record the item names, when it names one.
@@ -59,11 +72,13 @@ impl Item {
     }
 }
 
-/// The audit handle of a [`crate::Ctx`]: how a command admits its items.
+/// The audit handle of a [`crate::Ctx`]: how a command admits its items or
+/// notes the instruction it runs on.
 ///
 /// - Under [`crate::exec()`], a command [`crate::App::audit`] declares
 ///   itemized admits through it; a command that is not itemized gets
 ///   [`Error::NotItemized`].
+/// - A single-record command notes its instruction IDs here during `run`.
 /// - On a context built with [`crate::Ctx::new`] (a test of one command) it is
 ///   detached: [`AuditHandle::admit`] writes nothing and succeeds, so a
 ///   command's own logic can be tested without a log.
@@ -76,6 +91,7 @@ pub struct AuditHandle<'a> {
 enum Mode<'a> {
     Detached,
     NotItemized,
+    Single(&'a InstructionNotes),
     Itemized(&'a Live),
 }
 
@@ -92,9 +108,34 @@ impl<'a> AuditHandle<'a> {
         }
     }
 
+    pub(crate) fn single(notes: &'a InstructionNotes) -> Self {
+        Self {
+            mode: Mode::Single(notes),
+        }
+    }
+
     pub(crate) fn itemized(live: &'a Live) -> Self {
         Self {
             mode: Mode::Itemized(live),
+        }
+    }
+
+    /// Note the resolved ID of the session searched for an instruction.
+    /// The last note supplies the outcome line's value even if `run` fails.
+    /// This only has an effect during the run of a single-record command.
+    pub fn instruction_session(&self, id: &str) {
+        if let Mode::Single(notes) = self.mode {
+            notes.note_session(id);
+        }
+    }
+
+    /// Note the resolved ID of the message that held the instruction.
+    /// Supply the ID as soon as the message is found. The last note supplies
+    /// the outcome line's value even if `run` fails. This only has an effect
+    /// during the run of a single-record command.
+    pub fn instruction_message(&self, id: &str) {
+        if let Mode::Single(notes) = self.mode {
+            notes.note_message(id);
         }
     }
 
@@ -126,7 +167,9 @@ impl<'a> AuditHandle<'a> {
         let items: Vec<Item> = items.into_iter().collect();
         match self.mode {
             Mode::Detached => Ok(Batch { live: None }),
-            Mode::NotItemized => Err(misuse("audit_not_itemized", Error::NotItemized)),
+            Mode::NotItemized | Mode::Single(_) => {
+                Err(misuse("audit_not_itemized", Error::NotItemized))
+            }
             Mode::Itemized(live) => {
                 if items.is_empty() {
                     return Ok(Batch { live: None });
@@ -236,6 +279,8 @@ impl Live {
             command: self.command.to_owned(),
             status: Status::Unknown,
             target: None,
+            instruction_session: None,
+            instruction_message: None,
             error_code: None,
             duration_ms: None,
         }
@@ -273,6 +318,8 @@ impl Live {
         for item in items {
             let mut record = self.base(&at);
             record.target = item.subject;
+            record.instruction_session = item.instruction.session;
+            record.instruction_message = item.instruction.message;
             entries.push(Entry {
                 id: fresh_id()?,
                 record,

@@ -4,6 +4,7 @@
 //! Formats 1 through 3 held a single record per command. Format 4 adds a
 //! phase and pairs the two lines of a write-ahead record by ID. Format 5
 //! names the client's claim `self_reported_actor` and adds the host's `euid`.
+//! Format 6 adds the instruction's session and message IDs.
 
 use super::actor::recorded as recorded_actor;
 use super::host;
@@ -16,7 +17,7 @@ use std::path::Path;
 
 /// The newest line format, the one every new line is written in. Bumped,
 /// with an upgrade step appended, whenever a line's shape changes.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 /// One step: a line of format `n` in, the same line in format `n + 1` out.
 type Upgrade = fn(&mut Map<String, Value>);
@@ -24,7 +25,13 @@ type Upgrade = fn(&mut Map<String, Value>);
 /// The upgrade steps, append-only: `UPGRADES[i]` turns format `i + 1` into
 /// format `i + 2`, so `FORMAT` is always `UPGRADES.len() + 1`. A shipped
 /// step is never edited, reordered or removed.
-const UPGRADES: [Upgrade; 4] = [add_actor, add_surface, add_phase, name_claim];
+const UPGRADES: [Upgrade; 5] = [
+    add_actor,
+    add_surface,
+    add_phase,
+    name_claim,
+    add_instruction,
+];
 
 const _: () = assert!(UPGRADES.len() as u64 + 1 == FORMAT as u64);
 
@@ -50,6 +57,12 @@ fn name_claim(line: &mut Map<String, Value>) {
     let claim = line.remove("actor").unwrap_or(Value::Null);
     line.entry("self_reported_actor").or_insert(claim);
     line.entry("euid").or_insert(Value::Null);
+}
+
+/// Format 5 to 6: older lines did not name an instruction.
+fn add_instruction(line: &mut Map<String, Value>) {
+    line.insert("instruction_session".to_owned(), Value::Null);
+    line.insert("instruction_message".to_owned(), Value::Null);
 }
 
 /// How an audited command ended.
@@ -93,6 +106,12 @@ pub struct Record {
     /// the outcome names, if it names one. An identifier, or
     /// [`super::TARGET_PLACEHOLDER`] when the app supplied anything else.
     pub target: Option<String>,
+    /// The resolved ID of the session searched for the instruction, if given.
+    /// [`super::TARGET_PLACEHOLDER`] when it fails the target identifier rule.
+    pub instruction_session: Option<String>,
+    /// The resolved ID of the instruction's message, if given.
+    /// [`super::TARGET_PLACEHOLDER`] when it fails the target identifier rule.
+    pub instruction_message: Option<String>,
     /// The stable error code, when it failed with one; never a message.
     pub error_code: Option<String>,
     /// Wall time from start to result, in milliseconds, when recorded.
@@ -133,11 +152,9 @@ struct Probe {
 
 /// `record` as one newline-terminated JSON line in the newest format.
 ///
-/// The self-reported actor and the target are each written only when they read
-/// as an identifier, and as [`super::ACTOR_PLACEHOLDER`] or
-/// [`super::TARGET_PLACEHOLDER`] otherwise, whoever built the record. `euid`
-/// is stamped from the host here, so the record's own value never reaches the
-/// line.
+/// Apply the identifier guards to the actor, target and instruction IDs,
+/// whoever built the record. The instruction IDs use the same guard and
+/// placeholder as the target. Stamp `euid` from the host.
 pub(super) fn encode(record: &Record, phase: &Phase) -> Result<Vec<u8>> {
     let guarded = Record {
         self_reported_actor: record
@@ -149,6 +166,14 @@ pub(super) fn encode(record: &Record, phase: &Phase) -> Result<Vec<u8>> {
             .target
             .as_deref()
             .map(|target| recorded_target(target).to_owned()),
+        instruction_session: record
+            .instruction_session
+            .as_deref()
+            .map(|id| recorded_target(id).to_owned()),
+        instruction_message: record
+            .instruction_message
+            .as_deref()
+            .map(|id| recorded_target(id).to_owned()),
         ..record.clone()
     };
     let mut bytes = serde_json::to_vec(&Line {
