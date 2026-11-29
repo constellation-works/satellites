@@ -3,7 +3,7 @@ title: Table fit — Design
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-29
-status: Draft
+status: Accepted
 feature: table-fit
 doc_role: design
 summary: How a cw-cli table shares width between prose columns, drops optional columns in a stated order, leaves out empty ones, never wraps, and how the kit wraps text.
@@ -11,7 +11,7 @@ summary: How a cw-cli table shares width between prose columns, drops optional c
 
 # Table fit — Design
 
-This document describes four additions to `cw-cli`. None is built. They change only what a table looks like on a terminal: with no width nothing is cut, dropped or left out, and tab-separated and JSON output are untouched. The reasons are in the [overview](1_overview.md).
+This document describes four additions to `cw-cli`. All four, and the text wrapper, are built: `Table::fit`, `Column::optional` and the left-out columns in [`table.rs`](../../../crates/cw-cli/src/output/table.rs), the notice in the sink ([`mod.rs`](../../../crates/cw-cli/src/output/mod.rs)), `wrap` in [`wrap.rs`](../../../crates/cw-cli/src/output/wrap.rs), and the cases of section 7 in [`tests/table_fit.rs`](../../../crates/cw-cli/tests/table_fit.rs). They change only what a table looks like on a terminal: with no width nothing is cut, dropped or left out, and tab-separated and JSON output are untouched. The reasons are in the [overview](1_overview.md).
 
 The operator approved a first version on 2026-11-29. A review then found three points that version got wrong or left open: the drop order (section 2), the readable width (section 2) and the last resort (section 4). All three are marked, and the operator approved them on 2026-11-29. No table is reordered to control what it loses. The rest is the approved design with its open wording closed.
 
@@ -56,6 +56,8 @@ With no width, which is a table sent through a pipe with `--format table`, every
 *Changed after review and approved by the operator on 2026-11-29: the first version let a table of fixed columns run past the terminal.*
 
 When the line is still wider than the terminal after every optional column is gone and every truncatable column is at its floor, the table leaves out further columns from the right until it fits, and the notice names them too. The first column is never left out. If the first column alone is wider than the terminal, it is cut with `…` like a truncatable column.
+
+A line is measured as printed: when a cut wide character leaves the lines at the floors no wider than the terminal, though the floors add up to more, they are kept, as the kit did before.
 
 No fixed cell is cut while two or more columns remain. A program that wants a different column to survive a very narrow terminal marks the others optional with an order.
 

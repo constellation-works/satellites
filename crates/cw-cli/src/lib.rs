@@ -8,7 +8,8 @@
 //!   terminal.
 //! - [`output`]: [`Sink`], the only path to stdout and stderr. A payload is
 //!   rendered as a borderless [`Table`], as tab-separated lines, or as JSON;
-//!   a closed stdout ends the writes, not the command.
+//!   a closed stdout ends the writes, not the command. [`wrap`] wraps text
+//!   for a detail view.
 //! - [`error`]: [`Sink::report`] writes a [`cw_base::Error`] as
 //!   `error: <message>` or one JSON object, and returns its [`Exit`].
 //! - [`logging`]: [`Logging`], `tracing` to stderr at the level `<APP>_LOG`
@@ -48,5 +49,5 @@ pub mod terminal;
 
 pub use error::{Error, Exit, Result, exit_code};
 pub use logging::Logging;
-pub use output::{Align, Cell, Column, Role, Sink, Table, TextSpan, escape};
+pub use output::{Align, Cell, Column, Role, Sink, Table, TextSpan, escape, wrap};
 pub use terminal::{Format, Mode, Probe, Terminal};

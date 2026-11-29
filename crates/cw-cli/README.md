@@ -16,6 +16,8 @@ snapshot `cw_app::Env::capture()` took.
 | `sink.emit(&payload, to_table)` | One payload, rendered as a borderless table, tab-separated lines or one JSON document |
 | `sink.emit_text(&payload, to_text)` | The same for a detail view that is not a list; escapes except line breaks and tabs |
 | `sink.emit_text_spans(&payload, to_spans)` | A detail view composed of `TextSpan`s, optionally coloured by `Role` |
+| `Column::new(h).right().truncatable().optional(order)` | A table column: right-aligned, cut to fit, left out to fit in ascending `order` |
+| `wrap(text, width, indent)` | Text wrapped to the terminal's width for a detail view, later lines indented |
 | `sink.notice(text)` / `sink.warn(text)` | One escaped line on stderr, in every mode |
 | `sink.notice_lines(lines)` / `sink.warn_lines(lines)` | One escaped line per entry on stderr, the only multi-line stderr |
 | `sink.finish()` | Flush stdout once the command is done; a closed reader is success |
@@ -47,6 +49,39 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   numbers right-aligned (`Column::right`), `-` for an absent cell. Widths are measured in
   display columns, so a wide character counts two. Only a column marked `truncatable` is
   cut, only on a terminal, and a cut value ends in a single `…`.
+- **Fitting a table to a terminal.** With a known width (stdout is a terminal), in order:
+  1. A column with no value in any row is left out, header included, with no notice. A
+     cell has no value when it is `Cell::absent()` or empty text (a continuation row's
+     layout cells); `Cell::new("-")` has one.
+  2. The truncatable columns that must shrink share one cap: the largest width at which
+     the line fits, each column raised to its floor (eight columns, or its header's width
+     when wider) and never widened past its own text. A column narrower than the cap is
+     whole. A table with one truncatable column fits as it always did.
+  3. While that cap is below the readable width of 20 columns and cuts some column, or the
+     line cannot fit at all, optional columns (`Column::optional(order)`) are left out in
+     ascending `order` whatever their position, two of the same order rightmost first.
+     Mark only a column the program shows elsewhere, in a detail command or the JSON.
+  4. While the line still cannot fit, columns are left out from the right. The first column
+     is never left out; it is cut with `…` only when it alone is wider than the terminal.
+
+  No line is ever wider than the terminal. The columns left out in steps 3 and 4 are named
+  in one stderr notice, in table order: `left out to fit the terminal: TOPICS, ROUTE`.
+  With no width (a table piped with `--format table`) every column is shown and nothing is
+  cut; tab-separated and JSON output keep every field.
+- **Wrapping text.** `wrap(text, width, indent)` wraps text for a detail view: every line
+  has `width - indent` display columns for text, the first included (the caller has already
+  written `indent` columns there, a label for instance), and each later line starts with
+  `indent` spaces. It breaks at spaces and tabs (the whitespace at a break is dropped; a
+  tab kept inside a line is written as a space), keeps the text's own line breaks, and
+  breaks a word only when it alone is wider than the line. Width is measured on the escaped
+  form the sink writes; the text comes back unescaped for `emit_text` or `emit_text_spans`
+  to escape. With no width, or under eight columns of room, the text comes back unchanged.
+
+  ```rust,ignore
+  let label = "Summary: ";
+  let body = wrap(&note.summary, sink.terminal().width(), label.width());
+  sink.emit_text(&note, |_| format!("{label}{body}"))?;
+  ```
 - A list with no records writes nothing to stdout in a table or piped (no lone header) and
   `[]` in JSON; the line on stderr naming what was searched is the program's.
 - Piped, the same rows are tab-separated lines with no header.

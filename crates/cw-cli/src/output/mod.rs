@@ -7,7 +7,8 @@
 //!
 //! - [`Mode::Table`]: a borderless table ([`Table`]), fitted to the
 //!   terminal's width when there is one, and nothing at all when it has no
-//!   rows;
+//!   rows. When columns were left out to fit, one notice on stderr names
+//!   them: `left out to fit the terminal: TOPICS, ROUTE`;
 //! - [`Mode::Plain`]: the same rows, tab-separated, with no header;
 //! - [`Mode::Json`]: the payload as one JSON document, compact by default
 //!   and indented with [`Sink::pretty_json`].
@@ -23,10 +24,12 @@ mod escape;
 mod latch;
 mod style;
 mod table;
+mod wrap;
 
 pub use escape::escape;
 pub use style::{Color, Role};
 pub use table::{Align, Cell, Column, Table};
+pub use wrap::wrap;
 
 use crate::error::{Error, Result};
 use crate::terminal::{Mode, Terminal};
@@ -129,7 +132,16 @@ impl<O: Write, E: Write> Sink<O, E> {
         let text = match self.terminal.mode() {
             Mode::Json => self.json(payload)?,
             Mode::Table => {
-                human(payload).render(self.terminal.width(), Color::of(self.terminal.color()))
+                let rendered =
+                    human(payload).render(self.terminal.width(), Color::of(self.terminal.color()));
+                self.write_out(&rendered.text);
+                if !rendered.left_out.is_empty() {
+                    self.notice(&format!(
+                        "left out to fit the terminal: {}",
+                        rendered.left_out.join(", ")
+                    ));
+                }
+                return Ok(());
             }
             Mode::Plain => human(payload).render_plain(),
         };
