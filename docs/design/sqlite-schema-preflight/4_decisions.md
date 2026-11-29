@@ -6,12 +6,12 @@ updated_date: 2026-11-29
 status: Draft
 feature: sqlite-schema-preflight
 doc_role: decisions
-summary: Why the version gets its own call, why the main file may answer only when the log holds nothing, why an indeterminate store is refused, and why nothing is held through audit admission.
+summary: Why the version gets its own call, why the crate reads the log's frames itself, why the main file is read through SQLite, and the choice between a narrower promise and coordination through audit admission.
 ---
 
 # SQLite schema preflight — Decisions
 
-Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built.
+Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built. A review changed the second entry and reframed the last.
 
 ## The version gets its own call
 
@@ -31,22 +31,32 @@ A new call returns the version and nothing else. `read_strict` keeps its refusal
 - A caller that needs rows still needs both files. Only the version is available without them.
 - Cost: a second strict entry point to document and test.
 
-## The main file answers only when the log holds nothing
+## The crate reads the log's frames itself
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · proposed; changed after review
 
 ### Context
 
-With `immutable=1` SQLite reads the main file and ignores the `-wal`. With content in the `-wal` that read can miss a committed migration, and report a newer store as compatible.
+The first draft read the version through a SQLite connection on the write-ahead log whenever both files existed, and refused a store with log content and no `-shm`. The review found two cases in which that connection writes, against the call's own promise:
+
+- Another tool's last connection closes and removes both files between the call's look and SQLite's open. SQLite then creates a `-wal`.
+- A writer of the same process opened first, so the `-shm` is mapped writable for the whole process, and a reader updates read marks in it.
+
+Neither can be turned into a refusal. The first is over before it can be seen, and the second cannot be seen from inside the call.
 
 ### Decision
 
-The main file answers when the `-wal` is absent or empty, and the read sits between two looks at the files that must agree. The alternatives were to refuse every store with a missing file, which refuses valid stores, and to always read the main file, which reads stale versions.
+The call opens no SQLite connection on the log and never opens the `-shm`. The crate walks the `-wal`'s frames itself, accepting what SQLite's recovery accepts, and reads the main file through SQLite with `immutable=1`. Every descriptor is read-only. The alternatives were:
+
+- **Keep the SQLite connection and document the two cases.** The promise would then hold only when no other tool closes at that moment and the process holds no writer, which a caller cannot check.
+- **Refuse whenever the log has content.** That refuses nearly every store the crate itself wrote, since its writers keep the log.
 
 ### Consequences
 
-- A store at rest with no sidecars is answered, and a store with unfinished log content is never answered from the main file.
-- Cost: the two looks compare names, sizes and times, not content. Section 9 of the design states what they cannot see.
+- The call cannot write, and that is tested with every file read-only.
+- A store with log content and no `-shm` is answered. The first draft's indeterminate sidecar state is gone.
+- The call no longer shares `read_strict`'s limit on writers of the same process.
+- Cost: the crate carries a reader of SQLite's log format, about a hundred lines, held to SQLite's own answer by the tests. The format has not changed since SQLite introduced it, and a log in another version is refused. Each call reads the whole log.
 
 ## The main file is read through SQLite
 
@@ -58,46 +68,31 @@ The version is four bytes at a fixed offset, and reading them directly would be 
 
 ### Decision
 
-The crate opens the main file through SQLite with `immutable=1`. The alternative was to open the file itself and read the header. On POSIX, closing any descriptor of a file drops every lock the process holds on it, SQLite's included, and a direct read would also skip SQLite's own check that the file is a database.
+The crate opens the main file through SQLite with `immutable=1`. The alternative was to open the file itself and read the header. On POSIX, closing any descriptor of a file drops every lock the process holds on it, SQLite's included, and a direct read would also skip SQLite's own check that the file is a database. The `-wal` is different: SQLite holds no lock on it.
 
 ### Consequences
 
-- The crate still never opens a database file outside SQLite.
+- The crate still never opens a database's main file outside SQLite.
 - Cost: one SQLite open where one read would do.
 
-## An indeterminate store is refused
+## The gap before the audit line is the operator's choice
 
-**Recorded:** 2026-11 · proposed
-
-### Context
-
-A `-wal` with content and no `-shm` could be resolved by reading the log's frames in the crate, or by letting SQLite rebuild the index.
-
-### Decision
-
-The call refuses, and the caller stops before writing. The alternatives were to parse the write-ahead log in the crate, which copies SQLite's recovery and must track it, and to fall back to an ordinary read, which creates files beside a store that may be newer.
-
-### Consequences
-
-- The call never writes, in any state.
-- Cost: a store in that state refuses mutating commands until an ordinary read or write of it rebuilds the index. The error says so. The state comes from a partial copy, not from the crate's own writers.
-
-## Nothing is held through audit admission
-
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · proposed; reframed after review
 
 ### Context
 
-Between the preflight and the audit log's started line, a newer build can migrate the store. The started line and a refusal line are then appended to a store that became newer in that gap.
+Between the preflight and the audit log's started line, a newer build can migrate the store. The started line and a refusal line are then appended to the log of a store that became newer in that interval. No read, however careful, closes this: it needs something held from the check until the line is appended.
 
 ### Decision
 
-The gap stays open and is documented. Two alternatives were weighed:
+Open. The two contracts:
 
-- **No kit change: preflight with `Db::read`.** It answers every store, and in a writable directory it creates a missing `-wal` and `-shm` beside a store the command then refuses. That needs a recorded deviation from the rule that a binary writes nothing to state newer than it understands.
-- **A different admission order: take the store's write lock before the started line and hold it through the command.** It closes the gap completely. It changes the order `cw-app` gives every program, and the writer's open that takes the lock creates the missing `-wal` and `-shm` beside a store that may be newer.
+- **Narrow the promise (recommended).** The adopting program promises an untouched store and audit log when the store was newer before the command began. It fixes the fault that was observed, a store that is newer and stays newer, with this call alone. The remaining case needs a newer build to migrate within the moment between two steps of one command, and costs two audit lines in a format the log already accepts.
+- **Coordinate through admission.** The store's write lock is taken before the started line and held through the command. It closes the gap for every program, changes the order `cw-app` gives every program, and needs its own design and a second round of adoption.
+
+A third path was set aside: preflighting with `Db::read` needs no kit change, and in a writable directory creates a missing `-wal` and `-shm` beside a store the command then refuses, against the rule that a binary writes nothing to state newer than it understands.
 
 ### Consequences
 
-- A refused command leaves the store, its sidecars and the audit log as they were, except when a newer build migrates inside the gap.
-- Cost: in that case two lines in the kit's audit format reach the newer store's log. The store itself is still protected by the writer's check under the write lock.
+- Under the first contract the design is complete, and the adopting program's criterion says "newer before the command began".
+- Under the second, this call is still built first, and the admission change follows as its own design.
