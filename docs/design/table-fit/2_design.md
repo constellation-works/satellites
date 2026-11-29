@@ -3,7 +3,7 @@ title: Table fit — Design
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-29
-status: Draft
+status: Accepted
 feature: table-fit
 doc_role: design
 summary: How a cw-cli table shares width between prose columns, drops optional columns, leaves out empty ones, and how the kit wraps text.
@@ -11,7 +11,7 @@ summary: How a cw-cli table shares width between prose columns, drops optional c
 
 # Table fit — Design
 
-This document proposes four additions to `cw-cli`. None is built. They change only what a table looks like on a terminal: with no width nothing is cut, dropped or left out, and tab-separated and JSON output are untouched. The reasons are in the [overview](1_overview.md).
+This document describes four additions to `cw-cli`. The operator approved them on 2026-11-29 and none is built yet. They change only what a table looks like on a terminal: with no width nothing is cut, dropped or left out, and tab-separated and JSON output are untouched. The reasons are in the [overview](1_overview.md).
 
 ## 1. Sharing the shortfall
 

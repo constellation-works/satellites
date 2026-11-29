@@ -3,7 +3,7 @@ title: Table fit — Decisions
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-29
-status: Draft
+status: Accepted
 feature: table-fit
 doc_role: decisions
 summary: Why cut columns share one cap, why optional columns go at a readable width, and why an empty column is left out only on a terminal.
@@ -11,11 +11,11 @@ summary: Why cut columns share one cap, why optional columns go at a readable wi
 
 # Table fit — Decisions
 
-Every entry is proposed with the [design](2_design.md) and takes effect only when the operator approves it.
+The operator approved every entry with the [design](2_design.md) on 2026-11-29. None is built yet.
 
 ## Cut columns share one cap
 
-**Recorded:** 2026-11 · proposal, not built
+**Recorded:** 2026-11 · approved, not built
 **Code anchors:** `crates/cw-cli/src/output/table.rs::Table::fit`
 
 ### Context
@@ -33,7 +33,7 @@ Every cut column is cut to the same cap. The alternatives were a weight per colu
 
 ## Optional columns go when prose stops being readable
 
-**Recorded:** 2026-11 · proposal, not built
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 
@@ -50,7 +50,7 @@ Optional columns are left out, rightmost first, while the cap is below 24 column
 
 ## An empty column is left out only when a width is known
 
-**Recorded:** 2026-11 · proposal, not built
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 
