@@ -3,17 +3,17 @@ title: Table fit — Overview
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-29
-status: Accepted
+status: Draft
 feature: table-fit
 doc_role: overview
-stage: building
-next: Build the four additions in `cw-cli`.
+stage: idea
+next: The operator settles the three points changed after review; then build the additions in `cw-cli`.
 summary: The cw-cli table shares a narrow terminal fairly between prose columns, drops optional columns, leaves out empty ones, and the kit gains a text wrapper.
 ---
 
 # Table fit — Overview
 
-The operator approved this design on 2026-11-29. Nothing is built yet. `cw-cli` already fits a table to the terminal by cutting the columns a program marks truncatable. This adds the three fit rules it lacks and one text helper, so every command line built on the kit gets them at once. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
+The operator approved a first version of this design on 2026-11-29. A review found three points to change, which wait for the operator ([design](2_design.md)). Nothing is built yet. `cw-cli` already fits a table to the terminal by cutting the columns a program marks truncatable. This adds the three fit rules it lacks and one text helper, so every command line built on the kit gets them at once. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 
@@ -29,7 +29,7 @@ Seen on 2026-11-29 in a command line built on the kit, on a 140-column terminal:
 ## 2. Core Concepts
 
 - **Truncatable column.** A prose column a program allows to be cut with `…`. Exists today.
-- **Optional column.** New. A column a program allows to be left out when the terminal is narrow, because a detail command or the JSON shows it.
+- **Optional column.** New. A column a program allows to be left out when the terminal is narrow, because a detail command or the JSON shows it. The program states the order they go in.
 - **Cap.** New. The one width every cut column is cut to, so the shortfall is shared.
 - **Readable width.** New. The width below which a cut prose column is not worth reading. When the cap falls below it, optional columns go first.
 
