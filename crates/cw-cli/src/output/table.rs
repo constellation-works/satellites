@@ -4,9 +4,22 @@
 //! As a table: one header row, exactly one line per record, two-space
 //! gutters, numbers right-aligned, `-` for an absent cell. Widths are
 //! measured in terminal display columns, so a wide character counts two.
-//! When a width is given (stdout is a terminal), a column marked truncatable
-//! shrinks and a cut value ends in a single `…`; with no width nothing is
-//! ever cut. Piped: one tab-separated line per record and no header.
+//! Piped: one tab-separated line per record and no header.
+//!
+//! When a width is given (stdout is a terminal), the table is fitted to it:
+//!
+//! 1. A column with no value in any row (every cell absent or empty text) is
+//!    left out, with no notice.
+//! 2. Truncatable columns that must shrink are cut to one shared cap, each
+//!    kept at or above its floor, and a cut value ends in a single `…`.
+//! 3. While that cap is below [`READABLE_WIDTH`] and cuts some column, or the
+//!    line cannot fit at all, optional columns are left out in ascending
+//!    order, two of the same order rightmost first.
+//! 4. While the line still cannot fit, columns are left out from the right.
+//!    The first column stays, and is cut only when it alone is too wide.
+//!
+//! The columns left out in steps 3 and 4 are named for the sink's notice.
+//! With no width nothing is cut or left out.
 //!
 //! Every cell is escaped first ([`super::escape`]), so a value cannot break
 //! its line or reach the terminal as control.
@@ -18,6 +31,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// The narrowest a truncatable column shrinks to, unless its header is
 /// wider.
 const MIN_TRUNCATED_WIDTH: usize = 8;
+
+/// The cap below which a cut prose column is not worth reading: while the
+/// shared cap is below it, optional columns are left out first.
+const READABLE_WIDTH: usize = 20;
 
 /// What an absent cell shows.
 const ABSENT: &str = "-";
@@ -38,6 +55,7 @@ pub struct Column {
     header: String,
     align: Align,
     truncate: bool,
+    optional: Option<u32>,
 }
 
 impl Column {
@@ -49,6 +67,7 @@ impl Column {
             header: header.into(),
             align: Align::Left,
             truncate: false,
+            optional: None,
         }
     }
 
@@ -71,6 +90,42 @@ impl Column {
             ..self
         }
     }
+
+    /// The same column, which may be left out to fit a terminal. Optional
+    /// columns go in ascending `order`, whatever their position; of two with
+    /// the same `order` the rightmost goes first. They go while the cut
+    /// prose would be narrower than 20 columns, or while the line cannot fit
+    /// at all, and the sink names them in one notice on stderr. Combines
+    /// with [`Column::right`] and [`Column::truncatable`]. Mark only a column
+    /// whose value the program shows elsewhere, in a detail command or its
+    /// JSON.
+    #[must_use]
+    pub fn optional(self, order: u32) -> Self {
+        Self {
+            optional: Some(order),
+            ..self
+        }
+    }
+
+    /// The narrowest this column is cut to, when it is truncatable.
+    fn floor(&self) -> usize {
+        MIN_TRUNCATED_WIDTH.max(self.header.width())
+    }
+}
+
+/// A table rendered for a terminal, and the headers of the columns left out
+/// to fit it, in table order.
+#[derive(Debug, Default)]
+pub(crate) struct Rendered {
+    pub(crate) text: String,
+    pub(crate) left_out: Vec<String>,
+}
+
+/// The widths one set of shown columns takes at a terminal width.
+struct Fitted {
+    widths: Vec<usize>,
+    /// The shared cap, when it cuts some column.
+    cap: Option<usize>,
 }
 
 /// One cell: its text, or nothing, and the role it is coloured in.
@@ -170,13 +225,13 @@ impl Table {
     }
 
     /// The table as aligned lines with a header, fitted to `width` when one
-    /// is given, each line ending in `\n`. A table with no records is
-    /// nothing, not a lone header: stdout stays empty for a query that
-    /// matched nothing (STD-01 R16), and the line saying so is the caller's,
-    /// on stderr.
-    pub(crate) fn render(&self, width: Option<usize>, color: Color) -> String {
+    /// is given, each line ending in `\n`, and the columns left out to fit.
+    /// A table with no records is nothing, not a lone header: stdout stays
+    /// empty for a query that matched nothing (STD-01 R16), and the line
+    /// saying so is the caller's, on stderr.
+    pub(crate) fn render(&self, width: Option<usize>, color: Color) -> Rendered {
         if self.rows.is_empty() {
-            return String::new();
+            return Rendered::default();
         }
         let header: Vec<(String, Role)> = self
             .columns
@@ -185,13 +240,22 @@ impl Table {
             .collect();
         let body: Vec<Vec<(String, Role)>> = self.rows.iter().map(|row| self.cells(row)).collect();
         let natural = self.natural_widths(&header, &body);
-        let widths = self.fit(&natural, width);
+        let (shown, widths, left_out) = match width {
+            None => ((0..self.columns.len()).collect(), natural, Vec::new()),
+            Some(limit) => self.layout(&natural, limit, &header, &body),
+        };
         let mut out = String::new();
-        self.push_line(&mut out, &widths, &header, false);
+        self.push_line(&mut out, &shown, &widths, &header, false);
         for row in &body {
-            self.push_line(&mut out, &widths, row, color.is_on());
+            self.push_line(&mut out, &shown, &widths, row, color.is_on());
         }
-        out
+        Rendered {
+            text: out,
+            left_out: left_out
+                .into_iter()
+                .map(|i| self.columns[i].header.clone())
+                .collect(),
+        }
     }
 
     /// The table as one tab-separated line per record and no header.
@@ -215,6 +279,17 @@ impl Table {
             .collect()
     }
 
+    /// Whether some row holds a value in column `i`. An absent cell, a
+    /// missing one and one of empty text hold none: an empty-text cell is a
+    /// layout cell, such as a continuation row's.
+    fn has_value(&self, i: usize) -> bool {
+        self.rows.iter().any(|row| {
+            row.get(i)
+                .and_then(|cell| cell.text.as_deref())
+                .is_some_and(|text| !text.is_empty())
+        })
+    }
+
     fn natural_widths(
         &self,
         header: &[(String, Role)],
@@ -232,34 +307,135 @@ impl Table {
             .collect()
     }
 
-    /// Shrink truncatable columns, first to last, until a line fits `width`,
-    /// as far as their floors allow.
-    fn fit(&self, natural: &[usize], width: Option<usize>) -> Vec<usize> {
-        let mut widths = natural.to_vec();
-        let Some(limit) = width else {
-            return widths;
-        };
-        let gutters = 2 * self.columns.len().saturating_sub(1);
-        let mut excess = (widths.iter().sum::<usize>() + gutters).saturating_sub(limit);
-        for (column, width) in self.columns.iter().zip(widths.iter_mut()) {
-            if excess == 0 {
-                break;
-            }
-            if column.truncate {
-                let floor = MIN_TRUNCATED_WIDTH.max(column.header.width());
-                let give = excess.min(width.saturating_sub(floor));
-                *width -= give;
-                excess -= give;
-            }
+    /// The columns shown at terminal width `limit`, their widths, and the
+    /// columns left out to fit, in table order.
+    fn layout(
+        &self,
+        natural: &[usize],
+        limit: usize,
+        header: &[(String, Role)],
+        body: &[Vec<(String, Role)>],
+    ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+        let mut shown: Vec<usize> = (0..self.columns.len())
+            .filter(|&i| self.has_value(i))
+            .collect();
+        if shown.is_empty() {
+            // Every column is empty: keep the first, so each record still
+            // has its line.
+            shown.push(0);
         }
-        widths
+        // Optional columns in the order they go: ascending order, then
+        // rightmost first.
+        let mut optional: Vec<(u32, usize)> = shown
+            .iter()
+            .filter_map(|&i| self.columns[i].optional.map(|order| (order, i)))
+            .collect();
+        optional.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut optional = optional.into_iter().map(|(_, i)| i);
+        let mut left_out = Vec::new();
+        let widths = loop {
+            let fitted = match self.fit(&shown, natural, limit) {
+                Ok(fitted) => Some(fitted),
+                // At their floors the columns take more than `limit`, but a
+                // cut wide character can leave the printed lines narrower:
+                // when they fit, they are kept, as before.
+                Err(floors) => {
+                    let lines = std::iter::once(header).chain(body.iter().map(Vec::as_slice));
+                    let fits = lines.into_iter().all(|cells| {
+                        let mut line = String::new();
+                        self.push_line(&mut line, &shown, &floors, cells, false);
+                        line.trim_end_matches('\n').width() <= limit
+                    });
+                    fits.then(|| Fitted {
+                        cap: floors
+                            .iter()
+                            .zip(&shown)
+                            .any(|(&width, &i)| width < natural[i])
+                            .then_some(0),
+                        widths: floors,
+                    })
+                }
+            };
+            let too_narrow = fitted
+                .as_ref()
+                .is_none_or(|fitted| fitted.cap.is_some_and(|cap| cap < READABLE_WIDTH));
+            if too_narrow && let Some(next) = optional.next() {
+                shown.retain(|&i| i != next);
+                left_out.push(next);
+                continue;
+            }
+            match fitted {
+                Some(fitted) => break fitted.widths,
+                None if shown.len() > 1 => {
+                    if let Some(last) = shown.pop() {
+                        left_out.push(last);
+                    }
+                }
+                // The first column alone is wider than the terminal: it is
+                // cut, the one case a fixed cell is.
+                None => break vec![limit],
+            }
+        };
+        left_out.sort_unstable();
+        (shown, widths, left_out)
     }
 
-    fn push_line(&self, out: &mut String, widths: &[usize], cells: &[(String, Role)], color: bool) {
-        let last = self.columns.len().saturating_sub(1);
-        for (i, ((column, &width), (text, role))) in
-            self.columns.iter().zip(widths).zip(cells).enumerate()
-        {
+    /// The widths of the `shown` columns in a line of at most `limit`
+    /// columns: every truncatable column that must shrink is cut to one
+    /// shared cap, raised to its floor and lowered to its natural width.
+    /// When the line is wider than `limit` with every truncatable column at
+    /// its floor, those widths come back as the error.
+    fn fit(&self, shown: &[usize], natural: &[usize], limit: usize) -> Result<Fitted, Vec<usize>> {
+        let gutters = 2 * shown.len().saturating_sub(1);
+        let width_at = |i: usize, cap: usize| {
+            let column = &self.columns[i];
+            if column.truncate {
+                cap.max(column.floor()).min(natural[i])
+            } else {
+                natural[i]
+            }
+        };
+        let line_at = |cap: usize| gutters + shown.iter().map(|&i| width_at(i, cap)).sum::<usize>();
+        let widest = shown.iter().map(|&i| natural[i]).max().unwrap_or(0);
+        let widths_at = |cap: usize| shown.iter().map(|&i| width_at(i, cap)).collect();
+        if line_at(widest) <= limit {
+            return Ok(Fitted {
+                widths: widths_at(widest),
+                cap: None,
+            });
+        }
+        if line_at(0) > limit {
+            return Err(widths_at(0));
+        }
+        // The largest cap at which the line fits: `low` fits, `high` does
+        // not.
+        let (mut low, mut high) = (0, widest);
+        while high - low > 1 {
+            let mid = low + (high - low) / 2;
+            if line_at(mid) <= limit {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        Ok(Fitted {
+            widths: widths_at(low),
+            cap: Some(low),
+        })
+    }
+
+    fn push_line(
+        &self,
+        out: &mut String,
+        shown: &[usize],
+        widths: &[usize],
+        cells: &[(String, Role)],
+        color: bool,
+    ) {
+        let last = shown.len().saturating_sub(1);
+        for (i, (&index, &width)) in shown.iter().zip(widths).enumerate() {
+            let column = &self.columns[index];
+            let (text, role) = &cells[index];
             let text = truncate(text, width);
             let pad = " ".repeat(width.saturating_sub(text.width()));
             let painted = role.paint(&text, Color::of(color));

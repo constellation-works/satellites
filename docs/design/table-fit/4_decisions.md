@@ -11,11 +11,11 @@ summary: Why cut columns share one cap, why optional columns go at a readable wi
 
 # Table fit — Decisions
 
-The operator approved the first, second and last entries with the first version of the [design](2_design.md) on 2026-11-29. A review changed one number in the second and added the third and fourth, and the operator approved those changes on 2026-11-29. None is built.
+The operator approved the first, second and last entries with the first version of the [design](2_design.md) on 2026-11-29. A review changed one number in the second and added the third and fourth, and the operator approved those changes on 2026-11-29. All are built.
 
 ## Cut columns share one cap
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved, built
 **Code anchors:** `crates/cw-cli/src/output/table.rs::Table::fit`
 
 ### Context
@@ -33,7 +33,7 @@ Every cut column is cut to the same cap. The alternatives were a weight per colu
 
 ## Optional columns go when prose stops being readable
 
-**Recorded:** 2026-11 · approved at 24 columns, then at 20 after review, not built
+**Recorded:** 2026-11 · approved at 24 columns, then at 20 after review, built
 
 ### Context
 
@@ -50,7 +50,7 @@ Optional columns are left out while the cap is below 20 columns, the room the on
 
 ## A program states the order optional columns go in
 
-**Recorded:** 2026-11 · changed after review, approved by the operator on 2026-11-29, not built
+**Recorded:** 2026-11 · changed after review, approved by the operator on 2026-11-29, built
 
 ### Context
 
@@ -67,7 +67,7 @@ The first version left optional columns out rightmost first. Three tables showed
 
 ## A table never runs past the terminal
 
-**Recorded:** 2026-11 · changed after review, approved by the operator on 2026-11-29, not built
+**Recorded:** 2026-11 · changed after review, approved by the operator on 2026-11-29, built
 
 ### Context
 
@@ -84,7 +84,7 @@ After the optional columns, a table leaves out columns from the right until it f
 
 ## An empty column is left out only when a width is known
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved, built
 
 ### Context
 

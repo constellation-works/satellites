@@ -6,14 +6,14 @@ updated_date: 2026-11-29
 status: Accepted
 feature: table-fit
 doc_role: overview
-stage: building
-next: Build the additions in `cw-cli`.
+stage: built
+next: Programs take the rules when they move their kit pin.
 summary: The cw-cli table shares a narrow terminal fairly between prose columns, drops optional columns, leaves out empty ones, and the kit gains a text wrapper.
 ---
 
 # Table fit — Overview
 
-The operator approved a first version of this design on 2026-11-29. A review found three points to change ([design](2_design.md)). The operator approved all three on 2026-11-29. Nothing is built yet. `cw-cli` already fits a table to the terminal by cutting the columns a program marks truncatable. This adds the three fit rules it lacks and one text helper, so every command line built on the kit gets them at once. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
+The operator approved a first version of this design on 2026-11-29. A review found three points to change ([design](2_design.md)). The operator approved all three on 2026-11-29, and all of it is built. `cw-cli` already fits a table to the terminal by cutting the columns a program marks truncatable. This adds the three fit rules it lacks and one text helper, so every command line built on the kit gets them at once. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 
