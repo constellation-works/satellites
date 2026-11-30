@@ -14,7 +14,8 @@ pub struct Outcome {
     /// What the child wrote to stderr; empty and complete when the run was
     /// [`combined`](crate::Run::combined).
     pub stderr: Captured,
-    /// The final `SIGKILL` reached the group and the leader was reaped.
+    /// The final `SIGKILL` reached the group and the leader was reaped,
+    /// or a held signal prevented the child from starting.
     ///
     /// `false` when cleanup failed or could not be verified: the group
     /// signal was refused (the leader left the group while alive, or a
@@ -33,19 +34,46 @@ pub struct Outcome {
     pub swept: bool,
 }
 
-/// Why a run ended. The group has been sent `SIGKILL` and the leader
-/// reaped in every case, unless [`Outcome::swept`] says otherwise.
+/// Why a run ended. If a child started, the group has been sent `SIGKILL`
+/// and the leader reaped unless [`Outcome::swept`] says otherwise.
 #[derive(Debug)]
 pub enum End {
     /// The leader exited on its own, with this status. A signal that ended it
     /// is in the status too.
     Exited(ExitStatus),
-    /// The deadline passed. The group got `SIGTERM`, the grace, then
-    /// `SIGKILL`.
+    /// The deadline passed. The group got `SIGTERM`, `SIGCONT`, the grace,
+    /// then `SIGKILL`.
     TimedOut,
     /// A stream under [`Cap::kill`](crate::Cap::kill) passed its cap, and the
     /// group was stopped.
     OutputLimit,
+    /// The supervising process received a held stop signal. The group
+    /// was stopped as at the deadline, or no child was started if the
+    /// signal was already held when the run began.
+    Interrupted(StopSignal),
+}
+
+/// A stop signal received by the supervising process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopSignal {
+    /// Terminal interrupt (`SIGINT`).
+    Interrupt,
+    /// Termination request (`SIGTERM`).
+    Terminate,
+    /// Hangup (`SIGHUP`).
+    Hangup,
+}
+
+impl StopSignal {
+    /// The conventional signal name: `SIGINT`, `SIGTERM` or `SIGHUP`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Interrupt => "SIGINT",
+            Self::Terminate => "SIGTERM",
+            Self::Hangup => "SIGHUP",
+        }
+    }
 }
 
 /// The bytes read from one stream, and whether anything is missing.

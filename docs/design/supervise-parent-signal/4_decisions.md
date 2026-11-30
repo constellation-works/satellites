@@ -11,11 +11,11 @@ summary: The choices behind cw-supervise holding stop signals - that the crate d
 
 # Supervise parent signal — Decisions
 
-The operator approved the [design](2_design.md) on 2026-11-30: the first of the four options in the first entry, the `unsafe` code of the second by name, and the other two with them. None is built.
+The operator approved the [design](2_design.md) on 2026-11-30: the first of the four options in the first entry, the `unsafe` code of the second by name, and the other two with them. ORB-30811 implements these choices.
 
 ## The crate holds the stop signals itself, with no switch
 
-**Recorded:** 2026-11 · chosen by the operator on 2026-11-30 from four options; not built · [STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md)@2 §R12
+**Recorded:** 2026-11 · chosen by the operator on 2026-11-30 from four options · [STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md)@2 §R12
 
 ### Context
 
@@ -37,11 +37,11 @@ A program on the kit that is told to stop ends at once and leaves its child runn
 
 ## The kit's first unsafe code, in one module
 
-**Recorded:** 2026-11 · approved by name by the operator on 2026-11-30; not built
+**Recorded:** 2026-11 · approved by name by the operator on 2026-11-30
 
 ### Context
 
-Taking over a signal and giving it back means `sigaction`, which Rust reaches only through `unsafe`. No kit crate has `unsafe` code today.
+Taking over a signal and giving it back means `sigaction`, which Rust reaches only through `unsafe`. Before this change the kit had no `unsafe` code.
 
 ### Decision
 
@@ -55,7 +55,7 @@ A `signal/` module in `cw-supervise` holds every `unsafe` block, each a single s
 
 ## An interrupted run is its own outcome, and the signal is delivered again
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved
 
 ### Context
 
@@ -72,7 +72,7 @@ After the group is stopped, the program still has to end, and the shell should s
 
 ## The polite stop sends SIGCONT
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved
 
 ### Context
 
@@ -86,3 +86,31 @@ Every polite stop sends `SIGTERM`, then `SIGCONT`, to the group. There is no opt
 
 - A stopped child gets the same chance to clean up as a running one.
 - Cost: a child that was stopped on purpose is continued at the stop. It is about to be killed in any case.
+
+## Signal restoration at the last-run boundary
+
+**Recorded:** 2026-11 · implementation detail in ORB-30811
+
+### Context
+
+The library controls the three dispositions, and the program controls
+which threads can receive signals. POSIX `sigaction` changes the action
+for future deliveries. A handler already dispatched on another thread
+can still be between entering the handler and recording its signal.
+Also, the Linux x86-64 glibc wrapper can add its internal `SA_RESTORER`
+flag while restoring a default action.
+
+### Decision
+
+Restore the saved actions through `sigaction` and send any recorded
+signal while the last-run guard still excludes new runs. A handler that
+stores after that point can leave a record for the next run, which will
+skip spawning and deliver it on release. The last-run boundary cannot
+wait for arbitrary host threads without changing the one-store handler
+or taking control of the host's signal masks. The supervised groups have
+already been swept at that boundary.
+
+Restore the effective disposition, mask and flags through libc. On Linux
+x86-64 a fresh default action can acquire the wrapper's private
+`SA_RESTORER` flag on restoration. The default signal behavior stays the
+same.

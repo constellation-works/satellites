@@ -29,7 +29,7 @@ mod reader;
 mod supervise;
 
 pub use cap::{Cap, Overflow};
-pub use outcome::{Captured, End, Outcome};
+pub use outcome::{Captured, End, Outcome, StopSignal};
 
 use crate::Error;
 use std::process::Command;
@@ -125,25 +125,26 @@ impl Run {
         self
     }
 
-    /// How long the group has between `SIGTERM` and `SIGKILL` once the
-    /// deadline has passed. The wait ends early when the leader exits;
-    /// `SIGKILL` follows either way. A grace, like a deadline, longer than
-    /// about ten years is treated as ten years.
+    /// How long the group has between the polite stop and `SIGKILL` at
+    /// the deadline or on a held stop signal. The wait ends early when the
+    /// leader exits, and `SIGKILL` follows either way. A grace, like a
+    /// deadline, longer than about ten years is treated as ten years.
     pub fn grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
         self
     }
 
-    /// Start the child and supervise it to the end: exit, deadline or output
-    /// limit, then the sweep, the reap and the drain.
+    /// Start the child and supervise it to the end, including the sweep,
+    /// reap and drain. If a stop signal is already held, return
+    /// [`End::Interrupted`] without starting a child.
     ///
     /// # Errors
     ///
     /// [`Error::Spawn`], keeping the program and the operating-system error,
-    /// when the child cannot be started; when it started but its supervision
-    /// could not be set up (the OS could not create a reader or writer
-    /// thread), after the group has been swept; or when its exit status
-    /// could not be collected because it was reaped elsewhere.
+    /// when the child or its supervision could not be started (including
+    /// signal handling, pipes and threads), or when its exit status could
+    /// not be collected because it was reaped elsewhere. A group that was
+    /// started is swept before returning the error.
     /// [`Error::Unsupported`] on a platform other than Linux and macOS.
     pub fn run(self) -> Result<Outcome, Error> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]

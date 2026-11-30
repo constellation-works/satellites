@@ -1,0 +1,472 @@
+//! Process-wide signal handling through the public run API.
+
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the fixture starts the isolated supervisor helper and reads its readiness and result files"
+)]
+
+#[path = "../src/signal/action.rs"]
+mod action;
+#[path = "../src/signal/tests/fixture.rs"]
+mod fixture;
+mod support;
+
+use cw_supervise::{End, Error, Outcome, Run, StopSignal};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
+use std::env;
+use std::io;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+use support::{Reaper, TestResult, sh};
+
+const CASE: &str = "CW_SUPERVISE_SIGNAL_TEST";
+const WAIT: Duration = Duration::from_secs(5);
+const DEADLINE: Duration = Duration::from_secs(20);
+const SIGNALS: [Signal; 3] = [Signal::INT, Signal::TERM, Signal::HUP];
+static CAUGHT: AtomicBool = AtomicBool::new(false);
+
+#[test]
+fn default_stop_signals_sweep_the_group_then_end_the_helper() -> TestResult {
+    for signal in SIGNALS {
+        let root = tempfile::tempdir()?;
+        let mut reaper = Reaper::default();
+        let leader = root.path().join("child");
+        let descendant = root.path().join("grandchild");
+        reaper.pid_file(leader.clone());
+        reaper.pid_file(descendant.clone());
+        let mut helper = Helper::start("live", root.path())?;
+        let leader = helper.read_pid(&leader)?;
+        let descendant = helper.read_pid(&descendant)?;
+        helper.signal(signal)?;
+        assert_eq!(helper.wait()?.signal(), Some(signal.as_raw()));
+        for pid in [leader, descendant] {
+            assert!(
+                reaper.gone_within(pid.as_raw_nonzero().get(), WAIT),
+                "{signal:?} left {pid:?} alive after the helper ended"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_ignored_hangup_stays_ignored() -> TestResult {
+    run_helper("ignored")
+}
+
+#[test]
+fn a_custom_term_handler_runs_and_stays_installed() -> TestResult {
+    run_helper("caught")
+}
+
+#[test]
+fn all_actions_are_restored_after_success_and_spawn_failure() -> TestResult {
+    run_helper("restore")
+}
+
+#[test]
+fn concurrent_runs_both_stop_before_the_helper_ends() -> TestResult {
+    send_term_to_slow_run("concurrent", &["child", "grandchild", "slow"])
+}
+
+#[test]
+fn a_run_started_after_a_signal_was_recorded_does_not_spawn() -> TestResult {
+    send_term_to_slow_run("pending", &["slow"])
+}
+
+#[test]
+fn a_child_stopped_at_the_deadline_handles_term_during_grace() -> TestResult {
+    run_helper("stopped")
+}
+
+/// Entry point launched by Helper::start with its own signal dispositions.
+#[test]
+#[ignore = "entry point for the isolated signal test helper"]
+fn signal_helper() -> TestResult {
+    let Ok(case) = env::var(CASE) else {
+        return Ok(());
+    };
+    match case.as_str() {
+        "live" => live(),
+        "ignored" => keep_own_action(Signal::HUP, libc::SIG_IGN),
+        "caught" => keep_own_action(Signal::TERM, catch as extern "C" fn(libc::c_int) as _),
+        "restore" => restored_after_run(),
+        "concurrent" => concurrent(),
+        "pending" => already_pending(),
+        "stopped" => stopped_at_deadline(),
+        case => Err(format!("unknown signal fixture: {case}").into()),
+    }
+}
+
+fn live() -> TestResult {
+    for signal in SIGNALS {
+        fixture::set(signal, libc::SIG_DFL)?;
+    }
+    let outcome = Run::new(child_with_grandchild(), DEADLINE).run()?;
+    await_redelivery(&outcome)
+}
+
+fn child_with_grandchild() -> Command {
+    sh(
+        r#"
+        /bin/sleep 30 &
+        grandchild=$!
+        trap 'printf "terminated\n"; wait "$grandchild"; exit 0' TERM
+        printf '%s\n' "$grandchild" > grandchild
+        printf '%s\n' "$$" > child
+        wait "$grandchild"
+        "#,
+        &[],
+    )
+}
+
+fn run_helper(case: &str) -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut reaper = Reaper::default();
+    let child = root.path().join("child");
+    reaper.pid_file(child.clone());
+    let mut helper = Helper::start(case, root.path())?;
+    assert!(helper.wait()?.success(), "helper failed in {case}");
+    if child.exists() {
+        let pid = read_pid(&child)?;
+        assert!(reaper.gone_within(pid.as_raw_nonzero().get(), WAIT));
+    }
+    Ok(())
+}
+
+fn send_term_to_slow_run(case: &str, pid_files: &[&str]) -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut reaper = Reaper::default();
+    for file in pid_files {
+        reaper.pid_file(root.path().join(file));
+    }
+    let mut helper = Helper::start(case, root.path())?;
+    let pids = pid_files
+        .iter()
+        .map(|file| helper.read_pid(&root.path().join(file)))
+        .collect::<Result<Vec<_>, _>>()?;
+    helper.signal(Signal::TERM)?;
+    helper.wait_for("checked")?;
+    std::fs::write(root.path().join("release"), b"")?;
+    assert_eq!(helper.wait()?.signal(), Some(Signal::TERM.as_raw()));
+    for pid in pids {
+        assert!(
+            reaper.gone_within(pid.as_raw_nonzero().get(), WAIT),
+            "{case} left {pid:?} alive"
+        );
+    }
+    Ok(())
+}
+
+fn keep_own_action(signal: Signal, handler: libc::sighandler_t) -> TestResult {
+    fixture::set(signal, handler)?;
+    let before = fixture::snapshot(signal)?;
+    let outcome = start_run(waiting_child("child", "0"), WAIT);
+    read_pid(Path::new("child"))?;
+    fixture::raise(signal)?;
+    if signal == Signal::TERM {
+        assert!(
+            CAUGHT.load(Ordering::Relaxed),
+            "custom handler was replaced"
+        );
+    }
+    std::fs::write("release", b"")?;
+    let outcome = outcome.recv_timeout(WAIT)??;
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success()),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture::snapshot(signal)?, before);
+    Ok(())
+}
+
+extern "C" fn catch(_: libc::c_int) {
+    CAUGHT.store(true, Ordering::Relaxed);
+}
+
+fn restored_after_run() -> TestResult {
+    fixture::set(Signal::INT, libc::SIG_DFL)?;
+    fixture::set(Signal::TERM, catch as extern "C" fn(libc::c_int) as _)?;
+    fixture::set(Signal::HUP, libc::SIG_IGN)?;
+    let before = SIGNALS.map(fixture::snapshot);
+    let [int, term, hup] = before;
+    let before = [int?, term?, hup?];
+    let outcome = Run::new(sh("exit 0", &[]), WAIT).run()?;
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success()),
+        "{outcome:?}"
+    );
+    assert_restored(before)?;
+    assert!(matches!(
+        Run::new(Command::new("./no-such-child"), WAIT).run(),
+        Err(Error::Spawn { source, .. }) if source.kind() == io::ErrorKind::NotFound
+    ));
+    assert_restored(before)?;
+    Ok(())
+}
+
+fn assert_restored(before: [(libc::sighandler_t, libc::c_int, bool); 3]) -> TestResult {
+    for (signal, action) in SIGNALS.into_iter().zip(before) {
+        assert_eq!(
+            fixture::snapshot(signal)?,
+            action,
+            "{signal:?} action changed"
+        );
+    }
+    Ok(())
+}
+
+fn concurrent() -> TestResult {
+    fixture::set(Signal::TERM, libc::SIG_DFL)?;
+    let slow = start_run(waiting_child("slow", "1"), WAIT + WAIT);
+    let first = start_run(child_with_grandchild(), WAIT);
+    let outcome = first.recv_timeout(WAIT + WAIT)??;
+    assert_interrupted(&outcome);
+    assert_eq!(outcome.stdout.bytes, b"terminated\n");
+    wait_for_path(Path::new("stopping"))?;
+    finish_slow_run(slow)
+}
+
+fn already_pending() -> TestResult {
+    fixture::set(Signal::TERM, libc::SIG_DFL)?;
+    let slow = start_run(waiting_child("slow", "1"), WAIT + WAIT);
+    // The slow worker and its child inherit the original mask. This thread
+    // blocks SIGTERM before starting the next run, after the first stops.
+    fixture::block_term()?;
+    wait_for_path(Path::new("stopping"))?;
+    let outcome = Run::new(sh("printf spawned > unexpected-child", &[]), WAIT).run()?;
+    assert_interrupted(&outcome);
+    assert!(outcome.swept && outcome.stdout.complete && outcome.stderr.complete);
+    assert!(outcome.stdout.bytes.is_empty() && outcome.stderr.bytes.is_empty());
+    assert!(!Path::new("unexpected-child").exists());
+    finish_slow_run(slow)
+}
+
+fn assert_interrupted(outcome: &Outcome) {
+    assert!(
+        matches!(outcome.end, End::Interrupted(StopSignal::Terminate)),
+        "{outcome:?}"
+    );
+}
+
+fn finish_slow_run(slow: mpsc::Receiver<Result<Outcome, Error>>) -> TestResult {
+    std::fs::write("checked", b"")?;
+    // After release, the last run sends SIGTERM with the default action.
+    let outcome = slow.recv_timeout(WAIT + WAIT)??;
+    assert_interrupted(&outcome);
+    await_redelivery(&outcome)
+}
+
+fn await_redelivery(outcome: &Outcome) -> TestResult {
+    // Process-directed delivery can reach another thread. Give the OS time
+    // to terminate the helper even if this thread saw the outcome first.
+    assert!(matches!(outcome.end, End::Interrupted(_)), "{outcome:?}");
+    thread::sleep(WAIT);
+    Err(format!("the helper survived redelivery: {outcome:?}").into())
+}
+
+fn start_run(command: Command, grace: Duration) -> mpsc::Receiver<Result<Outcome, Error>> {
+    let (done, outcome) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = done.send(Run::new(command, DEADLINE).grace(grace).run());
+    });
+    outcome
+}
+
+/// A child that can wait for release during normal execution or in its
+/// SIGTERM handler. In either mode it writes its pid only after setup.
+fn waiting_child(pid_file: &str, hold_on_term: &str) -> Command {
+    let mut command = Command::new("/usr/bin/perl");
+    command.args([
+        "-MPOSIX",
+        "-MTime::HiRes=time",
+        "-e",
+        r#"
+        sub wait_for_release {
+            my $until = time() + 15;
+            while (! -e "release") {
+                die "release timeout" if time() >= $until;
+                select(undef, undef, undef, 0.01);
+            }
+        }
+        if ($ARGV[1]) {
+            $SIG{TERM} = sub {
+                open(my $ready, ">", "stopping") or die $!;
+                close($ready) or die $!;
+                wait_for_release();
+                exit 0;
+            };
+        }
+        open(my $pid, ">", $ARGV[0]) or die $!;
+        print {$pid} "$$\n";
+        close($pid) or die $!;
+        POSIX::pause() while $ARGV[1];
+        wait_for_release();
+        "#,
+        pid_file,
+        hold_on_term,
+    ]);
+    command
+}
+
+fn stopped_at_deadline() -> TestResult {
+    // POSIX::pause waits in the leader itself, so there is no subprocess
+    // whose lifetime could conceal a failed SIGCONT.
+    let mut command = Command::new("/usr/bin/perl");
+    command.args([
+        "-MPOSIX",
+        "-e",
+        r#"
+        $SIG{TERM} = sub {
+            open(my $f, ">", "term") or die $!;
+            print {$f} "term";
+            close($f) or die $!;
+            exit 0;
+        };
+        open(my $f, ">", "child") or die $!;
+        print {$f} "$$\n";
+        close($f) or die $!;
+        kill "STOP", $$ or die $!;
+        POSIX::pause() while 1;
+        "#,
+    ]);
+    let deadline = Duration::from_secs(2);
+    let grace = Duration::from_secs(8);
+    let (done, outcome) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let started = Instant::now();
+        let result = Run::new(command, deadline).grace(grace).run();
+        let _ = done.send((result, started.elapsed()));
+    });
+    let pid = read_pid(Path::new("child"))?;
+    // Observe the stop without consuming it or reaping the leader.
+    poll(|| {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(status) => Ok(status),
+            Err(Errno::INTR) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    })?;
+
+    let (outcome, elapsed) = outcome.recv_timeout(deadline + grace + WAIT)?;
+    let outcome = outcome?;
+    assert!(matches!(outcome.end, End::TimedOut), "{outcome:?}");
+    assert_eq!(std::fs::read("term")?, b"term");
+    assert!(elapsed < deadline + grace, "the grace expired: {elapsed:?}");
+    Ok(())
+}
+
+fn read_pid(path: &Path) -> io::Result<Pid> {
+    poll(|| probe_pid(path))
+}
+
+fn probe_pid(path: &Path) -> io::Result<Option<Pid>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text
+            .strip_suffix('\n')
+            .and_then(|text| text.parse().ok())
+            .and_then(Pid::from_raw)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn wait_for_path(path: &Path) -> io::Result<()> {
+    poll(|| Ok(path.try_exists()?.then_some(())))
+}
+
+fn poll<T>(mut probe: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    poll_for(WAIT, &mut probe)
+}
+
+fn poll_for<T>(
+    duration: Duration,
+    mut probe: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<T> {
+    let until = Instant::now() + duration;
+    loop {
+        if let Some(value) = probe()? {
+            return Ok(value);
+        }
+        if Instant::now() >= until {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "signal fixture wait",
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The test harness is its own explicit helper. The outer test never
+/// changes a process-wide disposition or waits on the processes under Run.
+struct Helper {
+    child: Child,
+    root: std::path::PathBuf,
+}
+
+impl Helper {
+    fn start(case: &str, root: &Path) -> io::Result<Self> {
+        Command::new(env::current_exe()?)
+            .args(["--exact", "signal_helper", "--ignored", "--nocapture"])
+            .env_clear()
+            .env("HOME", root)
+            .env(CASE, case)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(|child| Self {
+                child,
+                root: root.to_owned(),
+            })
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        poll_for(DEADLINE, || self.child.try_wait())
+    }
+
+    fn signal(&self, signal: Signal) -> io::Result<()> {
+        kill_process(Pid::from_child(&self.child), signal).map_err(Into::into)
+    }
+
+    fn wait_for(&mut self, name: &str) -> io::Result<()> {
+        let path = self.root.join(name);
+        self.until_ready(|| Ok(path.try_exists()?.then_some(())))
+    }
+
+    fn read_pid(&mut self, path: &Path) -> io::Result<Pid> {
+        self.until_ready(|| probe_pid(path))
+    }
+
+    fn until_ready<T>(
+        &mut self,
+        mut ready: impl FnMut() -> io::Result<Option<T>>,
+    ) -> io::Result<T> {
+        poll(|| match self.child.try_wait()? {
+            Some(status) => Err(io::Error::other(format!(
+                "helper exited before readiness: {status}"
+            ))),
+            None => ready(),
+        })
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = poll(|| self.child.try_wait());
+        }
+    }
+}

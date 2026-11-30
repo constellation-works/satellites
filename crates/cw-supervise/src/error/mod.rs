@@ -1,9 +1,8 @@
 //! What a run fails with.
 //!
-//! Only two things are errors: the child could not be started, and the
-//! platform cannot run one within bounds. A timeout and an output overflow are
-//! [`End`](crate::End) values that carry what was captured, because the
-//! stderr of a hung child is the diagnosis.
+//! Errors report a failure to start or supervise the child, or an
+//! unsupported platform. A timeout, an output overflow and a parent
+//! interruption are [`End`](crate::End) values that carry what was captured.
 //!
 //! The crate stands alone: a unit that wraps [`Error`] maps each variant to
 //! its own kind and code in its `From` impl.
@@ -18,9 +17,8 @@ use std::io;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The child could not be started, its supervision could not be set up
-    /// (the OS could not create a pipe or a thread), or its exit status could
-    /// not be collected (the leader was reaped elsewhere; see the crate's
-    /// preconditions).
+    /// (signal handling, pipes or threads), or its exit status could not
+    /// be collected because the leader was reaped elsewhere.
     ///
     /// `source.kind()` tells "not installed" ([`io::ErrorKind::NotFound`])
     /// from "not allowed" or any other failure.

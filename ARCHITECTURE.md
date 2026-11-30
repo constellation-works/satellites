@@ -72,18 +72,22 @@ root/
 
 Owns running a child process within bounds: in its own process group, with
 a required deadline, a polite-then-forced stop, a sweep of the whole group
-on every exit path, and capped output. May import no other kit crate.
+on every exit path, and capped output. It holds default stop signals until
+the supervised groups are swept. May import no other kit crate.
 
 ```
 env/
 error/
 run/
+signal/
 ```
 
 - `env/` — clear a child's environment and pass only what the caller names.
 - `error/` — what a run fails with.
 - `run/` — one bounded run of a child process: the builder and what it
   returns.
+- `signal/` — process-wide holding, restoration and redelivery of default
+  stop signals. Owns the crate's unsafe POSIX signal calls.
 
 ## `cw-git` — bounded Git calls and object reads
 

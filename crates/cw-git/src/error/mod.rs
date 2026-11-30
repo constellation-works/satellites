@@ -2,6 +2,7 @@
 
 use crate::ObjectId;
 use cw_base::Kind;
+use cw_supervise::StopSignal;
 use std::time::Duration;
 
 /// Why a Git call or object read failed.
@@ -61,6 +62,14 @@ pub enum Error {
         /// The effective deadline.
         deadline: Duration,
     },
+    /// The supervising process received a stop signal during the Git call.
+    #[error("git {call} interrupted by {}", .signal.name())]
+    Interrupted {
+        /// The subcommand name.
+        call: &'static str,
+        /// The signal that interrupted the call.
+        signal: StopSignal,
+    },
     /// Git produced more stdout than the call allowed.
     #[error("git {call} exceeded its stdout limit")]
     OutputLimit {
@@ -85,7 +94,10 @@ impl Error {
             }
             Self::RevUnknown { .. } | Self::ObjectMissing { .. } => Kind::NotFound,
             Self::Unavailable(_) => Kind::Config,
-            Self::Failed { .. } | Self::TimedOut { .. } | Self::OutputLimit { .. } => Kind::Io,
+            Self::Failed { .. }
+            | Self::TimedOut { .. }
+            | Self::Interrupted { .. }
+            | Self::OutputLimit { .. } => Kind::Io,
             Self::Unreadable { .. } => Kind::Internal,
         }
     }

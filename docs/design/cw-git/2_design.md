@@ -185,6 +185,7 @@ One enum, with a kind for each variant, as `cw-fs` and `cw-sqlite` do. The adopt
 | `Unavailable(cw_supervise::Error)` | `git` could not be started | `Config` |
 | `Failed { call, code, stderr }` | an exit code the call did not list, or a signal | `Io` |
 | `TimedOut { call, deadline }` | the deadline passed | `Io` |
+| `Interrupted { call, signal }` | the supervisor returned `End::Interrupted` | `Io` |
 | `OutputLimit { call }` | standard output passed its cap | `Io` |
 | `Unreadable { call }` | git printed something the reader cannot read | `Internal` |
 
@@ -215,12 +216,7 @@ Each tool takes the crate when it moves its kit pin. No tool is changed by the c
 
 **Second, canon.** Its `git/` module becomes an adapter over `Git::sealed`: about the size of the name and size rules it keeps. `canon-core` gains the `cw-git` edge and drops `cw-supervise`, which it names only for the git child. Its tests of its own rules stay. No command's behaviour changes.
 
-**Third, nebula.** nebula has no kit dependency today, so this is its first. Its supervisor does two things `cw-supervise` does not:
-
-- it holds a stop signal sent to nebula while a git child runs, stops the child's group, then ends with that signal, where a kit child is left running when its parent is killed by a signal;
-- it sends `SIGCONT` with the polite stop, so a stopped child can act on it.
-
-Both are `cw-supervise`'s subject (STD-03 §R12 names a parent signal) and get a design and a task of their own in this repository. After that, nebula replaces `git.rs`, `git/supervise.rs` and `git/forward.rs` with `Git::operator`, keeps `git/discovery.rs`, and passes its 5 s grace and 120 s commit deadline. Before that, `command` would let it take the arguments and environment alone and keep its own supervisor; that is a fallback, not the plan.
+**Third, nebula.** The [parent-signal design](../supervise-parent-signal/2_design.md) covers the two behaviors nebula needs from `cw-supervise`: holding default stop signals during a run and sending `SIGCONT` with the polite stop. Nebula can replace `git.rs`, `git/supervise.rs` and `git/forward.rs` with `Git::operator`, keep `git/discovery.rs`, and pass its 5 s grace and 120 s commit deadline.
 
 **Last, orbit, under a design of its own in orbit.** This design commits orbit to nothing. What that design would have to settle:
 
@@ -263,7 +259,7 @@ New:
 
 - **The repository's own config is read in both profiles.** The sealed profile pins hooks, fsmonitor and Git transports. Custom calls may still use configured helpers such as filters, diff drivers, aliases or editors. Use external supervision for sandbox containment.
 - **An option that runs a program can still be written in source.** `--upload-pack` or `rebase -x` as a `flag` is a line a reviewer can see, not one the crate refuses. orbit refuses such options at run time; whether the crate should is left to orbit's design.
-- **A parent killed by a signal leaves its git child running**, until `cw-supervise` covers it (section 9). For canon's short reads that is a process that finishes on its own. For a commit it is the reason nebula waits.
+- **Parent stop signals follow the supervisor's rules.** `cw-supervise` holds `SIGINT`, `SIGTERM` and `SIGHUP` with default actions, cleans up the child group, and sends the signal back to the parent. If the caller receives an outcome, `cw-git` reports `Interrupted` with kind `Io`. Crashes and unhandled signals such as `SIGKILL` can still end the parent before cleanup.
 - **Linux and macOS only**, as `cw-supervise` is.
 - **No minimum git version is set.** An older git ignores a variable it does not know, so `GIT_NO_LAZY_FETCH` protects only where git has it. Git through 2.35.1 can interpret the fsmonitor pin as a program named `false`.
 - **No fetch, push, worktree or rebase call is typed.** They run through `run`. Remote work has its own rules (STD-03 §R32), which stay with the tool that automates it.

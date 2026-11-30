@@ -8,8 +8,8 @@
 use super::group::{Group, POLL_MAX, POLL_MIN};
 use super::reader::Reader;
 use super::{Captured, End, Outcome, Output, Overflow, Run};
-use crate::Error;
-use rustix::process::Signal;
+use crate::signal::{self, Hold};
+use crate::{Error, StopSignal};
 use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Stdio};
@@ -30,6 +30,7 @@ enum Watched {
     Exited,
     TimedOut,
     OutputLimit,
+    Interrupted(StopSignal),
 }
 
 pub(super) fn run(run: Run) -> Result<Outcome, Error> {
@@ -45,6 +46,13 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
         program: program.clone(),
         source,
     };
+
+    // Declared before the group so a panic or early return sweeps the
+    // group before the last guard restores and redelivers a held signal.
+    let hold = Hold::new().map_err(spawn_error)?;
+    if let Some(signal) = signal::pending() {
+        return Ok(interrupted_before_spawn(signal));
+    }
 
     command.process_group(0);
     command.stdin(if input.is_some() {
@@ -65,6 +73,9 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
             Some(log)
         }
     };
+    if let Some(signal) = signal::pending() {
+        return Ok(interrupted_before_spawn(signal));
+    }
     let spawned = command.spawn();
     // The command holds the parent's copy of a combined log's write end; the
     // log reaches end of file only once it is closed.
@@ -85,9 +96,8 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
     // A deadline or grace too far to represent (`Duration::MAX`) saturates
     // to a finite bound, so the run always reaches SIGKILL and never panics.
     let watched = watch(&mut group, after(started, deadline), &overflow);
-    if watched == Watched::TimedOut {
-        // A failure here is met by the SIGKILL and the reap that follow.
-        let _ = group.signal(Signal::TERM);
+    if matches!(watched, Watched::TimedOut | Watched::Interrupted(_)) {
+        group.polite_stop();
         group.wait_for_leader(after(Instant::now(), grace));
     }
     let reaped = group.reap();
@@ -101,7 +111,17 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
         .into_iter()
         .flatten()
         .any(|(cap, captured)| cap.overflow() == Overflow::Kill && captured.truncated);
+    // A signal can also arrive while a deadline stop is in progress or
+    // while sweeping or draining an already stopped group.
+    let late_signal = hold.finish();
+    let watched = match watched {
+        Watched::Interrupted(_) => watched,
+        Watched::Exited | Watched::TimedOut | Watched::OutputLimit => {
+            late_signal.map_or(watched, Watched::Interrupted)
+        }
+    };
     let end = match watched {
+        Watched::Interrupted(signal) => End::Interrupted(signal),
         Watched::TimedOut => End::TimedOut,
         Watched::OutputLimit => End::OutputLimit,
         Watched::Exited if kill_overflowed => End::OutputLimit,
@@ -158,11 +178,14 @@ fn start_io(
     Ok(readers)
 }
 
-/// Watch until the leader exits, the deadline passes, or a stream passes a
-/// kill cap, whichever comes first.
+/// Watch for a held signal, the leader exiting, the deadline passing or a
+/// stream passing a kill cap.
 fn watch(group: &mut Group, deadline: Instant, overflow: &Receiver<()>) -> Watched {
     let mut poll = POLL_MIN;
     loop {
+        if let Some(signal) = signal::pending() {
+            return Watched::Interrupted(signal);
+        }
         if overflow.try_recv().is_ok() {
             return Watched::OutputLimit;
         }
@@ -175,12 +198,21 @@ fn watch(group: &mut Group, deadline: Instant, overflow: &Receiver<()>) -> Watch
         }
         let wait = poll.min(deadline - now);
         match overflow.recv_timeout(wait) {
-            Ok(()) => return Watched::OutputLimit,
+            Ok(()) => return signal::pending().map_or(Watched::OutputLimit, Watched::Interrupted),
             Err(RecvTimeoutError::Timeout) => {}
             // Every reader has finished; nothing can overflow any more.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(wait),
         }
         poll = (poll * 2).min(POLL_MAX);
+    }
+}
+
+fn interrupted_before_spawn(signal: StopSignal) -> Outcome {
+    Outcome {
+        end: End::Interrupted(signal),
+        stdout: empty(),
+        stderr: empty(),
+        swept: true,
     }
 }
 

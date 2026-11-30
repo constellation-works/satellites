@@ -33,9 +33,11 @@ fn committed_files(root: &Path, search_path: Option<std::ffi::OsString>) -> Resu
 
 Use `Call` to assemble a source-written subcommand and options with values,
 validated revisions and literal paths. `Git::run` uses `cw-supervise` for the
-deadline, output caps and process group sweep. A caller with its own
-supervisor can start the child built by `Git::command` and apply its own
-limits. It must supply the input bytes to that supervisor when needed.
+deadline, output caps and process group sweep. When the supervisor returns
+an interrupted outcome, `Git::run` reports `Error::Interrupted` with kind
+`Io`. A caller with its own supervisor can start the child built by
+`Git::command` and apply its own limits. It must supply the input bytes
+to that supervisor when needed.
 
 Repository config is still read. Review custom calls for helper execution,
 including filters, diff drivers, aliases and editors. The sealed restrictions apply to the named Git features. Older Git versions may

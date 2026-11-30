@@ -18,7 +18,7 @@
 //!     .run()?;
 //! match outcome.end {
 //!     End::Exited(status) if status.success() => {}
-//!     End::Exited(_) | End::TimedOut | End::OutputLimit => {
+//!     End::Exited(_) | End::TimedOut | End::OutputLimit | End::Interrupted(_) => {
 //!         // The stderr of a failed or hung child is the diagnosis.
 //!         let _diagnosis = String::from_utf8_lossy(&outcome.stderr.bytes);
 //!     }
@@ -32,8 +32,8 @@
 //!   kept within a [`Cap`].
 //! - [`env`](mod@env): clear a command's environment and pass only named variables.
 //! - [`error`]: the [`Error`] a run fails with, which is only a failure to
-//!   start or an unsupported platform. A timeout and an output overflow are
-//!   outcomes that carry what was captured.
+//!   start or supervise the child, or an unsupported platform. A timeout,
+//!   an output overflow and an interruption carry what was captured.
 //!
 //! # What the crate guarantees
 //!
@@ -41,9 +41,16 @@
 //!   group and sets all three stdio handles itself, so a caller cannot forget
 //!   either. Program, arguments, environment, working directory and inherited
 //!   descriptors stay the caller's; the crate closes no descriptor.
-//! - **At the deadline** the group gets `SIGTERM`, then up to the grace
-//!   (ending early once the leader exits), then `SIGKILL` regardless, then the
-//!   leader is reaped.
+//! - **At the deadline or on a held stop signal** the group gets `SIGTERM`
+//!   followed by `SIGCONT`, then up to the grace (ending early once the leader
+//!   exits), then `SIGKILL` regardless, then the leader is reaped.
+//! - **The supervisor holds default stop signals.** During a run,
+//!   `SIGINT`, `SIGTERM` and `SIGHUP` with default actions are recorded. A
+//!   held signal stops every live run and prevents new runs from starting
+//!   children. When the last run finishes, the supervisor restores the
+//!   previous actions and sends the recorded signal to its own process.
+//!   If the process continues, the caller sees [`End::Interrupted`] and
+//!   should treat the run as failed without retrying.
 //! - **Every path ends with a sweep**, a clean exit included: `SIGKILL` to
 //!   the group while its leader is still unreaped, then the reap. No signal is
 //!   sent after the reap, so a reused process id is never hit. A drop guard
@@ -58,8 +65,12 @@
 //!
 //! - A descendant that calls `setsid` or daemonizes has left the group and is
 //!   not swept; a pipe it still holds is reported with `complete: false`.
-//!   Stopped descendants are not continued before the sweep (`SIGKILL` ends
-//!   them anyway).
+//!   A stopped group member is continued during the polite stop so it can
+//!   act on the pending `SIGTERM`. A running member can observe `SIGCONT`
+//!   if it handles that signal.
+//! - `SIGKILL`, a crash or the default action of `SIGQUIT` can end the
+//!   supervising process before it cleans up. An ignored or custom-handled
+//!   stop signal keeps the caller's action.
 //! - Such a descendant can also keep a reader thread (and a stdin writer
 //!   thread, if it holds stdin without reading) blocked, with its pipe, after
 //!   the run has returned; it ends when the pipe closes. The crate is sized
@@ -81,6 +92,9 @@
 //!
 //! # Preconditions
 //!
+//! - Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before
+//!   starting supervised runs. Change those actions only when no runs are
+//!   live.
 //! - The calling process reaps its children only through this crate: no
 //!   other thread waits on any child (`wait`, `waitpid(-1, ..)`, a global
 //!   child reaper), and `SIGCHLD` is neither ignored nor set with
@@ -95,10 +109,18 @@
 //! Linux and macOS. On any other platform every run returns
 //! [`Error::Unsupported`]; there is no weaker fallback that would let a
 //! caller believe a group was swept.
+//!
+//! The `signal/` module contains all of the crate's `unsafe` code, for
+//! accessing POSIX signal actions through `libc`.
+
+#![deny(unsafe_code)]
 
 pub mod env;
 pub mod error;
 pub mod run;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[expect(unsafe_code, reason = "POSIX signal actions require the libc boundary")]
+mod signal;
 
 pub use error::Error;
-pub use run::{Cap, Captured, End, Outcome, Overflow, Run};
+pub use run::{Cap, Captured, End, Outcome, Overflow, Run, StopSignal};

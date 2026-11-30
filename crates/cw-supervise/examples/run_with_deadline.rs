@@ -20,6 +20,7 @@ fn report(out: &mut impl std::io::Write, label: &str, outcome: &Outcome) -> std:
         End::Exited(status) => format!("exited ({status})"),
         End::TimedOut => String::from("timed out"),
         End::OutputLimit => String::from("stopped at the output cap"),
+        End::Interrupted(signal) => format!("interrupted by {}", signal.name()),
     };
     writeln!(
         out,
