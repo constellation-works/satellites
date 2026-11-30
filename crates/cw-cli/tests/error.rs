@@ -54,6 +54,32 @@ fn json_mode_prints_one_object_with_error_code_and_hint() -> TestResult {
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("bad \u{7f} \u{80} \u{85} \u{9f} text")]
+struct Controls;
+
+#[test]
+fn json_mode_escapes_del_and_c1_controls_and_parses_back() -> TestResult {
+    let hint = "try \u{7f}\u{85}\u{9f}\u{80}\tagain\u{1b}";
+    let error = Error::new(Kind::Refused, "bad_text", Controls);
+    let terminal = Terminal::decide(&Env::default(), "notes", Probe::piped(), Some(Format::Json));
+    let mut sink = Sink::new(terminal, Vec::new(), Vec::new());
+    sink.report(&error, Some(hint));
+    let err = String::from_utf8(sink.into_parts().1)?;
+
+    assert_eq!(
+        err,
+        concat!(
+            "{\"error\":\"bad \\u007f \\u0080 \\u0085 \\u009f text\",\"code\":\"bad_text\",",
+            "\"hint\":\"try \\u007f\\u0085\\u009f\\u0080\\tagain\\u001b\"}\n"
+        )
+    );
+    let value: serde_json::Value = serde_json::from_str(&err)?;
+    assert_eq!(value["error"], "bad \u{7f} \u{80} \u{85} \u{9f} text");
+    assert_eq!(value["hint"], hint);
+    Ok(())
+}
+
 #[test]
 fn usage_exits_2_and_every_other_kind_exits_1() {
     for kind in [

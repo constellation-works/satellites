@@ -34,8 +34,8 @@ impl<O: Write, E: Write> Sink<O, E> {
                 code: error.code(),
                 hint,
             };
-            if serde_json::to_writer(&mut self.err, &envelope).is_ok() {
-                let _ = writeln!(self.err);
+            if let Ok(json) = serde_json::to_string(&envelope) {
+                let _ = writeln!(self.err, "{}", crate::output::escape_json(&json));
             }
         } else {
             let color = Color::of(self.terminal().stderr_color());

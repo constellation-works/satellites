@@ -308,3 +308,61 @@ fn pretty_json_leaves_tables_and_plain_lines_unchanged() -> TestResult {
     }
     Ok(())
 }
+
+/// DEL and the C1 controls, which `serde_json` writes raw, between ordinary
+/// text, a tab and a line break, a character just outside each range and one
+/// beyond ASCII.
+const CONTROLS: &str = "a\u{7f}b\u{80}c\u{85}d\u{9f}e\t\n\u{7e}\u{a0}é\u{1b}";
+
+#[test]
+fn json_escapes_del_and_c1_controls_compact_and_pretty() -> TestResult {
+    let payload = serde_json::json!({ "note": CONTROLS, CONTROLS: ["\u{85}"] });
+    for pretty in [false, true] {
+        let mut sink = sink(Probe::piped(), Some(Format::Json));
+        if pretty {
+            sink = sink.pretty_json();
+        }
+        sink.emit(&payload, |_| Table::default())?;
+        sink.emit_text(&payload, |_| String::new())?;
+        sink.emit_text_spans(&payload, |_| Vec::new())?;
+        sink.finish()?;
+        let written = String::from_utf8(sink.into_parts().0)?;
+
+        // Nothing but plain ASCII control characters is left raw.
+        assert!(
+            !written.contains(|c: char| matches!(c, '\u{7f}'..='\u{9f}')),
+            "{written:?}"
+        );
+        for escape in ["\\u007f", "\\u0080", "\\u0085", "\\u009f"] {
+            assert!(written.contains(escape), "{escape} in {written:?}");
+        }
+        // The U+0000–U+001F escapes are serde_json's own, and a character
+        // beyond the C1 range stays as it was.
+        assert!(written.contains("\\t\\n~"), "{written:?}");
+        assert!(written.contains("é\\u001b"), "{written:?}");
+        assert!(written.contains("\u{7e}\u{a0}é"), "{written:?}");
+
+        // Every document parses back to the original value.
+        let parsed = serde_json::Deserializer::from_str(&written).into_iter::<serde_json::Value>();
+        let documents = parsed.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            documents,
+            [payload.clone(), payload.clone(), payload.clone()]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn json_without_such_characters_is_unchanged_byte_for_byte() -> TestResult {
+    let payload =
+        serde_json::json!({ "text": "tab\t line\n esc\u{1b} quote\" back\\ é \u{a0} \u{2028}" });
+    let mut sink = sink(Probe::piped(), Some(Format::Json));
+    sink.emit(&payload, |_| Table::default())?;
+    sink.finish()?;
+    assert_eq!(
+        String::from_utf8(sink.into_parts().0)?,
+        serde_json::to_string(&payload)? + "\n"
+    );
+    Ok(())
+}

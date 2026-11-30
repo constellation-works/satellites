@@ -27,6 +27,7 @@ mod table;
 mod wrap;
 
 pub use escape::escape;
+pub(crate) use escape::escape_json;
 pub use style::{Color, Role};
 pub use table::{Align, Cell, Column, Table};
 pub use wrap::wrap;
@@ -36,6 +37,7 @@ use crate::terminal::{Mode, Terminal};
 use escape::escape_text;
 use latch::Latch;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 /// Where a command's output goes, and how it is rendered there.
@@ -299,6 +301,11 @@ impl<O: Write, E: Write> Sink<O, E> {
             serde_json::to_string(payload)
         }
         .map_err(Error::Encode)?;
+        // The encoder leaves DEL and the C1 controls raw; every control
+        // character is escaped, as in the other modes.
+        if let Cow::Owned(escaped) = escape_json(&text) {
+            text = escaped;
+        }
         text.push('\n');
         Ok(text)
     }

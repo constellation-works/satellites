@@ -70,6 +70,10 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
   JSON whose shape the SDK rejects as a JSON-RPC message (neither a request, a
   notification nor a response) is answered `-32600` without an `id` rather than with
   `"id": null`. A client that writes whole, well-formed JSON-RPC lines never meets either.
+- **Control characters** in a frame are all escaped: besides U+0000–U+001F, which the SDK's
+  encoder escapes, the server writes DEL (U+007F) and the C1 controls (U+0080–U+009F) as
+  `\u007f` and `\u0080`–`\u009f`. The frame is the same JSON and its values read back as
+  they were; `Harness::receive_line` returns a line as written, for a test of that.
 - **Closing standard input** ends the session: `serve_stdio` returns `Ok(())`, also when the
   client leaves before the handshake. The protocol SDK reports a failure to read the input
   the same way, so it also ends with `Ok(())`; `Error::Connection` means the handshake
