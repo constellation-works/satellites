@@ -11,7 +11,7 @@ summary: How Db::preflight decides through read-only descriptors alone whether a
 
 # SQLite schema preflight — Design
 
-The operator approved this design on 2026-11-30. Nothing is built yet. This document describes one addition to `cw-sqlite`. The reasons are in the [overview](1_overview.md).
+The operator approved this design on 2026-11-30, and it is built as written; the [decisions](4_decisions.md) record how three test states are made. This document describes one addition to `cw-sqlite`. The reasons are in the [overview](1_overview.md).
 
 *Changed after three reviews. The first draft read through a SQLite connection on the write-ahead log, which can create a `-wal` and can update read marks in the `-shm`; section 1 replaces it with a path that holds no writable descriptor. The second draft reported the version in the log's last commit frame, which SQLite writes before it makes the commit visible to readers; sections 2 and 3 replace the single version with two bounds, and the call no longer returns a number. A third review found that one transaction can end in several commit frames, and section 3 groups them. Section 7 states the audit gap and the contract the operator chose.*
 

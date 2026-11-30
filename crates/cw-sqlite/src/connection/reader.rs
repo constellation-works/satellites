@@ -284,6 +284,27 @@ fn open_as(
     })
 }
 
+/// The schema version (`user_version`) in the main file at `real`, the
+/// resolved `path`, alone: opened through SQLite with `immutable=1`, so it is
+/// opened read-only, takes no lock, and opens neither the `-wal` nor the
+/// `-shm`. For [`crate::Db::preflight`], which reads the log itself.
+///
+/// The file is never opened outside SQLite: closing such a descriptor would
+/// drop the POSIX locks of every SQLite connection to it in this process.
+pub(crate) fn main_file_version(path: &Path, real: &Path) -> Result<u32> {
+    let sqlite = |action| move |e: rusqlite::Error| Error::sqlite(action, path, e);
+    let conn = Connection::open_with_flags(
+        format!("file:{}?immutable=1", uri_path(real)),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sqlite("open"))?;
+    set_pragma(&conn, "query_only", "ON").map_err(sqlite("configure"))?;
+    get_pragma(&conn, "user_version", None).map_err(sqlite("read the schema version of"))
+}
+
 /// `path` for a `file:` URI: `%`, `?` and `#` escaped, as SQLite requires.
 fn uri_path(path: &Path) -> String {
     let mut out = String::new();

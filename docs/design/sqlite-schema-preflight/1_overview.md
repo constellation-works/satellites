@@ -6,14 +6,14 @@ updated_date: 2026-11-30
 status: Accepted
 feature: sqlite-schema-preflight
 doc_role: overview
-stage: building
-next: Build `Db::preflight` in `cw-sqlite`.
+stage: built
+next: Programs take the call when they move their kit pin.
 summary: cw-sqlite gains a call that says, through read-only descriptors alone, whether a database is newer than this build, also when its WAL files are missing, so a program can refuse a newer store before it writes anything beside it.
 ---
 
 # SQLite schema preflight — Overview
 
-The operator approved this design on 2026-11-30. Nothing is built yet. `cw-sqlite` gains one call, `Db::preflight`, which says whether a database is newer than this build and cannot create or change a file: every descriptor it holds is read-only. It answers for a database whose `-wal` and `-shm` are missing, which `Db::read_strict` refuses. Three reviews of earlier drafts each found a fault, and the [decisions](4_decisions.md) record what changed. The [design](2_design.md) holds the rules.
+The operator approved this design on 2026-11-30, and it is built. `cw-sqlite` gains one call, `Db::preflight`, which says whether a database is newer than this build and cannot create or change a file: every descriptor it holds is read-only. It answers for a database whose `-wal` and `-shm` are missing, which `Db::read_strict` refuses. Three reviews of earlier drafts each found a fault, and the [decisions](4_decisions.md) record what changed. The [design](2_design.md) holds the rules.
 
 ## 1. Motivation
 
@@ -40,10 +40,11 @@ A store loses both files when a connection that does not keep them closes last, 
 | Concern | File |
 | --- | --- |
 | The call | [`crates/cw-sqlite/src/db/mod.rs`](../../../crates/cw-sqlite/src/db/mod.rs) |
-| The frame walk, the bounds and the two looks | a new module under [`crates/cw-sqlite/src/connection/`](../../../crates/cw-sqlite/src/connection/) |
+| The frame walk | [`crates/cw-sqlite/src/connection/wal.rs`](../../../crates/cw-sqlite/src/connection/wal.rs) |
+| The bounds, the decision and the two looks | [`crates/cw-sqlite/src/connection/preflight.rs`](../../../crates/cw-sqlite/src/connection/preflight.rs) |
 | The main-file read | [`crates/cw-sqlite/src/connection/reader.rs`](../../../crates/cw-sqlite/src/connection/reader.rs) |
 | The new refusal | [`crates/cw-sqlite/src/error/mod.rs`](../../../crates/cw-sqlite/src/error/mod.rs) |
-| Tests | a new `crates/cw-sqlite/tests/preflight.rs` |
+| Tests | [`crates/cw-sqlite/tests/preflight.rs`](../../../crates/cw-sqlite/tests/preflight.rs) |
 | What a reader of the crate is told | [`crates/cw-sqlite/README.md`](../../../crates/cw-sqlite/README.md) |
 
 ## 4. Who takes it

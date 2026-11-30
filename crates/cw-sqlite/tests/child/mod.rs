@@ -77,6 +77,11 @@ impl Owned {
         self.child.stdin.take()
     }
 
+    /// Whether the child has exited, without waiting.
+    pub fn exited(&mut self) -> std::io::Result<bool> {
+        Ok(self.child.try_wait()?.is_some())
+    }
+
     /// Close stdin and wait for the child to exit, killing it at the
     /// deadline. `Ok(true)` when it exited successfully.
     pub fn finish(mut self, deadline: Instant) -> std::io::Result<bool> {

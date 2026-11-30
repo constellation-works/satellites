@@ -31,6 +31,9 @@
 //! // with `Error::WalUnavailable` when the database's `-wal` or `-shm` is
 //! // missing, never served from the main file alone.
 //! let strict = db.read_strict()?;
+//! // A command that must refuse a newer store before it writes anything,
+//! // an audit line included, asks first; this creates and changes no file.
+//! db.preflight()?;
 //! # let _ = (count, strict);
 //! # Ok(())
 //! # }
@@ -38,7 +41,7 @@
 //!
 //! - [`db`]: [`Db`], the database a project names once, and what it does:
 //!   [`Db::write`], [`Db::open_writer`], [`Db::checkpoint_truncate`],
-//!   [`Db::read`], [`Db::read_strict`], [`Db::check`].
+//!   [`Db::read`], [`Db::read_strict`], [`Db::preflight`], [`Db::check`].
 //! - [`connection`]: [`Writer`], the owned read-write connection
 //!   [`Db::open_writer`] returns; [`Reader`], the read-only connection
 //!   [`Db::read`] and [`Db::read_strict`] return; and how both kinds of connection are opened.

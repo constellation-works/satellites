@@ -75,6 +75,16 @@
 //!   `Error::Sqlite` (`SQLITE_READONLY`), as does a write through a
 //!   [`Writer`] from [`crate::Db::open_writer`], and nothing is changed.
 //!   Once the last connection has closed, a writer maps it writable again.
+//! - **The schema preflight** ([`crate::Db::preflight`]) creates and changes
+//!   no file because every descriptor it holds is read-only. It looks at
+//!   names without opening them, reads the main file's version through
+//!   SQLite with `immutable=1` (read-only, no lock, neither the `-wal` nor
+//!   the `-shm` opened), and opens the `-wal` itself, read-only, to walk its
+//!   frames as SQLite's recovery accepts them. It never opens the `-shm` and
+//!   never opens a SQLite connection on the log. The walk cannot see whether
+//!   the log's final transaction is visible yet, so the call decides from a
+//!   low and a high bound on the version a reader sees, and two looks at the
+//!   files bracket its reads, repeated until the lock wait when they differ.
 //! - **The lock wait** is one deadline for the whole call: the lock wait
 //!   after the call started, by the clock (`Instant`), at most `i32::MAX`
 //!   milliseconds (about 24.8 days), as `busy_timeout` capped it. It bounds
@@ -109,7 +119,9 @@
 mod deadline;
 mod files;
 mod pragma;
+mod preflight;
 mod reader;
+mod wal;
 mod writer;
 
 pub use reader::Reader;
@@ -118,6 +130,7 @@ pub use writer::Writer;
 pub(crate) use deadline::Deadline;
 pub(crate) use files::{create_if_missing, inspect, resolve};
 pub(crate) use pragma::{get as get_pragma, set as set_pragma};
+pub(crate) use preflight::preflight;
 pub(crate) use reader::{open as open_reader, open_strict as open_strict_reader};
 pub(crate) use writer::{
     CheckpointAttempt, checkpoint_truncate, open as open_writer,

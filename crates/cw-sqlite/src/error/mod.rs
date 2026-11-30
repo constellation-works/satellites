@@ -41,6 +41,10 @@ pub enum Error {
     /// pages, so it is not read in place of the log. An ordinary
     /// [`crate::Db::read`] or [`crate::Db::write`] of the same database
     /// creates or rebuilds the files, after which a strict read can succeed.
+    ///
+    /// [`crate::Db::preflight`] returns it, with `missing` empty, for a
+    /// `-wal` in a log format version the crate does not know, which SQLite
+    /// refuses too; `source` names the version.
     #[error(
         "{} cannot be read without creating or changing files: its write-ahead log files ({}) are missing or need recovery; an ordinary read or write of it creates or rebuilds them",
         path.display(),
@@ -92,7 +96,9 @@ pub enum Error {
         problems: Vec<String>,
     },
     /// The database was migrated by a newer build than this one. It is
-    /// refused for reads and writes, and left as it is.
+    /// refused for reads and writes, and left as it is. From
+    /// [`crate::Db::preflight`], `found` is the lowest version any reader
+    /// can see.
     #[error(
         "{} is at schema version {found}, newer than the {supported} this build knows; upgrade this tool",
         path.display()
@@ -105,9 +111,37 @@ pub enum Error {
         /// How many migration steps this build has.
         supported: u32,
     },
+    /// [`crate::Db::preflight`] could not show which version readers see: a
+    /// newer build's migration is committed to the database's write-ahead
+    /// log and may not have taken effect yet. Readers see a version between
+    /// `low`, which this build knows, and `high`, which it does not.
+    ///
+    /// The files cannot show whether the log's last transaction is visible
+    /// to readers yet. Usually it is, and the database is newer; it may also
+    /// be a commit whose writer is still syncing it, or died there, which a
+    /// recovery can still accept. Either way a newer build has written its
+    /// migration into the log, so a caller stops as it does for
+    /// [`Error::Incompatible`], whose kind this shares. Nothing was written.
+    #[error(
+        "{}: a migration to schema version {high} is written to its write-ahead log and may not have taken effect yet, so whether it is newer than this build is uncertain; readers may still see version {low}; this build knows versions up to {supported}; nothing was written; upgrade this tool",
+        path.display()
+    )]
+    Unsettled {
+        /// The database file.
+        path: PathBuf,
+        /// The lowest version a reader can see now, which this build knows.
+        low: u32,
+        /// The highest version a reader can see, now or after a recovery:
+        /// the version the log's last transaction records.
+        high: u32,
+        /// How many migration steps this build has.
+        supported: u32,
+    },
     /// The database could not be put in WAL mode: the filesystem does not
     /// support it (some network filesystems), or something else holds the
-    /// database in another mode.
+    /// database in another mode. [`crate::Db::preflight`] returns it when a
+    /// `-journal` is beside the database: a rollback-journal transaction of
+    /// another tool may be unfinished there.
     #[error("{} stayed in journal mode {mode}, not WAL", path.display())]
     NotWal {
         /// The database file.
@@ -150,7 +184,7 @@ impl Error {
             Self::WalUnavailable { .. } => Kind::Refused,
             Self::Locked { .. } => Kind::Busy,
             Self::Corrupt { .. } | Self::CheckFailed { .. } => Kind::Corrupt,
-            Self::Incompatible { .. } => Kind::Incompatible,
+            Self::Incompatible { .. } | Self::Unsettled { .. } => Kind::Incompatible,
             Self::NotWal { .. } | Self::Migration { .. } | Self::Sqlite { .. } => Kind::Io,
         }
     }
@@ -259,6 +293,28 @@ pub(crate) fn checkpoint_busy() -> rusqlite::Error {
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
         Some(String::from(
             "the write-ahead log checkpoint was blocked by another connection",
+        )),
+    )
+}
+
+/// The error for a schema preflight whose files kept changing past the
+/// call's lock wait.
+pub(crate) fn preflight_busy() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+        Some(String::from(
+            "the database's files kept changing while the schema preflight read them",
+        )),
+    )
+}
+
+/// The error for a write-ahead log in a format version this build cannot
+/// read, as SQLite refuses one.
+pub(crate) fn unknown_wal_version(version: u32) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        Some(format!(
+            "the write-ahead log is in format version {version}, which this build does not know"
         )),
     )
 }
