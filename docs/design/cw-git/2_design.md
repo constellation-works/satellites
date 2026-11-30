@@ -3,7 +3,7 @@ title: cw-git — Design
 owner: claude
 created_date: 2026-11-30
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: cw-git
 doc_role: design
 summary: What a cw-git crate owns, the fixed rules every git child runs under, its API, what stays with each tool, and the order canon, nebula and orbit would take it.
@@ -11,7 +11,7 @@ summary: What a cw-git crate owns, the fixed rules every git child runs under, i
 
 # cw-git — Design
 
-A proposal, not built. The reasons are in the [overview](1_overview.md), and the choices that are the operator's in the [decisions](4_decisions.md). Facts about canon, nebula and orbit were read from each tool's `agent-main` on 2026-11-30; the counts for orbit are approximate.
+Approved by the operator on 2026-11-30, not built. The reasons are in the [overview](1_overview.md), and the choices in the [decisions](4_decisions.md). Facts about canon, nebula and orbit were read from each tool's `agent-main` on 2026-11-30; the counts for orbit are approximate.
 
 ## 1. What the crate owns
 
@@ -51,7 +51,7 @@ For an action taken as the operator, such as a commit to their repository. It is
 - The locale is left alone: a hook may depend on it, and the crate reads no text.
 - The caller drops its own override variables before handing the rest over ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R11); `cw_supervise::env::Allow` already does that.
 
-STD-05 §R10 asks for an allowlist for a child that is not fully trusted. The operator's git, running the operator's hooks, is as trusted as their shell, and a hook may need any variable. nebula's code states the same reading. The [decisions](4_decisions.md#the-operator-profile-passes-the-environment-through) record it for the operator to confirm.
+STD-05 §R10 asks for an allowlist for a child that is not fully trusted. The operator's git, running the operator's hooks, is as trusted as their shell, and a hook may need any variable. nebula's code states the same reading. The [decisions](4_decisions.md#the-operator-profile-passes-the-environment-through) record it, and that the operator has not ruled on the reading itself.
 
 ## 3. A call
 
@@ -222,7 +222,7 @@ Each tool takes the crate when it moves its kit pin. No tool is changed by the c
 
 Both are `cw-supervise`'s subject (STD-03 §R12 names a parent signal) and get a design and a task of their own in this repository. After that, nebula replaces `git.rs`, `git/supervise.rs` and `git/forward.rs` with `Git::operator`, keeps `git/discovery.rs`, and passes its 5 s grace and 120 s commit deadline. Before that, `command` would let it take the arguments and environment alone and keep its own supervisor; that is a fallback, not the plan.
 
-**Last, orbit, under a design of its own in orbit.** This proposal commits orbit to nothing. What that design would have to settle:
+**Last, orbit, under a design of its own in orbit.** This design commits orbit to nothing. What that design would have to settle:
 
 - orbit has no kit dependency; taking one is a decision of its own;
 - it would use `command` and keep its supervisor;

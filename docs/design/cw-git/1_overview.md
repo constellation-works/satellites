@@ -3,17 +3,17 @@ title: cw-git — Overview
 owner: claude
 created_date: 2026-11-30
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: cw-git
 doc_role: overview
-stage: design
-next: The operator decides the scope, the API and the adoption order.
-summary: A proposed kit crate that owns how a command-line tool runs the git program, so the environment, the argument rules and the output readers have one definition instead of one per tool.
+stage: building
+next: Build `cw-git` from canon's git module.
+summary: A kit crate that owns how a command-line tool runs the git program, so the environment, the argument rules and the output readers have one definition instead of one per tool.
 ---
 
 # cw-git — Overview
 
-This is a proposal. Nothing here is built, and nothing is built before the operator approves it. The kit has no git crate. Three constellation tools run the `git` program, each with its own code for it. This proposes one kit crate, `cw-git`, that owns how `git` is run and how its output is read, and leaves to each tool what it does with git. The [design](2_design.md) holds the rules and the API, and the [decisions](4_decisions.md) the choices that are the operator's.
+The operator approved this design on 2026-11-30. None of it is built. The kit has no git crate. Three constellation tools run the `git` program, each with its own code for it. This design adds one kit crate, `cw-git`, that owns how `git` is run and how its output is read, and leaves to each tool what it does with git. The [design](2_design.md) holds the rules and the API, and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 
@@ -39,7 +39,7 @@ Each rule was learned by one tool and is missing from another. A list of what a 
 
 ## 2. Core Concepts
 
-- **Profile.** How much of the machine a git child sees. Two are proposed. **Sealed**: the child sees the repository's objects and nothing of the operator's setup, for a read whose answer must depend on the commit alone. **Operator**: the child is the operator's own git, with their identity, signing, hooks and credentials, for a commit made on their behalf.
+- **Profile.** How much of the machine a git child sees. There are two. **Sealed**: the child sees the repository's objects and nothing of the operator's setup, for a read whose answer must depend on the commit alone. **Operator**: the child is the operator's own git, with their identity, signing, hooks and credentials, for a commit made on their behalf.
 - **Call.** One run of one git subcommand, built so that an option can only be written in source and a value from input can only be a value.
 - **Reply.** The exit code and the standard output of a call. Which exit codes are answers is stated by the call; any other is an error.
 - **Object read.** A typed read of a commit: its full id, the entries of a directory, the bytes of blobs. Two tools need each of the three today.

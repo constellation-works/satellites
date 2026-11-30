@@ -3,19 +3,19 @@ title: cw-git — Decisions
 owner: claude
 created_date: 2026-11-30
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: cw-git
 doc_role: decisions
-summary: The choices behind a cw-git crate, each proposed and none yet approved - whether the kit gets one, how wide it is, its two profiles, and the order tools take it.
+summary: The choices behind a cw-git crate - whether the kit gets one, how wide it is, its two profiles, and the order tools take it.
 ---
 
 # cw-git — Decisions
 
-Every entry is proposed. None is approved, and nothing is built. The [design](2_design.md) describes the recommended choice of each.
+The operator approved the [design](2_design.md) on 2026-11-30, choosing the first of the four options in the first entry and confirming the order in the last. The reading of a standard in the second entry was put to the operator and not ruled on; it stands as designed. None is built.
 
 ## The kit gets a git crate, sized by what two tools need
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · chosen by the operator on 2026-11-30 from four options; not built
 
 ### Context
 
@@ -37,7 +37,7 @@ Build `cw-git` from canon's module: the two profiles, the call builder, the boun
 
 ## The operator profile passes the environment through
 
-**Recorded:** 2026-11 · proposed · reads [STD-05](../../standards/STD-05-security-boundaries/STD-05.md)@1 §R10 as not binding here
+**Recorded:** 2026-11 · approved with the design, the reading itself not ruled on; not built · reads [STD-05](../../standards/STD-05-security-boundaries/STD-05.md)@1 §R10 as not binding here
 
 ### Context
 
@@ -49,12 +49,12 @@ Two profiles. The sealed one is an allowlist of one name, the search path. The o
 
 ### Consequences
 
-- This is a reading of §R10, not a deviation from it. If the operator reads the rule as binding, the operator profile becomes an allowlist the caller extends, and this entry becomes a recorded deviation.
+- This is a reading of §R10, not a deviation from it, and the operator has not ruled on it. If the operator reads the rule as binding, the operator profile becomes an allowlist the caller extends, and this entry becomes a recorded deviation.
 - The caller still keeps its own override variables out (§R11).
 
 ## A general call, with the kind of each argument fixed in source
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 
@@ -71,7 +71,7 @@ One builder, `Call`, where an option can only be a `&'static str` and a value fr
 
 ## The crate reports names; the tool judges them
 
-**Recorded:** 2026-11 · proposed · [STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md)@8 §R4, §R47
+**Recorded:** 2026-11 · approved, not built · [STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md)@8 §R4, §R47
 
 ### Context
 
@@ -88,7 +88,7 @@ canon's module refuses a tree name its working-tree code would refuse (`..`, `.g
 
 ## The unstarted child is public
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 
@@ -104,7 +104,7 @@ orbit's supervisor runs children inside a sandbox and can cancel them. `cw-super
 
 ## canon first, nebula after the supervisor, orbit by its own design
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · confirmed by the operator on 2026-11-30; not built
 
 ### Context
 
