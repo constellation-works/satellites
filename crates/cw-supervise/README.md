@@ -2,7 +2,8 @@
 
 Run a child process within bounds: in its own process group, with a required deadline, a
 polite-then-forced stop, a sweep of the whole group on every exit path, and capped output.
-Synchronous, on std threads; system calls through `rustix`, no `unsafe`.
+Runs synchronously on standard-library threads. All `unsafe` code is in
+`src/signal/`, which accesses POSIX signal actions through `libc`.
 
 ```rust
 use cw_supervise::{Cap, End, Run, env};
@@ -25,8 +26,9 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
 
 | Type | Holds |
 |---|---|
-| `Outcome` | `end`, the `stdout` and `stderr` captures, and `swept` (cleanup reached the group and reaped the leader) |
-| `End` | `Exited(ExitStatus)`, `TimedOut` or `OutputLimit` |
+| `Outcome` | `end`, the `stdout` and `stderr` captures, and `swept` (the group was swept and the leader reaped, or no child started) |
+| `End` | `Exited(ExitStatus)`, `TimedOut`, `OutputLimit` or `Interrupted(StopSignal)` |
+| `StopSignal` | `Interrupt` (`SIGINT`), `Terminate` (`SIGTERM`) or `Hangup` (`SIGHUP`) |
 | `Captured` | `bytes`, `truncated` (more than the cap was written), `complete` (read to its end) |
 | `Cap` | `truncate(n)`: keep `n` bytes, drain the rest; `kill(n)`: keep `n` bytes, stop the group |
 
@@ -35,18 +37,24 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
 - **The crate isolates the child.** It sets the new process group and all three stdio handles
   on the caller's command, so a caller cannot forget them. Program, arguments, environment,
   working directory and inherited descriptors stay the caller's; nothing is closed.
-- **At the deadline:** `SIGTERM` to the group, up to the grace (ending early once the leader
-  exits), `SIGKILL` to the group regardless, then the reap. The result is `End::TimedOut`
-  with what was captured.
+- **At the deadline or on a held stop signal**, the group gets `SIGTERM` followed by
+  `SIGCONT`, up to the grace (ending early once the leader exits), then `SIGKILL`
+  and the reap.
+- **The supervisor holds default stop signals.** During a run, `SIGINT`, `SIGTERM`
+  and `SIGHUP` with default actions are recorded. A held signal stops every live
+  run and prevents new runs from starting children. When the last run finishes,
+  the supervisor restores the previous actions and sends the recorded signal to
+  its own process. If the process continues, the caller sees `End::Interrupted`
+  and should treat the run as failed without retrying.
 - **Every path ends with a sweep**, a clean exit included: `SIGKILL` to the group while its
   leader is unreaped, then the reap, waited for at most 2 s. No signal is sent after the
   reap. A drop guard does the same on a panic or an early return.
 - **Output is never lost silently.** After the sweep the readers get up to 2 s. A pipe still
   held then (by a process that left the group) is returned with what was read and
   `complete: false`, and the real exit status is kept. An interrupted read is retried.
-- **Only a failure to start is an error**, typed, with the program and the `io::Error`, so
-  "not installed" (`ErrorKind::NotFound`) is distinguishable. A timeout and an output
-  overflow are outcomes.
+- **Failures to start or supervise a child** carry the program and an `io::Error`,
+  so "not installed" (`ErrorKind::NotFound`) is distinguishable. A timeout, an
+  output overflow and an interruption are outcomes.
 
 ## The environment
 
@@ -57,8 +65,12 @@ environment. The crate ships no list of names.
 
 ## Limits
 
-- A descendant that calls `setsid` or daemonizes is not swept; stopped descendants are not
-  continued before the sweep.
+- A descendant that calls `setsid` or daemonizes is not swept. A stopped member of
+  the group is continued during the polite stop so it can act on the pending
+  `SIGTERM`. A running member can observe `SIGCONT` if it handles that signal.
+- `SIGKILL`, a crash or the default action of `SIGQUIT` can end the supervising
+  process before it cleans up. Ignored signals and custom handlers keep the
+  caller's action.
 - Such a descendant can keep a reader (or stdin writer) thread blocked, with its pipe, after
   the run returns, until it closes the pipe. The crate is sized for command-line tools.
 - The grace after `SIGTERM` ends as soon as the leader exits, deliberately, as the design
@@ -68,6 +80,8 @@ environment. The crate ships no list of names.
   caller exits. On macOS `swept` is also false when the leader exited before the sweep
   (the kernel refuses a signal to a group of zombies as it does one it may not send).
 - A deadline or grace longer than about ten years is treated as ten years.
+- Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before starting
+  supervised runs. Change those actions only when no runs are live.
 - Precondition: the calling process reaps its children only through this crate: no other
   waiter, and `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`.
 - Linux and macOS only. On any other platform every run returns `Error::Unsupported`; there

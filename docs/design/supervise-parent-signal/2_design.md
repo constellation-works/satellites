@@ -11,7 +11,7 @@ summary: How cw-supervise holds a stop signal while a child runs, stops the grou
 
 # Supervise parent signal — Design
 
-Approved by the operator on 2026-11-30, not built. The reasons are in the [overview](1_overview.md), and the choices in the [decisions](4_decisions.md). The rules of sections 1 to 3 are the ones nebula's supervisor runs today (`nebula-core/src/git/forward.rs` and `supervise.rs`, read on 2026-11-30), restated for the kit.
+Approved by the operator on 2026-11-30 and implemented in `cw-supervise`. The reasons are in the [overview](1_overview.md), and the choices in the [decisions](4_decisions.md). Sections 1 to 3 apply the rules used by nebula's supervisor on 2026-11-30 (`nebula-core/src/git/forward.rs` and `supervise.rs`) to the kit.
 
 ## 1. Holding a stop signal
 
@@ -24,7 +24,7 @@ The stop signals are `SIGINT`, `SIGTERM` and `SIGHUP`.
 | The handler records and returns | One store to an atomic: the number of the signal. Nothing else is safe inside a handler, and nothing else is done |
 | Every live run sees it | The loop that watches a run looks at the record on each pass, at most 20 ms apart |
 | The old action comes back | When the last live run ends, each signal's previous action is put back, on every path including a panic ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R4) |
-| The signal is delivered again | After the old action is back, the crate sends the recorded signal to its own process. At its default, that ends the program with the signal's own status |
+| The signal is delivered again | After the old action is back, the crate sends the recorded signal to its own process. At its default, that ends the program with the signal's own status. See the [handoff boundary](4_decisions.md#signal-restoration-at-the-last-run-boundary) for a handler already dispatched on another thread |
 
 A program need not ask for any of this. There is no switch to turn it off: a program that wants to handle these signals itself installs its handler before it runs a child, and is then left alone.
 
@@ -64,9 +64,9 @@ impl StopSignal {
 
 ## 3. What a caller sees
 
-In the usual program, nothing: the signal is delivered again before `run` returns, and the program ends there, with the child's group already gone. The shell sees a program ended by the signal, as it would have without the kit.
+In the usual program, the supervisor sends the signal again before `run` returns. The shell sees a program ended by the signal after the child's group has been swept.
 
-A caller sees `End::Interrupted` only when the signal does not end the program at once: another run is still live on another thread, or the thread has the signal blocked. It treats it as a failed run that it must not retry.
+A caller can see `End::Interrupted` while another run is live, while the signal is blocked, or while another thread is receiving the process-directed signal. It treats that outcome as a failed run without retrying.
 
 `End` gains a variant, so a program that matches on it without a wildcard stops compiling when it moves its pin. That is meant: each program decides what an interrupted run is in its own terms. `cw-git` maps it to an `Interrupted` error of its own.
 
@@ -74,7 +74,7 @@ A caller sees `End::Interrupted` only when the signal does not end the program a
 
 At the polite stop, the group gets `SIGTERM` and then `SIGCONT`.
 
-A stopped process acts on no signal but `SIGKILL` until it is continued. A child can be stopped without anyone meaning it: it leads a group that is not the terminal's, so a hook that reads the terminal is stopped by `SIGTTIN`. Today such a child sits out the grace and is killed with no chance to remove a lock file. With `SIGCONT` after `SIGTERM`, it wakes with the stop request pending and handles it.
+A stopped process can handle `SIGTERM` once it is continued. A child can be stopped by job control when a hook reads the terminal from its own process group and receives `SIGTTIN`. With `SIGCONT` after `SIGTERM`, it wakes with the stop request pending and can handle it within the grace.
 
 This applies to every polite stop: at a deadline and on a held signal. A child that is not stopped is unaffected, unless it handles `SIGCONT` itself. There is no option for it.
 
@@ -90,7 +90,7 @@ This applies to every polite stop: at a deadline and on a held signal. A child t
 
 A new module `signal/` in `cw-supervise` owns the three signals: taking over, the record, giving back, delivering again. The run asks it two things: hold, and is one pending.
 
-Taking over a signal means calling `sigaction`, which Rust can only do through `unsafe`. No kit crate has any `unsafe` today, and `cw-supervise`'s README says so. This design puts the kit's first `unsafe` in `signal/`, in about five blocks, each a `sigaction` or `sigemptyset` call with its safety comment, through the `libc` crate, which is already in the lock file. The handler does one atomic store.
+Taking over a signal uses `sigaction`. The production `unsafe` is in `signal/action.rs`, with one `libc` call in each block and a safety comment. The query reads the action from the output buffer only after `sigaction` succeeds. The handler does one atomic store.
 
 The alternative is the `signal-hook` crate, which offers a safe call to set a flag on a signal. It does not fit the rules of section 1. Its documentation says its handler stays installed once registered and that the default action is not restored, and it has no call that tells whether a signal was ignored before, so a `nohup` program would be stopped by a signal it was told to ignore. The [decisions](4_decisions.md#the-kits-first-unsafe-code-in-one-module) record the choice, which the operator approved.
 

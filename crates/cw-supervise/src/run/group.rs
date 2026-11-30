@@ -87,9 +87,16 @@ impl Group {
         }
     }
 
+    /// Give stopped group members a chance to act on the pending SIGTERM.
+    pub(super) fn polite_stop(&self) {
+        // A failure here is met by the SIGKILL and the reap that follow.
+        let _ = self.signal(Signal::TERM);
+        let _ = self.signal(Signal::CONT);
+    }
+
     /// Signal the whole group, never after the reap: only while the leader
     /// is held and not reaped elsewhere. Whether the signal was sent.
-    pub(super) fn signal(&self, signal: Signal) -> Result<(), Errno> {
+    fn signal(&self, signal: Signal) -> Result<(), Errno> {
         if self.reaped_elsewhere {
             return Err(Errno::CHILD);
         }

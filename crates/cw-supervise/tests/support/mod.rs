@@ -47,6 +47,7 @@ impl Reaper {
         let gone = gone_within(pid, within);
         if gone {
             self.pids.retain(|&p| p != pid);
+            self.pid_files.retain(|path| pid_in_file(path) != Some(pid));
         }
         gone
     }
@@ -54,17 +55,17 @@ impl Reaper {
 
 impl Drop for Reaper {
     fn drop(&mut self) {
-        let from_files = self
-            .pid_files
-            .iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok())
-            .filter_map(|text| text.trim().parse().ok());
+        let from_files = self.pid_files.iter().filter_map(|path| pid_in_file(path));
         for pid in self.pids.iter().copied().chain(from_files) {
             if let Some(pid) = Pid::from_raw(pid) {
                 let _ = kill_process(pid, Signal::KILL);
             }
         }
     }
+}
+
+fn pid_in_file(path: &std::path::Path) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 /// The process ids printed one per line in `text`.

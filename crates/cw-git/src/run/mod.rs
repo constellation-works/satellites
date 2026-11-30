@@ -182,6 +182,7 @@ impl Git {
                 deadline,
             }),
             End::OutputLimit => Ok(Execution::OutputLimit(outcome.stdout.bytes)),
+            End::Interrupted(signal) => Err(Error::Interrupted { call: name, signal }),
         }
     }
 
