@@ -3,7 +3,7 @@ title: Supervise parent signal — Design
 owner: claude
 created_date: 2026-11-30
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: supervise-parent-signal
 doc_role: design
 summary: How cw-supervise holds a stop signal while a child runs, stops the group, ends the run as interrupted and delivers the signal again, and why it sends SIGCONT with the polite stop.
@@ -11,7 +11,7 @@ summary: How cw-supervise holds a stop signal while a child runs, stops the grou
 
 # Supervise parent signal — Design
 
-A proposal, not built. The reasons are in the [overview](1_overview.md), and the choices that are the operator's in the [decisions](4_decisions.md). The rules of sections 1 to 3 are the ones nebula's supervisor runs today (`nebula-core/src/git/forward.rs` and `supervise.rs`, read on 2026-11-30), restated for the kit.
+Approved by the operator on 2026-11-30, not built. The reasons are in the [overview](1_overview.md), and the choices in the [decisions](4_decisions.md). The rules of sections 1 to 3 are the ones nebula's supervisor runs today (`nebula-core/src/git/forward.rs` and `supervise.rs`, read on 2026-11-30), restated for the kit.
 
 ## 1. Holding a stop signal
 
@@ -92,7 +92,7 @@ A new module `signal/` in `cw-supervise` owns the three signals: taking over, th
 
 Taking over a signal means calling `sigaction`, which Rust can only do through `unsafe`. No kit crate has any `unsafe` today, and `cw-supervise`'s README says so. This design puts the kit's first `unsafe` in `signal/`, in about five blocks, each a `sigaction` or `sigemptyset` call with its safety comment, through the `libc` crate, which is already in the lock file. The handler does one atomic store.
 
-The alternative is the `signal-hook` crate, which offers a safe call to set a flag on a signal. It does not fit the rules of section 1. Its documentation says its handler stays installed once registered and that the default action is not restored, and it has no call that tells whether a signal was ignored before, so a `nohup` program would be stopped by a signal it was told to ignore. The [decisions](4_decisions.md#the-kits-first-unsafe-code-in-one-module) record the choice for the operator.
+The alternative is the `signal-hook` crate, which offers a safe call to set a flag on a signal. It does not fit the rules of section 1. Its documentation says its handler stays installed once registered and that the default action is not restored, and it has no call that tells whether a signal was ignored before, so a `nohup` program would be stopped by a signal it was told to ignore. The [decisions](4_decisions.md#the-kits-first-unsafe-code-in-one-module) record the choice, which the operator approved.
 
 ## 7. What the kit then covers of nebula's supervisor
 

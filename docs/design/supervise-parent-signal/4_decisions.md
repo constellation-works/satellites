@@ -3,7 +3,7 @@ title: Supervise parent signal — Decisions
 owner: claude
 created_date: 2026-11-30
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: supervise-parent-signal
 doc_role: decisions
 summary: The choices behind cw-supervise holding stop signals - that the crate does it itself and by default, that it brings the kit's first unsafe code, how a run then ends, and SIGCONT at the polite stop.
@@ -11,11 +11,11 @@ summary: The choices behind cw-supervise holding stop signals - that the crate d
 
 # Supervise parent signal — Decisions
 
-Every entry is proposed. None is approved, and nothing is built. The [design](2_design.md) describes the recommended choice of each.
+The operator approved the [design](2_design.md) on 2026-11-30: the first of the four options in the first entry, the `unsafe` code of the second by name, and the other two with them. None is built.
 
 ## The crate holds the stop signals itself, with no switch
 
-**Recorded:** 2026-11 · proposed · [STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md)@2 §R12
+**Recorded:** 2026-11 · chosen by the operator on 2026-11-30 from four options; not built · [STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md)@2 §R12
 
 ### Context
 
@@ -37,7 +37,7 @@ A program on the kit that is told to stop ends at once and leaves its child runn
 
 ## The kit's first unsafe code, in one module
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved by name by the operator on 2026-11-30; not built
 
 ### Context
 
@@ -55,7 +55,7 @@ A `signal/` module in `cw-supervise` holds every `unsafe` block, each a single s
 
 ## An interrupted run is its own outcome, and the signal is delivered again
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 
@@ -72,7 +72,7 @@ After the group is stopped, the program still has to end, and the shell should s
 
 ## The polite stop sends SIGCONT
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 

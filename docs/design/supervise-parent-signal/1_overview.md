@@ -3,17 +3,17 @@ title: Supervise parent signal — Overview
 owner: claude
 created_date: 2026-11-30
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: supervise-parent-signal
 doc_role: overview
-stage: design
-next: The operator decides whether cw-supervise holds stop signals itself, and whether the kit takes its first unsafe code for it.
-summary: A proposal that cw-supervise stop a child's group when its own process is told to stop, and continue a stopped child at the polite stop, so a program on the kit never leaves a child running behind it.
+stage: building
+next: Build the signal module and the two changes to the run in `cw-supervise`.
+summary: cw-supervise is to stop a child's group when its own process is told to stop, and continue a stopped child at the polite stop, so a program on the kit never leaves a child running behind it.
 ---
 
 # Supervise parent signal — Overview
 
-This is a proposal. Nothing here is built, and nothing is built before the operator approves it. `cw-supervise` runs a child in its own process group and stops that group at a deadline. It does nothing when the program itself is told to stop. This proposes that it hold a stop signal while a child runs, stop the group as it does at a deadline, and then let the signal end the program. It also proposes one smaller change to the polite stop. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices that are the operator's.
+The operator approved this design on 2026-11-30. None of it is built. `cw-supervise` runs a child in its own process group and stops that group at a deadline. It does nothing when the program itself is told to stop. Under this design it holds a stop signal while a child runs, stops the group as it does at a deadline, and then lets the signal end the program. The design also makes one smaller change to the polite stop. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 
