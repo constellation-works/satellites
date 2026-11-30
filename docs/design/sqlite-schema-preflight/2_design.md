@@ -53,7 +53,7 @@ A `-wal` that is absent, empty or shorter than its header holds no frames. The w
 
 ## 3. The two bounds
 
-**What a walk cannot see.** A writer appends a transaction's frames, the commit frame last, then syncs the log, and only then records the new end of the log in the `-shm`, which is what makes the commit visible to readers. A writer that is still syncing, or whose sync failed, or that died there, leaves a whole, checksum-valid commit frame that no reader sees. If every connection later closes, SQLite's recovery walks the log as the crate does and accepts it. If instead another writer commits first, it starts at the recorded end and overwrites it.
+**What a walk cannot see.** A writer appends a transaction's frames, the commit frame last, then syncs the log, and only then records the new end of the log in the `-shm`, which is what makes the commit visible to readers. A writer that is still syncing, or whose sync failed, or that died there, leaves a whole, checksum-valid commit frame that no reader sees. If the connections then end without a clean close, as after a crash, the next connection's recovery walks the log as the crate does and accepts it. If instead another writer commits first, it starts at the recorded end and overwrites it.
 
 **How much can be unseen.** Every writer starts at the recorded end and holds the write lock while it appends. So whatever valid frames lie past the recorded end were written by one transaction: the last one in the log. Every commit before the last is visible.
 
@@ -168,7 +168,7 @@ In `crates/cw-sqlite/tests/preflight.rs`, through the public API. "Nothing chang
 | A newer version's commit frame written, not visible; readers see a compatible version | `Error::Unsettled` naming both, and nothing changed |
 | A compatible version's commit frame written, not visible | `Ok` |
 | The unseen frame, then a real writer commits an ordinary write | The unseen frame is overwritten: `Ok` |
-| The unseen frame, then every connection closes and a reader opens with SQLite | Recovery accepts the frame and the reader sees the newer version; the call had refused |
+| The unseen frame, then the process holding the database is killed and a reader opens with SQLite | Recovery accepts the frame and the reader sees the newer version; the call had refused |
 | A newer build's migration is the last commit, fully visible | `Error::Unsettled` |
 | The same, followed by one more commit; the same, followed by a checkpoint | `Error::Incompatible` both times |
 | A newer version in the main file | `Error::Incompatible`, and nothing changed |
