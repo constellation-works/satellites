@@ -58,8 +58,20 @@ doc:
 
 # Supply chain (STD-02 R23, STD-05 R23/R24): advisories, licenses, sources.
 deny:
-	@if $(CARGO) deny --version >/dev/null 2>&1; then \
-		$(CARGO) deny check; \
+	@set -e; if $(CARGO) deny --version >/dev/null 2>&1; then \
+		advisory_db="$${CARGO_HOME:-$$HOME/.cargo}/advisory-dbs"; \
+		parent="$$advisory_db"; \
+		while [ ! -e "$$parent" ] && [ ! -L "$$parent" ]; do parent=$$(dirname "$$parent"); done; \
+		if [ -d "$$parent" ] && [ -w "$$parent" ] && [ -x "$$parent" ] \
+			&& { [ ! -e "$$advisory_db/db.lock" ] || [ -w "$$advisory_db/db.lock" ]; }; then \
+			$(CARGO) deny check; \
+		else \
+			mkdir -p target/cargo-deny; \
+			config=$$(mktemp target/cargo-deny/config.XXXXXXXX); \
+			trap 'rm "$$config"' EXIT; \
+			awk '{print} /^\[advisories\]$$/ {print "db-path = \"target/cargo-deny/advisory-dbs\""}' deny.toml > "$$config"; \
+			$(CARGO) deny check --config "$$config"; \
+		fi; \
 	else \
 		$(call missing_tool,cargo-deny,the supply-chain check); \
 	fi
