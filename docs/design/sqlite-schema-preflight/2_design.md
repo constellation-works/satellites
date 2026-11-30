@@ -81,7 +81,15 @@ The version a reader sees now is between the two. They are equal unless the log'
 | Low is past supported | `Error::Incompatible`, with the low bound as the version found. Every reader sees a newer version |
 | Low is supported and high is past it | `Error::Unsettled`. A migration to a newer version is in the log, and the files do not show whether readers see it yet |
 
-**Unsettled is not a transient.** The usual cause is a newer build's migration that was the last commit and is fully visible: the bytes look the same as a commit still syncing. It settles when any later transaction commits or a checkpoint runs, and the newer build that wrote the migration does both in ordinary use. The call does not wait for it.
+**What unsettled covers, and how long it lasts.** The files look the same in three situations:
+
+- **The migration is visible and nothing was committed after it.** This is the usual one. Readers already see the newer version, so the store is newer. The result stays unsettled until any later transaction commits or a checkpoint runs, and then becomes `Error::Incompatible`.
+- **The newer build is still syncing its commit.** Readers see the older version for the length of one sync.
+- **The newer build's sync failed, or it died there.** Readers see the older version until one of two things happens. A writer commits, which overwrites the frame. Or the last connection goes away and another opens, whose recovery accepts the frame and makes the store newer for every reader. Where each command opens its own connection, that is the next command of any kind, a read included. It lasts longer only while some process keeps a connection open and nobody commits.
+
+In all three a newer build has written a migration into this store's log, so a build that does not know that version stops. The call does not wait, because waiting changes none of them.
+
+**The message says the outcome is uncertain.** `Error::Unsettled` does not say the store is too new. It says that a migration to the named version is written to the store's log, that it may not have taken effect yet, that readers may still see the named older version, and that nothing was written.
 
 ## 4. No stale answer
 
@@ -135,7 +143,7 @@ The sidecar cases:
 | `-shm`, with content in the `-wal` | The main file and the frame walk, as with the `-shm` present |
 | both | The main file |
 
-`Error::Unsettled` is the one new variant. Its kind is `Kind::Incompatible`: a store whose compatibility is in doubt is treated as incompatible, and a program that maps kinds to exit codes needs no new case. The design recommends that an adopter report it as it reports a newer store ([decisions](4_decisions.md)).
+`Error::Unsettled` is the one new variant. Its kind is `Kind::Incompatible`: a store whose compatibility is in doubt is treated as incompatible, and a program that maps kinds to exit codes needs no new case. The design recommends that an adopter give it the exit of a newer store and keep the message's uncertainty ([decisions](4_decisions.md)).
 
 ## 7. Use before an audit line
 

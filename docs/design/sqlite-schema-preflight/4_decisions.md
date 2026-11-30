@@ -80,7 +80,7 @@ The call works with a low and a high bound on the version a reader sees, which d
 - A caller gets a decision, not a version. One that needs the number opens a reader.
 - Cost: a newer build's migration that is the last commit reads as unsettled, not newer, until the next commit or checkpoint. `Error` gains a variant, and a program that matches it exhaustively adds an arm.
 
-## An unsettled store is reported as a newer one
+## An unsettled store is refused, and the message says the outcome is uncertain
 
 **Recorded:** 2026-11 · proposed; added after a third review
 
@@ -92,14 +92,14 @@ The usual unsettled store is one a newer build migrated, where the migration is 
 
 Open, for the operator. The design recommends the first:
 
-- **Report it as a newer store (recommended).** The adopting program gives the same error code and exit as for a newer store, and says that a migration to the named version is in the store's log. In the usual case nothing differs from a newer store. In the rare one, mutating commands are refused while read commands still work, until the newer build runs again.
+- **Refuse with a newer store's exit and an uncertain message (recommended).** The adopting program stops as it does for a newer store. Its message does not say the store is too new: it says a migration to the named version is in the store's log and may not have taken effect yet, and that nothing was written. In the usual case the store is in fact newer. In the rare one, a mutating command is refused while readers still see a compatible store, for as long as the [design](2_design.md) describes in section 3.
 - **Report it under its own code.** Exact, and a second code for scripts and people to handle, for a state that is nearly always just a newer store.
 - **Settle it with an ordinary read.** `Db::read` sees what readers see, so the result is always exact. In a writable directory it can create or rebuild the `-shm` beside a store that may be newer, which is the write the preflight exists to avoid.
 
 ### Consequences
 
 - Under the first, a refused command writes nothing in every case, and no caller handles a new code.
-- Cost under the first: in the rare case the message names a version that readers do not see yet.
+- Cost under the first: a build that could still have written is refused in the rare case. The remedy is the same in every case: upgrade, since a newer build has already written its migration into the store's log.
 
 ## The main file is read through SQLite
 
