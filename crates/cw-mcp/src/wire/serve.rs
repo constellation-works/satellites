@@ -1,5 +1,6 @@
 //! Serving a connection on a private runtime.
 
+use super::escape::EscapeControls;
 use super::handler::Handler;
 use crate::error::{Error, Result};
 use crate::server::Server;
@@ -44,7 +45,9 @@ where
     result
 }
 
-/// Serve `server` on one connection until its input closes.
+/// Serve `server` on one connection until its input closes. What it writes
+/// has every control character escaped: the SDK leaves DEL and the C1
+/// controls raw.
 ///
 /// Input closed before the handshake ends is a clean end too: the client
 /// went away and there is nothing to answer.
@@ -54,7 +57,10 @@ where
     R: AsyncRead + Send + Unpin + 'static,
     W: AsyncWrite + Send + Unpin + 'static,
 {
-    let running = match Handler::new(server.shared).serve((input, output)).await {
+    let running = match Handler::new(server.shared)
+        .serve((input, EscapeControls::new(output)))
+        .await
+    {
         Ok(running) => running,
         Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
         Err(error) => return Err(Error::Connection(Box::new(error))),

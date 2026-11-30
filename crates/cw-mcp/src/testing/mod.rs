@@ -84,6 +84,16 @@ impl Harness {
         self.client.send_line(line)
     }
 
+    /// The next line the server wrote, as the bytes came, without its line
+    /// break: for a test of how a frame is written, not what it says.
+    ///
+    /// # Errors
+    ///
+    /// No line came within the deadline, or the server closed its output.
+    pub fn receive_line(&mut self) -> io::Result<String> {
+        self.client.read_line()
+    }
+
     /// The next line the server wrote, parsed as JSON.
     ///
     /// # Errors
@@ -91,7 +101,7 @@ impl Harness {
     /// No line came within the deadline, the server closed its output, or
     /// the line is not JSON.
     pub fn receive(&mut self) -> io::Result<Value> {
-        let line = self.client.read_line()?;
+        let line = self.receive_line()?;
         serde_json::from_str(&line).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,

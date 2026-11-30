@@ -5,7 +5,9 @@
 //! it, including ESC, BEL and CR. Every control character becomes a visible
 //! escape (`\n`, `\t`, `\r`, else `\u{1b}`), so a value cannot move the
 //! cursor, change the colour, or break a tab-separated line in two. JSON
-//! output does not pass through here: its encoder escapes them itself.
+//! output does not pass through here: [`escape_json`] finishes what its
+//! encoder leaves, DEL and the C1 controls, so the same characters are
+//! escaped in every mode.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -22,6 +24,29 @@ pub fn escape(value: &str) -> Cow<'_, str> {
 /// layout, such as a notice or an error message.
 pub(crate) fn escape_text(text: &str) -> Cow<'_, str> {
     escape_except(text, &['\n', '\t'])
+}
+
+/// `json`, a document `serde_json` wrote, with DEL (U+007F) and the C1
+/// controls (U+0080 to U+009F) written as `\u00XX`.
+///
+/// `serde_json` escapes only U+0000 to U+001F. The characters changed here
+/// are not JSON syntax, so they can only be inside a string, where `\u00XX`
+/// reads back as the same character; every other byte is untouched. Borrows
+/// when there is nothing to escape.
+pub(crate) fn escape_json(json: &str) -> Cow<'_, str> {
+    let needs = |c: char| matches!(c, '\u{7f}'..='\u{9f}');
+    if !json.chars().any(needs) {
+        return Cow::Borrowed(json);
+    }
+    let mut out = String::with_capacity(json.len() + 8);
+    for c in json.chars() {
+        if needs(c) {
+            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn escape_except<'a>(value: &'a str, keep: &[char]) -> Cow<'a, str> {

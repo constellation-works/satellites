@@ -4,6 +4,7 @@
 
 #[cfg(feature = "test-support")]
 mod duplex;
+mod escape;
 mod handler;
 mod serve;
 
