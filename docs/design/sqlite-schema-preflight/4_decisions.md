@@ -11,7 +11,7 @@ summary: Why the check gets its own call, why the crate reads the log's frames i
 
 # SQLite schema preflight — Decisions
 
-Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built. A first review changed the second entry and reframed the last. A second review added the third.
+Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
 
 ## The check gets its own call
 
@@ -68,7 +68,7 @@ The second draft returned the version in the log's last committed first-page fra
 
 ### Decision
 
-The call works with a low and a high bound on the version a reader sees, which differ only by the log's final transaction, and returns `Ok`, `Incompatible` or a new `Unsettled`. It returns no number. The alternatives were:
+The call works with a low and a high bound on the version a reader sees, which differ only by the log's final transaction, and returns `Ok`, `Incompatible` or a new `Unsettled`. It returns no number. A third review found that one transaction can end in several commit frames, where SQLite pads a commit to a sector boundary, so the final transaction includes every repeat of its commit frame; a wrong grouping can only lower the low bound. The alternatives were:
 
 - **Refuse any log with content that a writer may be using.** The bytes cannot show whether a writer is there, so this refuses every store the crate's writers have touched.
 - **Refuse whenever the final transaction changed the version.** A store whose last commit was a migration this build knows would then refuse every audited write, and since refused commands write nothing, it would stay refused.
@@ -79,6 +79,27 @@ The call works with a low and a high bound on the version a reader sees, which d
 - `Ok` holds whichever way the final transaction goes, so a compatible migration as the last commit does not refuse anyone.
 - A caller gets a decision, not a version. One that needs the number opens a reader.
 - Cost: a newer build's migration that is the last commit reads as unsettled, not newer, until the next commit or checkpoint. `Error` gains a variant, and a program that matches it exhaustively adds an arm.
+
+## An unsettled store is reported as a newer one
+
+**Recorded:** 2026-11 · proposed; added after a third review
+
+### Context
+
+The usual unsettled store is one a newer build migrated, where the migration is the last commit and every reader already sees it. The files look the same when the newer build died between writing that commit and making it visible, and readers still see the older version.
+
+### Decision
+
+Open, for the operator. The design recommends the first:
+
+- **Report it as a newer store (recommended).** The adopting program gives the same error code and exit as for a newer store, and says that a migration to the named version is in the store's log. In the usual case nothing differs from a newer store. In the rare one, mutating commands are refused while read commands still work, until the newer build runs again.
+- **Report it under its own code.** Exact, and a second code for scripts and people to handle, for a state that is nearly always just a newer store.
+- **Settle it with an ordinary read.** `Db::read` sees what readers see, so the result is always exact. In a writable directory it can create or rebuild the `-shm` beside a store that may be newer, which is the write the preflight exists to avoid.
+
+### Consequences
+
+- Under the first, a refused command writes nothing in every case, and no caller handles a new code.
+- Cost under the first: in the rare case the message names a version that readers do not see yet.
 
 ## The main file is read through SQLite
 

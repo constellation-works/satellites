@@ -55,13 +55,20 @@ A `-wal` that is absent, empty or shorter than its header holds no frames. The w
 
 **What a walk cannot see.** A writer appends a transaction's frames, the commit frame last, then syncs the log, and only then records the new end of the log in the `-shm`, which is what makes the commit visible to readers. A writer that is still syncing, or whose sync failed, or that died there, leaves a whole, checksum-valid commit frame that no reader sees. If the connections then end without a clean close, as after a crash, the next connection's recovery walks the log as the crate does and accepts it. If instead another writer commits first, it starts at the recorded end and overwrites it.
 
-**How much can be unseen.** Every writer starts at the recorded end and holds the write lock while it appends. So whatever valid frames lie past the recorded end were written by one transaction: the last one in the log. Every commit before the last is visible.
+**How much can be unseen.** Every writer starts at the recorded end and holds the write lock while it appends. So whatever valid frames lie past the recorded end were written by one transaction: the last one in the log. Every transaction before the last is visible.
+
+**One transaction can carry several commit frames.** On storage that does not promise power-safe overwrite, SQLite pads a synced commit to a sector boundary by writing the transaction's commit frame again, as many times as it takes, before it records the new end. Each copy is itself a commit frame. So a commit frame does not always end a transaction, and the walk groups them:
+
+- A *repeat* is a commit frame whose page number, database size and page bytes equal those of the frame just before it, itself a commit frame. That is exactly what the padding writes.
+- A repeat belongs to the transaction it repeats. The log's *final transaction* is the last commit frame that is not a repeat, with the frames of its transaction before it and every repeat after it.
+
+The grouping can err in one direction only. A real transaction that rewrites one page with the very bytes the previous commit frame holds is taken for a repeat and joined to the transaction before it. That lowers the low bound, which can turn a newer result into an unsettled one and never the reverse.
 
 From that the call takes two versions:
 
 | Bound | What it is | How it is found |
 | --- | --- | --- |
-| **Low** | The lowest version a reader can see now | The higher of the main file's version and the last committed first-page frame *before* the log's final transaction |
+| **Low** | The lowest version a reader can see now | The higher of the main file's version and the last committed first-page frame *before* the log's final transaction, repeats counted with it |
 | **High** | The highest version a reader can see, now or after recovery | The last committed first-page frame in the whole log, or the low bound when the log has none |
 
 The version a reader sees now is between the two. They are equal unless the log's final transaction changed the version and no checkpoint has copied it to the main file yet. A checkpoint copies only visible frames, which is why the main file raises the low bound.
@@ -128,7 +135,7 @@ The sidecar cases:
 | `-shm`, with content in the `-wal` | The main file and the frame walk, as with the `-shm` present |
 | both | The main file |
 
-`Error::Unsettled` is the one new variant. Its kind is `Kind::Incompatible`: a store whose compatibility is in doubt is treated as incompatible, and a program that maps kinds to exit codes needs no new case.
+`Error::Unsettled` is the one new variant. Its kind is `Kind::Incompatible`: a store whose compatibility is in doubt is treated as incompatible, and a program that maps kinds to exit codes needs no new case. The design recommends that an adopter report it as it reports a newer store ([decisions](4_decisions.md)).
 
 ## 7. Use before an audit line
 
@@ -169,6 +176,8 @@ In `crates/cw-sqlite/tests/preflight.rs`, through the public API. "Nothing chang
 | A compatible version's commit frame written, not visible | `Ok` |
 | The unseen frame, then a real writer commits an ordinary write | The unseen frame is overwritten: `Ok` |
 | The unseen frame, then the process holding the database is killed and a reader opens with SQLite | Recovery accepts the frame and the reader sees the newer version; the call had refused |
+| The same four cases written through a connection opened without power-safe overwrite (`psow=0`), so that each commit carries a padding copy, with a transaction that changes only the version | The same results. In particular the unseen newer version is `Error::Unsettled`, never `Error::Incompatible` |
+| A visible newer version followed by two ordinary single-page commits, without power-safe overwrite | `Error::Incompatible`: real commits are not taken for repeats |
 | A newer build's migration is the last commit, fully visible | `Error::Unsettled` |
 | The same, followed by one more commit; the same, followed by a checkpoint | `Error::Incompatible` both times |
 | A newer version in the main file | `Error::Incompatible`, and nothing changed |
