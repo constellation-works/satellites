@@ -53,7 +53,7 @@ A `-wal` that is absent, empty or shorter than its header holds no frames. The w
 
 ## 3. The two bounds
 
-**What a walk cannot see.** A writer appends a transaction's frames, the commit frame last, then syncs the log, and only then records the new end of the log in the `-shm`, which is what makes the commit visible to readers. A writer that is still syncing, or whose sync failed, or that died there, leaves a whole, checksum-valid commit frame that no reader sees. If the connections then end without a clean close, as after a crash, the next connection's recovery walks the log as the crate does and accepts it. If instead another writer commits first, it starts at the recorded end and overwrites it.
+**What a walk cannot see.** A writer appends a transaction's frames, the commit frame last, then syncs the log, and only then records the new end of the log in the `-shm`, which is what makes the commit visible to readers. A writer that is still syncing, or whose sync failed, or that died there, leaves a whole, checksum-valid commit frame that no reader sees. If the connections then end without a clean close, as after a crash, the next connection's recovery walks the log as the crate does and can accept it. If instead another writer commits first, it starts at the recorded end and overwrites it.
 
 **How much can be unseen.** Every writer starts at the recorded end and holds the write lock while it appends. So whatever valid frames lie past the recorded end were written by one transaction: the last one in the log. Every transaction before the last is visible.
 
@@ -85,11 +85,11 @@ The version a reader sees now is between the two. They are equal unless the log'
 
 - **The migration is visible and nothing was committed after it.** This is the usual one. Readers already see the newer version, so the store is newer. The result stays unsettled until any later transaction commits or a checkpoint runs, and then becomes `Error::Incompatible`.
 - **The newer build is still syncing its commit.** Readers see the older version for the length of one sync.
-- **The newer build's sync failed, or it died there.** Readers see the older version until one of two things happens. A writer commits, which overwrites the frame. Or the last connection goes away and another opens, whose recovery accepts the frame and makes the store newer for every reader. Where each command opens its own connection, that is the next command of any kind, a read included. It lasts longer only while some process keeps a connection open and nobody commits.
+- **The newer build's sync failed, or it died there.** Readers see the older version until the frame is settled one way or the other. A writer that commits overwrites it. After the connections end uncleanly, as in a crash, the next connection's recovery can accept it, which makes the store newer for every reader. After a clean last close it can be discarded instead, with the log or at the next write. A new connection does not by itself guarantee a recovery. It stays unsettled for as long as none of these has happened.
 
 In all three a newer build has written a migration into this store's log, so a build that does not know that version stops. The call does not wait, because waiting changes none of them.
 
-**The message says the outcome is uncertain.** `Error::Unsettled` does not say the store is too new. It says that a migration to the named version is written to the store's log, that it may not have taken effect yet, that readers may still see the named older version, and that nothing was written.
+**The message says the outcome is uncertain.** `Error::Unsettled` does not say the store is too new. It says that a migration to the named version is written to the store's log, that it may not have taken effect yet, and that nothing was written. It names two more versions separately: the one this build supports, and the older one readers may still see.
 
 ## 4. No stale answer
 
@@ -186,6 +186,7 @@ In `crates/cw-sqlite/tests/preflight.rs`, through the public API. "Nothing chang
 | The unseen frame, then the process holding the database is killed and a reader opens with SQLite | Recovery accepts the frame and the reader sees the newer version; the call had refused |
 | The same four cases written through a connection opened without power-safe overwrite (`psow=0`), so that each commit carries a padding copy, with a transaction that changes only the version | The same results. In particular the unseen newer version is `Error::Unsettled`, never `Error::Incompatible` |
 | A visible newer version followed by two ordinary single-page commits, without power-safe overwrite | `Error::Incompatible`: real commits are not taken for repeats |
+| A visible newer version whose commit is followed by a real commit of one frame with the same page number, database size and bytes, written into the log by the test | `Error::Unsettled`: a byte-identical real commit takes the conservative side, and is never `Ok` |
 | A newer build's migration is the last commit, fully visible | `Error::Unsettled` |
 | The same, followed by one more commit; the same, followed by a checkpoint | `Error::Incompatible` both times |
 | A newer version in the main file | `Error::Incompatible`, and nothing changed |

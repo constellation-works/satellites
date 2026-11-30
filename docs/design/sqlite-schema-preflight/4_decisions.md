@@ -92,7 +92,7 @@ The usual unsettled store is one a newer build migrated, where the migration is 
 
 Open, for the operator. The design recommends the first:
 
-- **Refuse with a newer store's exit and an uncertain message (recommended).** The adopting program stops as it does for a newer store. Its message does not say the store is too new: it says a migration to the named version is in the store's log and may not have taken effect yet, and that nothing was written. In the usual case the store is in fact newer. In the rare one, a mutating command is refused while readers still see a compatible store, for as long as the [design](2_design.md) describes in section 3.
+- **Refuse with a newer store's exit and an uncertain message (recommended).** The adopting program stops as it does for a newer store. Its message does not say the store is too new: it says a migration to the named version is in the store's log and may not have taken effect yet, names the version this build supports and the older one readers may still see, and says that nothing was written. In the usual case the store is in fact newer. In the rare one, a mutating command is refused while readers still see a compatible store, for as long as the [design](2_design.md) describes in section 3.
 - **Report it under its own code.** Exact, and a second code for scripts and people to handle, for a state that is nearly always just a newer store.
 - **Settle it with an ordinary read.** `Db::read` sees what readers see, so the result is always exact. In a writable directory it can create or rebuild the `-shm` beside a store that may be newer, which is the write the preflight exists to avoid.
 
