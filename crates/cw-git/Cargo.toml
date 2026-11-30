@@ -1,0 +1,26 @@
+[package]
+name = "cw-git"
+version.workspace = true
+description = "Bounded Git calls and typed object reads for one repository."
+readme = "README.md"
+keywords = ["git", "cli"]
+categories = ["command-line-interface", "development-tools"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+test-support = ["dep:tempfile"]
+
+[dependencies]
+cw-base.workspace = true
+cw-supervise.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+cw-git = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true

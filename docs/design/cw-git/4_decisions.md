@@ -11,11 +11,11 @@ summary: The choices behind a cw-git crate - whether the kit gets one, how wide 
 
 # cw-git — Decisions
 
-The operator approved the [design](2_design.md) on 2026-11-30, choosing the first of the four options in the first entry and confirming the order in the last. The operator confirmed the reading of a standard in the second entry the same day. None is built.
+The operator approved the [design](2_design.md) on 2026-11-30, choosing the first of the four options in the first entry and confirming the order in the last. The operator confirmed the reading of a standard in the second entry the same day. The crate build is ORB-30802.
 
 ## The kit gets a git crate, sized by what two tools need
 
-**Recorded:** 2026-11 · chosen by the operator on 2026-11-30 from four options; not built
+**Recorded:** 2026-11 · chosen by the operator on 2026-11-30 from four options
 
 ### Context
 
@@ -37,7 +37,7 @@ Build `cw-git` from canon's module: the two profiles, the call builder, the boun
 
 ## The operator profile passes the environment through
 
-**Recorded:** 2026-11 · reading confirmed by the operator on 2026-11-30; not built · reads [STD-05](../../standards/STD-05-security-boundaries/STD-05.md)@1 §R10 as not binding here
+**Recorded:** 2026-11 · reading confirmed by the operator on 2026-11-30 · reads [STD-05](../../standards/STD-05-security-boundaries/STD-05.md)@1 §R10 as not binding here
 
 ### Context
 
@@ -45,7 +45,7 @@ STD-05 §R10 requires an allowlisted environment for a child that is not fully t
 
 ### Decision
 
-Two profiles. The sealed one is an allowlist of one name, the search path. The operator one passes what the caller hands in, less the variables that move the repository, on the reading that the operator's own git is a trusted child. The alternative was one allowlisted profile for both, which breaks hooks in ways a tool cannot predict.
+Two profiles. The sealed one is an allowlist of one name, the search path. The operator one passes what the caller hands in, less the variables that move the repository, on the reading that the operator's own git is a trusted child. In the 0-chief chat at about 01:04 UTC, Daniel answered “Yes, pass through” (formation g-9 REQ-8, ORB-30750). The alternative was one allowlisted profile for both, which breaks hooks in ways a tool cannot predict.
 
 ### Consequences
 
@@ -54,7 +54,7 @@ Two profiles. The sealed one is an allowlist of one name, the search path. The o
 
 ## A general call, with the kind of each argument fixed in source
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved
 
 ### Context
 
@@ -71,7 +71,7 @@ One builder, `Call`, where an option can only be a `&'static str` and a value fr
 
 ## The crate reports names; the tool judges them
 
-**Recorded:** 2026-11 · approved, not built · [STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md)@8 §R4, §R47
+**Recorded:** 2026-11 · approved · [STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md)@8 §R4, §R47
 
 ### Context
 
@@ -88,7 +88,7 @@ canon's module refuses a tree name its working-tree code would refuse (`..`, `.g
 
 ## The unstarted child is public
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved
 
 ### Context
 
@@ -104,7 +104,7 @@ orbit's supervisor runs children inside a sandbox and can cancel them. `cw-super
 
 ## canon first, nebula after the supervisor, orbit by its own design
 
-**Recorded:** 2026-11 · confirmed by the operator on 2026-11-30; not built
+**Recorded:** 2026-11 · confirmed by the operator on 2026-11-30
 
 ### Context
 
@@ -118,3 +118,49 @@ The order in [section 9](2_design.md#9-adoption). nebula waits for the two addit
 
 - The crate is proven on a reader and a writer before orbit's design starts.
 - Cost: until nebula and orbit adopt, three sets of rules remain; the crate removes one copy at a time.
+
+## Git settings that can override the runner
+
+**Recorded:** 2026-11-30 · ORB-30802
+
+### Context
+
+A repository's `protocol.<name>.allow` takes precedence over `protocol.allow`. Git's environment also has four pathspec switches that can conflict with `--literal-pathspecs` or disable source-written pathspec magic. Git consumes discovery ceilings as a colon-separated list of absolute paths. A relative, misplaced or colon-containing ceiling can silently leave upward discovery open. See [Git's environment documentation](https://git-scm.com/docs/git#_environment_variables) and [the protocol settings](https://git-scm.com/docs/git-config#Documentation/git-config.txt-protocolallow).
+
+### Decision
+
+Keep the three sealed pins and set `GIT_ALLOW_PROTOCOL` to an empty allowlist, which also blocks per-protocol overrides. Remove the four pathspec variables when a call supplies paths or pathspecs. Preserve them on other operator calls. Require a resolved absolute root and a usable ancestor ceiling. When the spelling cannot provide that ceiling, build a Git usage failure before the subcommand rather than letting discovery continue. Reject a global option in the subcommand slot the same way.
+
+### Consequences
+
+A sealed fetch fails even when repository config enables the transport. Builder paths retain their literal interpretation with either profile. The caller can explicitly choose a usable higher ancestor when a path component contains a colon.
+
+## Sealed calls and Git's own program selection
+
+**Recorded:** 2026-11-30 · ORB-30802
+
+### Context
+
+Git reads local config in both profiles. The three pins block the named hooks, fsmonitor and transports, but other features can select configured programs. Git's terminal-prompt switch covers authentication, and custom calls can still select an editor. Older Git versions interpret the fsmonitor value `false` as a program name. See [Git's fsmonitor and editor configuration](https://git-scm.com/docs/git-config#Documentation/git-config.txt-corefsmonitor).
+
+### Decision
+
+Use `--no-pager` and EOF or caller-supplied input for each supervised call. Keep the three config pins and the transport allowlist. The typed object readers select plumbing commands that do not run filters, diff drivers or editors. A caller choosing a custom subcommand and options reviews the programs and interaction that call can trigger. Git's repository config cannot be fully suppressed through these pins.
+
+### Consequences
+
+Sealed object reads use Git's object formats while callers retain the generic builder. Use a sandbox when a custom call needs containment from other configured programs.
+
+## Empty tree listings and the subprocess lint boundary
+
+**Recorded:** 2026-11-30 · ORB-30802
+
+Git plumbing can commit an empty tree. `entries` returns an empty list for both an empty tree and an unmatched directory, since both produce no `ls-tree` records.
+
+The current Clippy boundary bans `Command::spawn`, `status` and `output`. Building a `Command` is how callers supply a child to `cw-supervise`, so `cw-git` uses no lint suppression for construction.
+
+## Captured diagnostics follow the supervisor's limits
+
+**Recorded:** 2026-11-30 · ORB-30802 · [STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md)@2 §R15
+
+`cw-git` keeps at most 64 KiB of diagnostic text and marks a cut. With the bounded runner, excess stderr is drained and discarded. A caller that needs durable retention applies its own capture and retention policy through `Git::command`. This keeps unbounded Git output from consuming the caller's disk through `Git::run`.

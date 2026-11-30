@@ -7,13 +7,13 @@ status: Accepted
 feature: cw-git
 doc_role: overview
 stage: building
-next: Build `cw-git` from canon's git module.
+next: Adopt `cw-git` in canon.
 summary: A kit crate that owns how a command-line tool runs the git program, so the environment, the argument rules and the output readers have one definition instead of one per tool.
 ---
 
 # cw-git — Overview
 
-The operator approved this design on 2026-11-30. None of it is built. The kit has no git crate. Three constellation tools run the `git` program, each with its own code for it. This design adds one kit crate, `cw-git`, that owns how `git` is run and how its output is read, and leaves to each tool what it does with git. The [design](2_design.md) holds the rules and the API, and the [decisions](4_decisions.md) the choices behind them.
+The operator approved this design on 2026-11-30. The kit crate [`cw-git`](../../../crates/cw-git/) owns how `git` is run and how its output is read. Each adopter decides what to do with Git. The [design](2_design.md) holds the rules and the API, and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 

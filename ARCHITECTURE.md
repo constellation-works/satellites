@@ -85,6 +85,27 @@ run/
 - `run/` — one bounded run of a child process: the builder and what it
   returns.
 
+## `cw-git` — bounded Git calls and object reads
+
+Owns Git invocation and object output formats for one repository. May import
+`cw-base` and `cw-supervise`.
+
+```
+call/
+error/
+object/
+profile/
+run/
+test_support/
+```
+
+- `call/` — one Git subcommand, with its options and operands assembled by role.
+- `error/` — typed Git failures and their shared error kinds.
+- `object/` — full object ids and typed readers for commits, trees and blob batches.
+- `profile/` — the sealed and operator environments for Git children.
+- `run/` — one repository's Git commands and their supervised replies.
+- `test_support/` — a temporary Git repository with isolated configuration for tests.
+
 ## `cw-sqlite` — one private SQLite database
 
 Owns one private SQLite database for a command-line tool: a writer or a
@@ -200,8 +221,8 @@ re-pin.
 The crates here are foundation and mechanism kit (R4 and R5), not a layered
 product: `cw-base` holds the shared error and clock with no file,
 environment or process use, and `cw-fs`, `cw-sqlite`, `cw-supervise`,
-`cw-testkit`, `cw-app`, `cw-cli` and `cw-mcp` hold reusable mechanisms with
-no product domain, operation or composition of their own. The product
+`cw-testkit`, `cw-git`, `cw-app`, `cw-cli` and `cw-mcp` hold reusable mechanisms
+with no product domain, operation or composition of their own. The product
 layering rules therefore have no product layer to bind yet: there is no
 domain crate holding records and rules, no application crate holding one
 entry point per subject, and no composition crate joining configuration and
