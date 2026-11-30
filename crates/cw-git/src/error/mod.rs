@@ -29,16 +29,23 @@ pub enum Error {
         /// The supplied directory path.
         path: String,
     },
+    /// The requested path at the commit is a directory.
+    #[error("{path:?} is not a file at the commit")]
+    NotFile {
+        /// The supplied path.
+        path: String,
+    },
     /// A named object is missing from the repository.
     #[error("object {object} is missing from the repository")]
     ObjectMissing {
         /// The full id of the missing object.
         object: ObjectId,
     },
-    /// The combined size of the requested blobs exceeds the limit.
-    #[error("Git blobs exceed the {limit}-byte limit")]
+    /// The combined size of the requested blobs, or the bytes of a tree
+    /// listing, exceed the limit.
+    #[error("Git blobs or listing exceed the {limit}-byte limit")]
     TooLarge {
-        /// The combined byte limit.
+        /// The byte limit.
         limit: u64,
     },
     /// Git could not be started or supervised.
@@ -89,9 +96,10 @@ impl Error {
     #[must_use]
     pub fn kind(&self) -> Kind {
         match self {
-            Self::RevInvalid { .. } | Self::NotDirectory { .. } | Self::TooLarge { .. } => {
-                Kind::Refused
-            }
+            Self::RevInvalid { .. }
+            | Self::NotDirectory { .. }
+            | Self::NotFile { .. }
+            | Self::TooLarge { .. } => Kind::Refused,
             Self::RevUnknown { .. } | Self::ObjectMissing { .. } => Kind::NotFound,
             Self::Unavailable(_) => Kind::Config,
             Self::Failed { .. }

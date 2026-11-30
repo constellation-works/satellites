@@ -31,6 +31,29 @@ fn committed_files(root: &Path, search_path: Option<std::ffi::OsString>) -> Resu
 }
 ```
 
+Typed reads, all of a commit's stored objects:
+
+- `Git::commit` resolves a revision to a full `ObjectId`.
+- `Git::entries(commit, dir)` lists the non-directory entries beneath `dir`
+  recursively. It accepts up to 1 MiB of `ls-tree` output.
+- `Git::entries_limited(commit, dir, cap)` is the same listing with your cap, in
+  bytes of `ls-tree` output. A listing past the cap is `Error::TooLarge`.
+- `Git::entry(commit, path)` reads one path without descending: `Some(Entry)`
+  for a file, executable, link or submodule, `None` for an absent path, and
+  `Error::NotFile` for a directory. It reads the mode, object id and size, so
+  you can check your own limit before `Git::blobs`.
+- `Git::blobs(objects, limit)` reads blob bytes in one batch.
+
+In listings and in `entry`, an unknown mode or object type is
+`Error::Unreadable` (the read fails closed; map it as you need), and a link
+or file whose size Git reports as `BAD` is `Error::ObjectMissing`.
+
+API notes: `Error::NotFile { path }`, kind `Refused`, is new. It mirrors
+`Error::NotDirectory`. `Error` is exhaustive and cw-git 0.1.0 has not been
+released, so adding it breaks no published consumer. `Entry` and `EntryKind`
+are unchanged. `Error::TooLarge` now also reports a listing past its cap,
+which `Git::entries` previously reported as `Error::OutputLimit`.
+
 Use `Call` to assemble a source-written subcommand and options with values,
 validated revisions and literal paths. `Git::run` uses `cw-supervise` for the
 deadline, output caps and process group sweep. When the supervisor returns

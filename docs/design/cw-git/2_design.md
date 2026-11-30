@@ -146,6 +146,10 @@ impl Git {
     pub fn commit(&self, rev: &Rev) -> Result<ObjectId, Error>;
     /// Every entry beneath `dir` (`""` for the root) at `commit`, recursively.
     pub fn entries(&self, commit: &ObjectId, dir: &str) -> Result<Vec<Entry>, Error>;
+    /// `entries` with a caller-set cap on the bytes of `ls-tree` output.
+    pub fn entries_limited(&self, commit: &ObjectId, dir: &str, cap: u64) -> Result<Vec<Entry>, Error>;
+    /// The one entry at `path`, without descending. `None` when absent.
+    pub fn entry(&self, commit: &ObjectId, path: &str) -> Result<Option<Entry>, Error>;
     /// The bytes of each blob, in order. Refuses when together they pass `limit`.
     pub fn blobs(&self, objects: &[ObjectId], limit: u64) -> Result<Vec<Vec<u8>>, Error>;
 }
@@ -164,6 +168,9 @@ pub enum EntryKind { File, Executable, Link, Submodule }
 
 - `commit` is `rev-parse --verify --quiet <rev>^{commit}`. Exit 1 is `Error::RevUnknown`. The reply must be 40 or 64 hex digits.
 - `entries` is `ls-tree -r -z --long`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`. An empty list means no entries matched. Ordinary commits omit empty directories, but plumbing commands can create an empty tree.
+- `entries_limited` sets the cap on `ls-tree` output; `entries` delegates to it with 1 MiB. A listing past the cap is `Error::TooLarge { limit }`, with `limit` the cap in bytes of output. The cap bounds the listing, not the sizes of the blobs it names.
+- `entry` is a non-recursive `ls-tree -z --long`, with the path as a literal path, read by the same record parser as `entries`. A file, executable, link or submodule is `Some(Entry)`, with `Entry::path` from the tree root. An absent path is `None`. A directory, or the root (`""`), is `Error::NotFile`. A trailing slash names a directory only, so a file at `path/` is absent. `Entry` and `EntryKind` stay "one non-directory entry".
+- In both reads an unknown mode or object type is `Error::Unreadable` (fail closed; the caller maps it), and a `BAD` size on a file or link means the object is missing: `Error::ObjectMissing`.
 - `blobs` is one `cat-file --batch`. Each header is checked against the id asked for; a missing object is `Error::ObjectMissing`; anything that is not a blob is `Error::Unreadable`.
 - `entries` reports sizes and reads no blob, so a caller checks its own size limits before it calls `blobs`. canon's order of work is kept: sizes are checked before bytes are read.
 
@@ -180,8 +187,9 @@ One enum, with a kind for each variant, as `cw-fs` and `cw-sqlite` do. The adopt
 | `RevInvalid { rev }` | `Rev::new` refused it | `Refused` |
 | `RevUnknown { rev }` | it names no commit | `NotFound` |
 | `NotDirectory { path }` | `entries` was given a file | `Refused` |
+| `NotFile { path }` | `entry` was given a directory | `Refused` |
 | `ObjectMissing { object }` | not in the repository: a shallow or partial clone, or a pruned object | `NotFound` |
-| `TooLarge { limit }` | `blobs` past its limit | `Refused` |
+| `TooLarge { limit }` | `blobs` past its limit, or a listing past its cap | `Refused` |
 | `Unavailable(cw_supervise::Error)` | `git` could not be started | `Config` |
 | `Failed { call, code, stderr }` | an exit code the call did not list, or a signal | `Io` |
 | `TimedOut { call, deadline }` | the deadline passed | `Io` |
