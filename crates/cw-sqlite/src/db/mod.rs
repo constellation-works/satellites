@@ -2,7 +2,7 @@
 
 use crate::connection::{
     Deadline, Reader, Writer, checkpoint_truncate, open_existing_writer, open_reader,
-    open_strict_reader, open_writer, open_writer_handle,
+    open_strict_reader, open_writer, open_writer_handle, preflight,
 };
 use crate::error::{Error, Result, ended_transaction};
 use crate::migration;
@@ -290,6 +290,65 @@ impl Db {
     /// [`Error::Sqlite`] otherwise.
     pub fn read_strict(&self) -> Result<Reader> {
         open_strict_reader(&self.path, self.migrations, Deadline::after(self.lock_wait))
+    }
+
+    /// Whether the database is newer than this build, decided without
+    /// creating or changing any file: a schema preflight, for a program
+    /// that must refuse a newer store before it writes anything beside it,
+    /// such as an audit line.
+    ///
+    /// `Ok` means that no reader of the database, now or after a recovery,
+    /// sees a schema version this build has no step for. A database that does
+    /// not exist yet, or whose file has no bytes, is `Ok`. It returns no
+    /// version; a caller that needs the number opens a reader. Go on only
+    /// after `Ok`: every error means the store was not shown to be
+    /// compatible. The answer is a moment: it reserves nothing, and the
+    /// writer's own check under the write lock stays the guard.
+    ///
+    /// **It cannot write.** It looks at names without opening them; it
+    /// opens the main file through SQLite with `immutable=1`, so SQLite opens
+    /// that one file read-only, takes no lock, and opens neither the `-wal`
+    /// nor the `-shm`; and it opens the `-wal` itself, read-only. It never
+    /// opens the `-shm` and never opens a SQLite connection on the log, so it
+    /// answers with the `-wal`, the `-shm` or both missing, which
+    /// [`Db::read_strict`] refuses, and in a directory or with files it
+    /// cannot write. It takes no lock and maps no index, so it never makes a
+    /// writer wait, and a writer of this process keeps its `-shm` writable.
+    ///
+    /// **It reads the log's frames itself,** accepting exactly what SQLite's
+    /// recovery accepts. A writer appends its commit frame and syncs it
+    /// before it makes it visible, so the files cannot show whether the log's
+    /// last transaction is visible yet. The call works with two bounds: the
+    /// lowest version a reader can see now and the highest one it can see now
+    /// or after a recovery. When the highest is one this build knows, it is
+    /// `Ok`; when the lowest is past this build's last step, every reader sees
+    /// a newer version, [`Error::Incompatible`]; when the log's last
+    /// transaction alone records a newer version, [`Error::Unsettled`]. That
+    /// is usually a newer build's migration with nothing committed after it,
+    /// and becomes [`Error::Incompatible`] at the next commit or checkpoint.
+    ///
+    /// **No stale answer.** Two looks at the files bracket the reads; when
+    /// they differ, the call reads again, until the lock wait
+    /// ([`Db::lock_wait`]), its one deadline, has passed. It holds nothing
+    /// when it returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Incompatible`] when every reader sees a version past this
+    /// build's last step, naming the lowest; [`Error::Unsettled`]
+    /// (`Kind::Incompatible` too) when a newer version is committed to the log
+    /// and may not be visible yet; [`Error::Corrupt`] when the main file is
+    /// not a SQLite database or is damaged where the call reads;
+    /// [`Error::File`] when `cw-fs` refuses the database, its `-wal` or its
+    /// `-shm` (a link, another user's, open to group or other) or a file
+    /// cannot be read; [`Error::NotWal`] when a `-journal` is beside the
+    /// database; [`Error::WalUnavailable`] when the `-wal` is in a log format
+    /// version the crate does not know, which SQLite refuses too;
+    /// [`Error::Locked`] when the files kept changing, or the walk was not
+    /// finished, at the deadline (a retry can succeed); [`Error::Sqlite`]
+    /// otherwise.
+    pub fn preflight(&self) -> Result<()> {
+        preflight(&self.path, self.migrations, Deadline::after(self.lock_wait))
     }
 
     /// Run `PRAGMA quick_check` on a read-only connection, for a doctor

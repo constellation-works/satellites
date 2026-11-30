@@ -3,7 +3,7 @@ title: SQLite schema preflight — Decisions
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: sqlite-schema-preflight
 doc_role: decisions
 summary: Why the check gets its own call, why the crate reads the log's frames itself, why the call decides from two bounds and returns no version, why the main file is read through SQLite, and the choice between a narrower promise and coordination through audit admission.
@@ -11,11 +11,11 @@ summary: Why the check gets its own call, why the crate reads the log's frames i
 
 # SQLite schema preflight — Decisions
 
-The operator approved every entry with the [design](2_design.md) on 2026-11-30, choosing between the options in the fourth and the last. None is built. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
+The operator approved every entry with the [design](2_design.md) on 2026-11-30, choosing between the options in the fourth and the last. All of it is built, and the last entry records how the build made three of the test states. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
 
 ## The check gets its own call
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved, built
 **Code anchors:** `crates/cw-sqlite/src/db/mod.rs::Db::preflight`
 
 ### Context
@@ -33,7 +33,8 @@ A new call makes that one check. `read_strict` keeps its refusal. The alternativ
 
 ## The crate reads the log's frames itself
 
-**Recorded:** 2026-11 · changed after review; approved, not built
+**Recorded:** 2026-11 · changed after review; approved, built
+**Code anchors:** `crates/cw-sqlite/src/connection/wal.rs::walk`
 
 ### Context
 
@@ -60,7 +61,7 @@ The call opens no SQLite connection on the log and never opens the `-shm`. The c
 
 ## The call decides from two bounds and returns no version
 
-**Recorded:** 2026-11 · added after a second review; approved, not built
+**Recorded:** 2026-11 · added after a second review; approved, built
 
 ### Context
 
@@ -82,7 +83,7 @@ The call works with a low and a high bound on the version a reader sees, which d
 
 ## An unsettled store is refused, and the message says the outcome is uncertain
 
-**Recorded:** 2026-11 · added after a third review; chosen by the operator on 2026-11-30; not built
+**Recorded:** 2026-11 · added after a third review; chosen by the operator on 2026-11-30; built
 
 ### Context
 
@@ -103,7 +104,7 @@ The operator chose the first of three:
 
 ## The main file is read through SQLite
 
-**Recorded:** 2026-11 · approved, not built
+**Recorded:** 2026-11 · approved, built
 
 ### Context
 
@@ -120,7 +121,7 @@ The crate opens the main file through SQLite with `immutable=1`. The alternative
 
 ## The promise is narrowed; nothing is held before the audit line
 
-**Recorded:** 2026-11 · chosen by the operator on 2026-11-30; not built
+**Recorded:** 2026-11 · chosen by the operator on 2026-11-30; built
 
 ### Context
 
@@ -139,3 +140,27 @@ A third path was set aside: preflighting with `Db::read` needs no kit change, an
 
 - The design is complete with this call, and the adopting program's criterion says "newer before the command began".
 - Cost: a store that becomes newer during a command may gain two audit lines.
+
+## Three test states are written into the log by the test
+
+**Recorded:** 2026-11-30 · made while building; the rule and every result are as designed
+**Code anchors:** `crates/cw-sqlite/tests/preflight.rs::append_frame`
+
+### Context
+
+Section 9 of the [design](2_design.md) builds the unseen commit with a twin copy, and the build does so. Three other states cannot be produced through SQLite as the table words them:
+
+- **A transaction that changed the version and has not committed.** SQLite writes a transaction's frames before its commit only when its cache spills, and it never spills the first page, which the B-tree keeps referenced for the whole transaction.
+- **Stale frames carrying a newer version behind a compatible main file.** A checkpoint copies the newer first page into the main file before the log can restart, so the main file is never compatible there.
+- **A byte-identical real commit.** The design already says the test writes it.
+
+### Decision
+
+The test writes those frames itself: a page with the header's salts and a checksum that continues the log's chain, so they are valid frames that differ only where the case says. For the uncommitted transaction it appends the first page at the newer version with a database size of zero. For the earlier run it restarts the log through SQLite, puts the main file's `user_version` back to the compatible one by hand, and also appends a first page at the newer version whose checksum continues the new run's chain and whose salts are the earlier run's, so only the salts tell it apart. Each written frame is held to SQLite's own recovery: a fresh copy of the files is opened and `PRAGMA wal_checkpoint` reports how many frames SQLite accepted.
+
+No SQLite behaviour the design relies on turned out different: a commit through `psow=0` with `synchronous = FULL` carried a padding copy, recovery after the holding process was killed accepted the unseen frame, and the `immutable=1` open touched no file.
+
+### Consequences
+
+- Every case of the three tables is a test through the public API, and none rests on the crate's own frame walk agreeing with itself: SQLite judges the frames the test wrote.
+- Cost: the test file carries a short writer of the log's frame format beside the crate's reader of it.

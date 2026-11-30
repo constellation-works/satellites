@@ -101,7 +101,8 @@ test_support/
 ```
 
 - `connection/` — opening a connection: a writer for writes and a reader
-  for reads; no pool.
+  for reads; no pool. Also the schema preflight's own read-only walk of the
+  write-ahead log.
 - `db/` — the database a project names once, and what it does.
 - `error/` — what a database operation fails with.
 - `migration/` — the schema as an ordered, append-only list of steps.

@@ -38,6 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = tempfile::tempdir()?;
     let db = Db::new(scratch.path().join("notes.db"), MIGRATIONS).lock_wait(Duration::from_secs(2));
 
+    // Before its first write of any kind, a command that must refuse a newer
+    // store asks whether it is one. This creates and changes no file; a store
+    // that does not exist yet is `Ok`, and its writer creates it.
+    db.preflight()?;
+
     db.write(|tx| {
         let mut insert =
             tx.prepare_cached("INSERT INTO note (created, body, tags) VALUES (?1, ?2, ?3)")?;
