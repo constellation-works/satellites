@@ -75,7 +75,12 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   tab kept inside a line is written as a space), keeps the text's own line breaks, and
   breaks a word only when it alone is wider than the line. Width is measured on the escaped
   form the sink writes; the text comes back unescaped for `emit_text` or `emit_text_spans`
-  to escape. With no width, or under eight columns of room, the text comes back unchanged.
+  to escape. A character and the zero-width characters after it (an emoji presentation
+  selector such as U+FE0F, a combining mark, a zero-width joiner and the character it
+  joins) are measured as one unit, so a heart plus U+FE0F is two columns, and a unit is
+  never split or dropped, also when a long word is broken. Room is at least eight columns,
+  so a unit always fits a line; one wider than the room would be written whole on a line
+  of its own. With no width, or under eight columns of room, the text comes back unchanged.
 
   ```rust,ignore
   let label = "Summary: ";

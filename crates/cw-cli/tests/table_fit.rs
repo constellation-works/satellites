@@ -515,3 +515,65 @@ fn wrap_leaves_the_text_alone_without_room() {
     assert_eq!(wrap(text, Some(7), 0), text);
     assert_ne!(wrap(text, Some(18), 10), text);
 }
+
+/// The columns a wrapped line takes, as a terminal shows it.
+fn shown(line: &str) -> usize {
+    line.width()
+}
+
+#[test]
+fn wrap_counts_an_emoji_presentation_sequence_as_one_two_column_unit() {
+    let heart = "\u{2764}\u{fe0f}";
+    assert_eq!(heart.width(), 2);
+    for (width, indent) in [(18, 0), (40, 0), (26, 8), (40, 22)] {
+        let room = width - indent;
+        let text = heart.repeat(30);
+        let wrapped = wrap(&text, Some(width), indent);
+        let pad = " ".repeat(indent);
+        let mut body = String::new();
+        for (n, line) in wrapped.split('\n').enumerate() {
+            let line = if n == 0 {
+                line
+            } else {
+                line.strip_prefix(pad.as_str()).expect("indent")
+            };
+            assert!(shown(line) <= room, "{width}/{indent}: {line:?}");
+            if n + 1 < wrapped.split('\n').count() {
+                assert_eq!(shown(line), room / 2 * 2, "{width}/{indent}: {line:?}");
+            }
+            body.push_str(line);
+        }
+        // Nothing is split or dropped.
+        assert_eq!(body, text, "{width}/{indent}");
+    }
+}
+
+#[test]
+fn wrap_keeps_a_sequence_whole_between_words_and_text_characters() {
+    let heart = "\u{2764}\u{fe0f}";
+    let text = format!("{heart}{heart}{heart}{heart} {heart}{heart}{heart}{heart}x");
+    // Eight columns: four hearts per line, the word after the space on its own.
+    assert_eq!(
+        wrap(&text, Some(8), 0),
+        format!("{0}{0}{0}{0}\n{0}{0}{0}{0}\nx", heart)
+    );
+    // A joiner sequence and a combining mark stay with their characters.
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let text = format!("{family}{family}{family}{family}{family}e\u{301}");
+    let wrapped = wrap(&text, Some(8), 0);
+    assert_eq!(wrapped.replace('\n', ""), text);
+    for line in wrapped.lines() {
+        assert!(shown(line) <= 8, "{line:?}");
+        assert!(
+            !line.starts_with(['\u{200d}', '\u{301}', '\u{fe0f}']),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn wrap_unbounded_keeps_an_emoji_sequence_text() {
+    let text = "\u{2764}\u{fe0f}".repeat(30);
+    assert_eq!(wrap(&text, None, 0), text);
+    assert_eq!(wrap(&text, Some(9), 2), text);
+}
