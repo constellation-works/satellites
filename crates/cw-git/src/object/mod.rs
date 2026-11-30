@@ -4,6 +4,9 @@ use crate::run::Execution;
 use crate::{Call, Error, Git, Rev};
 use std::fmt;
 
+// Default cap on Git's `ls-tree` output for `Git::entries`.
+const DEFAULT_LISTING_CAP: u64 = 1 << 20;
+
 // Up to 64 hex digits, two spaces, "blob", a u64 size and two line feeds.
 const BATCH_OVERHEAD: usize = 64 + 2 + 4 + 20 + 2;
 
@@ -31,9 +34,13 @@ impl fmt::Display for ObjectId {
 }
 
 /// One non-directory entry in a commit's tree.
+///
+/// [`Git::entries`] gives `path` relative to the listed directory;
+/// [`Git::entry`] gives it from the root of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    /// Path relative to the requested directory, as stored by Git.
+    /// Path as stored by Git, relative to the requested directory for a
+    /// listing and to the tree root for a single entry.
     pub path: Vec<u8>,
     /// The entry's kind according to the tree mode.
     pub kind: EntryKind,
@@ -85,15 +92,41 @@ impl Git {
     }
 
     /// List non-directory entries recursively beneath the literal `dir`
-    /// at `commit`. An empty `dir` denotes the root. An unmatched directory
-    /// returns an empty list.
+    /// at `commit`, with a 1 MiB cap on Git's listing output. An empty `dir`
+    /// denotes the root. An unmatched directory returns an empty list. Use
+    /// [`Git::entries_limited`] to set the cap.
     ///
     /// # Errors
     ///
     /// [`Error::NotDirectory`] if `dir` identifies a non-directory entry,
-    /// [`Error::ObjectMissing`] if a listed blob is missing, or an error
-    /// running Git or reading its reply.
+    /// [`Error::TooLarge`] if the listing passes the cap,
+    /// [`Error::ObjectMissing`] if a listed blob is missing (Git reports a
+    /// `BAD` size for it), [`Error::Unreadable`] for a mode or object type
+    /// that is not a file, executable, link or submodule (the listing fails
+    /// closed; callers map it as they need), or an error running Git or
+    /// reading its reply.
     pub fn entries(&self, commit: &ObjectId, dir: &str) -> Result<Vec<Entry>, Error> {
+        self.entries_limited(commit, dir, DEFAULT_LISTING_CAP)
+    }
+
+    /// [`Git::entries`] with a caller-set cap. `cap` is the largest number of
+    /// bytes of Git's `ls-tree` output to accept. Each record holds a mode,
+    /// an object id, a size and the path, so the cap bounds the listing and
+    /// not the sizes of the blobs it names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TooLarge`] with `limit` set to `cap` if the listing passes the
+    /// cap. Every other error is the one [`Git::entries`] documents:
+    /// [`Error::NotDirectory`], [`Error::ObjectMissing`] for a `BAD` size,
+    /// [`Error::Unreadable`] for an unknown mode or object type, or an error
+    /// running Git or reading its reply.
+    pub fn entries_limited(
+        &self,
+        commit: &ObjectId,
+        dir: &str,
+        cap: u64,
+    ) -> Result<Vec<Entry>, Error> {
         const CALL: &str = "ls-tree";
         let rev = Rev::new(commit.as_str())?;
         let mut call = Call::new(CALL)
@@ -101,12 +134,16 @@ impl Git {
             .flag("-z")
             .flag("--long")
             .flag("--full-tree")
-            .rev(&rev);
+            .rev(&rev)
+            .stdout_cap(usize::try_from(cap).unwrap_or(usize::MAX));
         let prefix = dir.trim_end_matches('/');
         if !dir.is_empty() {
             call = call.path(if prefix.is_empty() { dir } else { prefix });
         }
-        let reply = self.run(&call)?;
+        let reply = match self.execute(&call, self.command(&call))? {
+            Execution::Reply(reply) => reply,
+            Execution::OutputLimit(_) => return Err(Error::TooLarge { limit: cap }),
+        };
         if reply.stdout.is_empty() {
             return Ok(Vec::new());
         }
@@ -118,6 +155,58 @@ impl Git {
             .split(|byte| *byte == 0)
             .map(|record| listing_entry(record, prefix, dir))
             .collect()
+    }
+
+    /// Read the one entry at the literal `path` at `commit`, without
+    /// descending into directories and without reading the blob. Trailing
+    /// slashes name a directory only, so a file at `path/` is absent. An
+    /// empty `path` denotes the root, which is a directory.
+    ///
+    /// [`Entry::path`] is the path as Git stores it, from the root of the
+    /// commit's tree.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFile`] if `path` names a directory,
+    /// [`Error::ObjectMissing`] if the entry is a file or link whose blob is
+    /// missing (Git reports a `BAD` size for it), [`Error::Unreadable`] for a
+    /// mode or object type that is not a file, executable, link, submodule or
+    /// directory (the read fails closed; callers map it as they need), or an
+    /// error running Git or reading its reply. An absent path is `Ok(None)`.
+    pub fn entry(&self, commit: &ObjectId, path: &str) -> Result<Option<Entry>, Error> {
+        const CALL: &str = "ls-tree";
+        let prefix = path.trim_end_matches('/');
+        if prefix.is_empty() {
+            return Err(Error::NotFile {
+                path: path.to_owned(),
+            });
+        }
+        let rev = Rev::new(commit.as_str())?;
+        let call = Call::new(CALL)
+            .flag("-z")
+            .flag("--long")
+            .flag("--full-tree")
+            .rev(&rev)
+            .path(prefix);
+        let reply = self.run(&call)?;
+        if reply.stdout.is_empty() {
+            return Ok(None);
+        }
+        let record = reply
+            .stdout
+            .strip_suffix(b"\0")
+            .filter(|record| !record.contains(&0))
+            .ok_or(Error::Unreadable { call: CALL })?;
+        let record = split_record(record)?;
+        if (record.mode, record.object_type) == ("040000", "tree") {
+            return Err(Error::NotFile {
+                path: path.to_owned(),
+            });
+        }
+        if prefix.len() != path.len() {
+            return Ok(None);
+        }
+        record.entry_named(record.name).map(Some)
     }
 
     /// Read the blobs in order, with one batch call. `limit` is the total
@@ -155,7 +244,15 @@ impl Git {
     }
 }
 
-fn listing_entry(record: &[u8], prefix: &str, dir: &str) -> Result<Entry, Error> {
+struct Record<'a> {
+    name: &'a [u8],
+    mode: &'a str,
+    object_type: &'a str,
+    id: &'a str,
+    size: &'a str,
+}
+
+fn split_record(record: &[u8]) -> Result<Record<'_>, Error> {
     let unreadable = || Error::Unreadable { call: "ls-tree" };
     let (meta, name) = split_byte(record, b'\t').ok_or_else(unreadable)?;
     let mut fields = std::str::from_utf8(meta)
@@ -170,46 +267,65 @@ fn listing_entry(record: &[u8], prefix: &str, dir: &str) -> Result<Entry, Error>
     ) else {
         return Err(unreadable());
     };
+    Ok(Record {
+        name,
+        mode,
+        object_type,
+        id,
+        size,
+    })
+}
+
+impl Record<'_> {
+    fn entry_named(&self, name: &[u8]) -> Result<Entry, Error> {
+        let unreadable = || Error::Unreadable { call: "ls-tree" };
+        if name.is_empty() {
+            return Err(unreadable());
+        }
+        let kind = match (self.mode, self.object_type) {
+            ("100644" | "100664", "blob") => EntryKind::File,
+            ("100755", "blob") => EntryKind::Executable,
+            ("120000", "blob") => EntryKind::Link,
+            ("160000", "commit") => EntryKind::Submodule,
+            _ => return Err(unreadable()),
+        };
+        let object = ObjectId::parse(self.id).ok_or_else(unreadable)?;
+        let size = match (kind, self.size) {
+            (EntryKind::Submodule, "-") => None,
+            (EntryKind::Submodule, _) => return Err(unreadable()),
+            (EntryKind::File | EntryKind::Executable | EntryKind::Link, "BAD") => {
+                return Err(Error::ObjectMissing { object });
+            }
+            (EntryKind::File | EntryKind::Executable | EntryKind::Link, size) => {
+                Some(size.parse().map_err(|_| unreadable())?)
+            }
+        };
+        Ok(Entry {
+            path: name.to_vec(),
+            kind,
+            object,
+            size,
+        })
+    }
+}
+
+fn listing_entry(record: &[u8], prefix: &str, dir: &str) -> Result<Entry, Error> {
+    let unreadable = || Error::Unreadable { call: "ls-tree" };
+    let record = split_record(record)?;
     let name = if prefix.is_empty() {
-        name
-    } else if name == prefix.as_bytes() {
+        record.name
+    } else if record.name == prefix.as_bytes() {
         return Err(Error::NotDirectory {
             path: dir.to_owned(),
         });
     } else {
-        name.strip_prefix(prefix.as_bytes())
+        record
+            .name
+            .strip_prefix(prefix.as_bytes())
             .and_then(|rest| rest.strip_prefix(b"/"))
             .ok_or_else(unreadable)?
     };
-    if name.is_empty() {
-        return Err(unreadable());
-    }
-
-    let kind = match (mode, object_type) {
-        ("100644" | "100664", "blob") => EntryKind::File,
-        ("100755", "blob") => EntryKind::Executable,
-        ("120000", "blob") => EntryKind::Link,
-        ("160000", "commit") => EntryKind::Submodule,
-        _ => return Err(unreadable()),
-    };
-    let object = ObjectId::parse(id).ok_or_else(unreadable)?;
-    let size = match (kind, size) {
-        (EntryKind::Submodule, "-") => None,
-        (EntryKind::Submodule, _) => return Err(unreadable()),
-        (EntryKind::File | EntryKind::Executable | EntryKind::Link, "BAD") => {
-            return Err(Error::ObjectMissing { object });
-        }
-        (EntryKind::File | EntryKind::Executable | EntryKind::Link, size) => {
-            Some(size.parse().map_err(|_| unreadable())?)
-        }
-    };
-
-    Ok(Entry {
-        path: name.to_vec(),
-        kind,
-        object,
-        size,
-    })
+    record.entry_named(name)
 }
 
 fn batch_blobs(output: &[u8], objects: &[ObjectId], limit: u64) -> Result<Vec<Vec<u8>>, Error> {

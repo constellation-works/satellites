@@ -318,3 +318,128 @@ fn sha256_ids_and_binary_blobs_round_trip() -> TestResult {
     assert_eq!(git.blobs(&[entry.object], 8)?, [bytes]);
     Ok(())
 }
+
+#[test]
+fn entry_reads_one_path_of_each_kind() -> TestResult {
+    let repo = fixture()?;
+    let id = head(&repo)?;
+    repo.git([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{id},docs/sub"),
+    ])?;
+    repo.git(["commit", "-qm", "submodule"])?;
+    let git = repo.sealed();
+    let id = head(&repo)?;
+    let listed = git.entries(&id, "docs")?;
+    for (path, name, kind, size) in [
+        ("docs/a.md", &b"a.md"[..], EntryKind::File, Some(2)),
+        (
+            "docs/check.sh",
+            b"check.sh",
+            EntryKind::Executable,
+            Some(10),
+        ),
+        ("docs/link", b"link", EntryKind::Link, Some(4)),
+        ("docs/sub", b"sub", EntryKind::Submodule, None),
+    ] {
+        let entry = git.entry(&id, path)?.ok_or("missing entry")?;
+        assert_eq!((entry.kind, entry.size), (kind, size), "{path}");
+        assert_eq!(entry.path, path.as_bytes());
+        let listing = listed
+            .iter()
+            .find(|candidate| candidate.path == name)
+            .ok_or("not listed")?;
+        assert_eq!(entry.object, listing.object);
+    }
+    let top = git.entry(&id, "docs2/b.md")?.ok_or("missing entry")?;
+    assert_eq!((top.kind, top.size), (EntryKind::File, Some(2)));
+    Ok(())
+}
+
+#[test]
+fn entry_is_absent_or_refuses_a_directory() -> TestResult {
+    let repo = fixture()?;
+    let git = repo.sealed();
+    let id = head(&repo)?;
+    for path in [
+        "none",
+        "docs/none",
+        "docs/a.md/",
+        "doc*",
+        "docs/a.md/x",
+        "dosc",
+    ] {
+        assert_eq!(git.entry(&id, path)?, None, "{path}");
+    }
+    for path in ["docs", "docs/", "docs2", "", "/"] {
+        let error = git.entry(&id, path).err().ok_or("expected a refusal")?;
+        assert!(matches!(&error, Error::NotFile { path: input } if input == path));
+        assert_eq!(error.kind(), Kind::Refused);
+    }
+    assert!(matches!(
+        git.entry(&id, "../escape"),
+        Err(Error::Failed { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn entry_reports_a_missing_link_blob() -> TestResult {
+    let repo = fixture()?;
+    let id = head(&repo)?;
+    let git = repo.sealed();
+    let link = git.entry(&id, "docs/link")?.ok_or("missing entry")?;
+    let (dir, file) = link.object.as_str().split_at(2);
+    fs::remove_file(repo.root().join(format!(".git/objects/{dir}/{file}")))?;
+    assert!(
+        matches!(git.entry(&id, "docs/link"), Err(Error::ObjectMissing { object }) if object == link.object)
+    );
+    assert!(
+        matches!(git.entries(&id, "docs"), Err(Error::ObjectMissing { object }) if object == link.object)
+    );
+    Ok(())
+}
+
+#[test]
+fn listing_cap_is_caller_set_and_typed() -> TestResult {
+    let repo = fixture()?;
+    let git = repo.sealed();
+    let id = head(&repo)?;
+    let output = repo.git(["ls-tree", "-r", "-z", "--long", "--full-tree", "HEAD"])?;
+    let size = u64::try_from(output.stdout.len())?;
+    assert_eq!(git.entries_limited(&id, "", size)?, git.entries(&id, "")?);
+    assert!(matches!(
+        git.entries_limited(&id, "", size - 1),
+        Err(Error::TooLarge { limit }) if limit == size - 1
+    ));
+    assert!(matches!(
+        git.entries_limited(&id, "", 0),
+        Err(Error::TooLarge { limit: 0 })
+    ));
+    // A cap past usize still works.
+    assert_eq!(git.entries_limited(&id, "docs", u64::MAX)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn entries_keeps_the_one_mebibyte_default() -> TestResult {
+    let repo = fixture()?;
+    let git = repo.sealed();
+    let blob = git_text(&repo, ["rev-parse", "HEAD:docs/a.md"])?;
+    let mut lines = Vec::new();
+    for index in 0..12_000 {
+        lines.extend_from_slice(format!("100644 blob {blob}\tentry-{index:0>90}\0").as_bytes());
+    }
+    let tree = git.run(&Call::new("mktree").flag("-z").stdin(lines))?;
+    let tree = String::from_utf8(tree.stdout)?;
+    let commit = git_text(&repo, ["commit-tree", tree.trim_end(), "-m", "wide"])?;
+    let id = git.commit(&Rev::new(&commit)?)?;
+    assert!(matches!(
+        git.entries(&id, ""),
+        Err(Error::TooLarge { limit: 1_048_576 })
+    ));
+    assert_eq!(git.entries_limited(&id, "", 4 << 20)?.len(), 12_000);
+    Ok(())
+}
