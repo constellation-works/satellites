@@ -24,6 +24,7 @@ cw-base:
 cw-fs: cw-base
 cw-testkit:
 cw-supervise:
+cw-git: cw-base cw-supervise
 cw-sqlite: cw-base cw-fs
 cw-app: cw-base cw-fs
 cw-cli: cw-base cw-app
