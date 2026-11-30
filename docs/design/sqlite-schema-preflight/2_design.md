@@ -13,7 +13,7 @@ summary: How Db::preflight decides through read-only descriptors alone whether a
 
 Proposed, not approved, not built. This document describes one addition to `cw-sqlite`. The reasons are in the [overview](1_overview.md).
 
-*Changed after two reviews. The first draft read through a SQLite connection on the write-ahead log, which can create a `-wal` and can update read marks in the `-shm`; section 1 replaces it with a path that holds no writable descriptor. The second draft reported the version in the log's last commit frame, which SQLite writes before it makes the commit visible to readers; sections 2 and 3 replace the single version with two bounds, and the call no longer returns a number. Section 7 states the audit gap as a choice.*
+*Changed after three reviews. The first draft read through a SQLite connection on the write-ahead log, which can create a `-wal` and can update read marks in the `-shm`; section 1 replaces it with a path that holds no writable descriptor. The second draft reported the version in the log's last commit frame, which SQLite writes before it makes the commit visible to readers; sections 2 and 3 replace the single version with two bounds, and the call no longer returns a number. A third review found that one transaction can end in several commit frames, and section 3 groups them. Section 7 states the audit gap and the contract the operator chose.*
 
 ## 1. The call
 
@@ -150,12 +150,12 @@ A read-only command is not preflighted. It appends nothing.
 
 **The gap this leaves, and the choice.** The preflight ends before the started line is appended, and nothing is held between them. A newer build can migrate the store in that interval. Then the started line is appended, the writer's own check under the write lock refuses the command, and the outcome line records the refusal: two lines, in the kit's audit format, in the log of a store that became newer in between. The store itself is not written.
 
-The operator chooses one of two contracts:
+There were two contracts to choose from, and the operator chose the first on 2026-11-30:
 
-- **Narrow the promise.** A refused command leaves the store and the audit log untouched when the store was newer before the command began. A store that becomes newer during the command may gain the two lines. This design is then complete.
-- **Coordinate through admission.** The program takes the store's write lock before the started line and holds it through the command, as an itemized command already holds it when it admits its items. That closes the gap. It changes the order `cw-app` gives every program, and it needs its own design. This call is still the first step of it: the store is preflighted before the writer opens, so that no file is created beside a newer store.
+- **Narrow the promise (chosen).** A refused command leaves the store and the audit log untouched when the store was newer before the command began. A store that becomes newer during the command may gain the two lines. This design is then complete.
+- **Coordinate through admission (not taken).** The program takes the store's write lock before the started line and holds it through the command, as an itemized command already holds it when it admits its items. That closes the gap. It changes the order `cw-app` gives every program, and it needs its own design.
 
-The recommendation is the first ([decisions](4_decisions.md)).
+The [decisions](4_decisions.md) hold the reasons.
 
 ## 8. What does not change
 

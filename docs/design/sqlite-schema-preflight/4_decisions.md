@@ -11,7 +11,7 @@ summary: Why the check gets its own call, why the crate reads the log's frames i
 
 # SQLite schema preflight — Decisions
 
-Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
+Every entry is proposed with the [design](2_design.md), and none is built. The operator has chosen the contract in the last entry and has approved nothing else yet. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
 
 ## The check gets its own call
 
@@ -118,9 +118,9 @@ The crate opens the main file through SQLite with `immutable=1`. The alternative
 - The crate still never opens a database's main file outside SQLite.
 - Cost: one SQLite open where one read would do.
 
-## The gap before the audit line is the operator's choice
+## The promise is narrowed; nothing is held before the audit line
 
-**Recorded:** 2026-11 · proposed; reframed after review
+**Recorded:** 2026-11 · chosen by the operator on 2026-11-30; not built
 
 ### Context
 
@@ -128,14 +128,14 @@ Between the preflight and the audit log's started line, a newer build can migrat
 
 ### Decision
 
-Open. The two contracts:
+The operator chose the first of two contracts:
 
-- **Narrow the promise (recommended).** The adopting program promises an untouched store and audit log when the store was newer before the command began. It fixes the fault that was observed, a store that is newer and stays newer, with this call alone. The remaining case needs a newer build to migrate within the moment between two steps of one command, and costs two audit lines in a format the log already accepts.
-- **Coordinate through admission.** The store's write lock is taken before the started line and held through the command. It closes the gap for every program, changes the order `cw-app` gives every program, and needs its own design and a second round of adoption.
+- **Narrow the promise (chosen).** The adopting program promises an untouched store and audit log when the store was newer before the command began. It fixes the fault that was observed, a store that is newer and stays newer, with this call alone. The remaining case needs a newer build to migrate within the moment between two steps of one command, and costs two audit lines in a format the log already accepts.
+- **Coordinate through admission (not taken).** The store's write lock is taken before the started line and held through the command. It closes the gap for every program, changes the order `cw-app` gives every program, and needs its own design and a second round of adoption.
 
 A third path was set aside: preflighting with `Db::read` needs no kit change, and in a writable directory creates a missing `-wal` and `-shm` beside a store the command then refuses, against the rule that a binary writes nothing to state newer than it understands.
 
 ### Consequences
 
-- Under the first contract the design is complete, and the adopting program's criterion says "newer before the command began".
-- Under the second, this call is still built first, and the admission change follows as its own design.
+- The design is complete with this call, and the adopting program's criterion says "newer before the command began".
+- Cost: a store that becomes newer during a command may gain two audit lines.
