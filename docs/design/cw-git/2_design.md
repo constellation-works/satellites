@@ -1,0 +1,269 @@
+---
+title: cw-git — Design
+owner: claude
+created_date: 2026-11-30
+updated_date: 2026-11-30
+status: Accepted
+feature: cw-git
+doc_role: design
+summary: What a cw-git crate owns, the fixed rules every git child runs under, its API, what stays with each tool, and the order canon, nebula and orbit would take it.
+---
+
+# cw-git — Design
+
+Approved by the operator on 2026-11-30, not built. The reasons are in the [overview](1_overview.md), and the choices in the [decisions](4_decisions.md). Facts about canon, nebula and orbit were read from each tool's `agent-main` on 2026-11-30; the counts for orbit are approximate.
+
+## 1. What the crate owns
+
+`cw-git` owns running the `git` program for one repository and reading what it prints: the child's arguments and environment, the bounded run, and readers for the output formats two or more tools need. It is mechanism ([STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md) §R4). It knows no tool's records, file names or rules, and it links no git library.
+
+It imports `cw-base`, for the error kind, and `cw-supervise`, for the run. It reads no environment and discovers no root (§R3): the repository root, the search path and any variables are values the caller hands in.
+
+It does not read or write a working-tree file itself. Whatever touches the working tree does so because a git subcommand the caller named did it.
+
+## 2. The rules every child runs under
+
+These hold for every call, in both profiles. A caller cannot turn one off.
+
+| Rule | How |
+| --- | --- |
+| The repository is the one the caller named | `git -C <root>`; the variables `git rev-parse --local-env-vars` lists, and `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`, never reach the child |
+| Discovery stops at a ceiling | `GIT_CEILING_DIRECTORIES` is set on every child. The default is the root's parent, so a root that is not a repository is an error and an outer repository is never read |
+| The child never waits for a person | `GIT_TERMINAL_PROMPT=0`; standard input is the bytes the call gives, or end of file |
+| The child is bounded | its own process group, a deadline, capped output and a sweep on every exit path, which are `cw-supervise`'s ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R11 to §R15) |
+| The outcome is the exit code | The crate decides nothing from text git writes for people. Standard error is kept for the error message only |
+
+### 2.1 The sealed profile
+
+For a read whose answer must depend on the repository's objects alone. It is canon's module as built, plus three config pins.
+
+- The environment is cleared. The child gets the search path the caller hands in, and nothing else of the caller's.
+- No system or global config: `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`.
+- No replace objects and no fetch of a missing object: `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`.
+- `LC_ALL=C`.
+- New with the crate: `-c core.hooksPath=/dev/null`, `-c core.fsmonitor=false` and `-c protocol.allow=never`. The repository's own config file is still read, because git has no switch to ignore it. With `run` public (section 4), a sealed child should not run a program that file names or reach a network.
+
+### 2.2 The operator profile
+
+For an action taken as the operator, such as a commit to their repository. It is nebula's posture.
+
+- The child gets the variables the caller hands in, less the repository variables of section 2. Their config, identity, signing, hooks and credential helpers apply.
+- The locale is left alone: a hook may depend on it, and the crate reads no text.
+- The caller drops its own override variables before handing the rest over ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R11); `cw_supervise::env::Allow` already does that.
+
+STD-05 §R10 asks for an allowlist for a child that is not fully trusted. The operator's git, running the operator's hooks, is as trusted as their shell, and a hook may need any variable. nebula's code states the same reading. The [decisions](4_decisions.md#the-operator-profile-passes-the-environment-through) record it, and that the operator has not ruled on the reading itself.
+
+## 3. A call
+
+```rust
+pub struct Call { /* private */ }
+
+impl Call {
+    /// One run of `git <subcommand>`.
+    pub fn new(subcommand: &'static str) -> Self;
+    /// An option or a fixed word, written in source: `"-z"`, `"--quiet"`, `"HEAD"`.
+    pub fn flag(self, flag: &'static str) -> Self;
+    /// An option with a value from input: `("--format", f)` or `("-m", message)`.
+    pub fn value(self, flag: &'static str, value: impl Into<OsString>) -> Self;
+    /// A revision or ref name from input.
+    pub fn rev(self, rev: &Rev) -> Self;
+    /// A path from input, matched literally.
+    pub fn path(self, path: impl Into<OsString>) -> Self;
+    /// A pathspec with magic, written in source: `":(exclude).pending"`.
+    pub fn pathspec(self, pathspec: &'static str) -> Self;
+    /// Bytes for the child's standard input.
+    pub fn stdin(self, bytes: impl Into<Vec<u8>>) -> Self;
+    /// The exit codes that are answers. Default: `&[0]`.
+    pub fn exits(self, codes: &'static [i32]) -> Self;
+    /// This call's deadline, in place of the repository's.
+    pub fn deadline(self, deadline: Duration) -> Self;
+    /// The most bytes of standard output. Default: 1 MiB.
+    pub fn stdout_cap(self, bytes: usize) -> Self;
+}
+
+pub struct Rev { /* private */ }
+
+impl Rev {
+    /// Refuses an empty string, a leading `-`, a NUL and a newline.
+    pub fn new(rev: &str) -> Result<Self, Error>;
+}
+```
+
+The builder exists so that the kind of each argument is fixed where it is written:
+
+- **An option is written in source.** `flag`, `pathspec` and the name in `value` take `&'static str`, so no string read at run time can become an option.
+- **A value stays a value.** `value` writes a long option as one argument, `--format=<value>`, and a short one as two, `-m` then the value. Either way git cannot read the value as another option.
+- **A revision cannot be an option.** `Rev::new` refuses a leading `-`. That is canon's rule, kept. `--end-of-options` is not relied on, because not every subcommand accepts it.
+- **A path from input matches itself only.** Paths are written after `--`. With no source-written pathspec the call runs under `--literal-pathspecs`; with one, each input path is written as `:(literal)<path>`. So a path with `*` or a leading `:` names one file.
+- **No global option.** A call has no way to pass `-c`, `--git-dir`, `--exec-path` or `-C`. The pins of section 2.1 belong to the profile.
+
+Arguments are written in a fixed order: the profile's pins, the subcommand, flags and values in the order given, revisions, `--`, then pathspecs and paths.
+
+## 4. Running
+
+```rust
+pub struct Git { /* private */ }
+
+impl Git {
+    /// A sealed repository at `root`, with `git` found on `search_path`.
+    pub fn sealed(root: impl Into<PathBuf>, search_path: Option<OsString>) -> Self;
+    /// The operator's repository at `root`, with the variables the caller captured.
+    pub fn operator<I>(root: impl Into<PathBuf>, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (OsString, OsString)>;
+    /// Where discovery stops. Default: the root's parent.
+    pub fn ceiling(self, dir: impl Into<PathBuf>) -> Self;
+    /// The deadline of a call that names none. Default: 60 s.
+    pub fn deadline(self, deadline: Duration) -> Self;
+    /// The wait between the polite and the forced stop. Default: `cw-supervise`'s.
+    pub fn grace(self, grace: Duration) -> Self;
+
+    /// Run `call` and return its reply.
+    pub fn run(&self, call: &Call) -> Result<Reply, Error>;
+    /// The child `run` would start, not started: its arguments and environment.
+    pub fn command(&self, call: &Call) -> Command;
+}
+
+pub struct Reply {
+    /// The exit code, one of the call's `exits`.
+    pub code: i32,
+    /// Standard output, whole.
+    pub stdout: Vec<u8>,
+}
+```
+
+- **`ceiling`** is for a root that is a directory inside a larger repository, which nebula allows. The caller names how far up git may look.
+- **`run`** returns a reply only for an exit code the call listed. A probe such as `diff --cached --quiet` lists `&[0, 1]` and reads the code. Any other code, a signal, a timeout or output past the cap is an error (section 6). Standard output is never returned cut: past its cap the child is stopped.
+- **`command`** is for a program with a supervisor of its own. It gets the arguments and the environment the crate would use, and applies its own deadline, caps and exit-code reading. orbit's supervisor runs children inside a sandbox and can cancel them, which `cw-supervise` does not do. Without `command`, orbit could not take the crate's rules at all.
+
+## 5. Object reads
+
+Three typed reads, each needed by two tools today: canon for vendoring, nebula for its history and its migration check.
+
+```rust
+impl Git {
+    /// The full id of the commit `rev` names.
+    pub fn commit(&self, rev: &Rev) -> Result<ObjectId, Error>;
+    /// Every entry beneath `dir` (`""` for the root) at `commit`, recursively.
+    pub fn entries(&self, commit: &ObjectId, dir: &str) -> Result<Vec<Entry>, Error>;
+    /// The bytes of each blob, in order. Refuses when together they pass `limit`.
+    pub fn blobs(&self, objects: &[ObjectId], limit: u64) -> Result<Vec<Vec<u8>>, Error>;
+}
+
+pub struct Entry {
+    /// The path beneath `dir`, as git stores it: bytes, not always UTF-8.
+    pub path: Vec<u8>,
+    pub kind: EntryKind,
+    pub object: ObjectId,
+    /// The blob's size. `None` for a submodule.
+    pub size: Option<u64>,
+}
+
+pub enum EntryKind { File, Executable, Link, Submodule }
+```
+
+- `commit` is `rev-parse --verify --quiet <rev>^{commit}`. Exit 1 is `Error::RevUnknown`. The reply must be 40 or 64 hex digits.
+- `entries` is `ls-tree -r -z --long`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`. An empty list means the directory does not exist at the commit, since git stores no empty directory.
+- `blobs` is one `cat-file --batch`. Each header is checked against the id asked for; a missing object is `Error::ObjectMissing`; anything that is not a blob is `Error::Unreadable`.
+- `entries` reports sizes and reads no blob, so a caller checks its own size limits before it calls `blobs`. canon's order of work is kept: sizes are checked before bytes are read.
+
+The crate reports what git stores. It does not judge names: a tree can hold `..`, `.git` or a backslash, and what a tool accepts is that tool's rule (section 8).
+
+A fourth typed read joins the crate when two tools need the same output read the same way. One tool's log format or status rule stays with that tool, on `run`.
+
+## 6. Errors
+
+One enum, with a kind for each variant, as `cw-fs` and `cw-sqlite` do. The adopter gives each its stable code.
+
+| Variant | When | Kind |
+| --- | --- | --- |
+| `RevInvalid { rev }` | `Rev::new` refused it | `Refused` |
+| `RevUnknown { rev }` | it names no commit | `NotFound` |
+| `NotDirectory { path }` | `entries` was given a file | `Refused` |
+| `ObjectMissing { object }` | not in the repository: a shallow or partial clone, or a pruned object | `NotFound` |
+| `TooLarge { limit }` | `blobs` past its limit | `Refused` |
+| `Unavailable(cw_supervise::Error)` | `git` could not be started | `Config` |
+| `Failed { call, code, stderr }` | an exit code the call did not list, or a signal | `Io` |
+| `TimedOut { call, deadline }` | the deadline passed | `Io` |
+| `OutputLimit { call }` | standard output passed its cap | `Io` |
+| `Unreadable { call }` | git printed something the reader cannot read | `Internal` |
+
+`Failed` carries standard error capped at 64 KiB and marked when cut (STD-03 §R15). A failed commit hook's output is in it, which is what the operator needs to see. `call` is the subcommand, never the arguments, so no message or path from input lands in an error by accident.
+
+## 7. Test support
+
+Behind a `test-support` feature, as `cw-sqlite` has: a repository in a temporary root, with a fixed identity, no signing, a fixed default branch and no system or global config, plus `git(args)` and `commit_all(message)` for a test's setup. The crate's own tests need it. canon, nebula and orbit each carry one or more copies of the same fixture today.
+
+## 8. What stays with each tool
+
+The line is STD-02 §R4 on one side and §R47 on the other. Running git is a mechanism three tools repeat, so it belongs in the kit. What a tool reads from git, and what it accepts, is that tool's subject, and §R47 keeps a subject whole in the unit that owns it.
+
+| Tool | Stays in the tool | Why |
+| --- | --- | --- |
+| canon | `canon-core/src/git/`, as the one module that reads a commit: entries to its `format::Tree`, which modes are a regular file, the names it refuses (`..`, `.git`, a backslash, a name that is not UTF-8), `.DS_Store` skipped, its file and tree size limits, its stable codes | These are canon's rules about a canon's files. `worktree/` applies the same name rules to the working tree, and the two must stay one subject |
+| canon | `canon-core/src/worktree/`, all of it | The crate reads and writes no working-tree file |
+| nebula | When it commits, which paths, the message, what "nothing to commit" means; its log format and how a date picks a commit; what makes a tree dirty for a migration; its discovery of whether a repository is expected | nebula's rules about a corpus |
+| orbit | The fetch lock and its retry rule, timeout budgets from job input, hooks off for delivery, the sandbox's git mounts and write denials, credentials and the GitHub broker, worktree management, rebase recovery | Orbit's delivery machinery |
+
+An earlier answer kept canon's git code in canon until canon's first build step was done, because canon was then its only user and nothing was built. That step is built. The second and third users exist. The module that reads a commit stays where that answer put it; only the mechanism beneath it moves.
+
+## 9. Adoption
+
+Each tool takes the crate when it moves its kit pin. No tool is changed by the crate being built.
+
+**First, the kit.** `cw-git` is built from canon's module: `git()` becomes `Git::run`, the three reads become section 5, and the tests about git's behaviour move with the code (section 11). New code is the `Call` builder, the operator profile, the three pins and the test support.
+
+**Second, canon.** Its `git/` module becomes an adapter over `Git::sealed`: about the size of the name and size rules it keeps. `canon-core` gains the `cw-git` edge and drops `cw-supervise`, which it names only for the git child. Its tests of its own rules stay. No command's behaviour changes.
+
+**Third, nebula.** nebula has no kit dependency today, so this is its first. Its supervisor does two things `cw-supervise` does not:
+
+- it holds a stop signal sent to nebula while a git child runs, stops the child's group, then ends with that signal, where a kit child is left running when its parent is killed by a signal;
+- it sends `SIGCONT` with the polite stop, so a stopped child can act on it.
+
+Both are `cw-supervise`'s subject (STD-03 §R12 names a parent signal) and get a design and a task of their own in this repository. After that, nebula replaces `git.rs`, `git/supervise.rs` and `git/forward.rs` with `Git::operator`, keeps `git/discovery.rs`, and passes its 5 s grace and 120 s commit deadline. Before that, `command` would let it take the arguments and environment alone and keep its own supervisor; that is a fallback, not the plan.
+
+**Last, orbit, under a design of its own in orbit.** This design commits orbit to nothing. What that design would have to settle:
+
+- orbit has no kit dependency; taking one is a decision of its own;
+- it would use `command` and keep its supervisor;
+- it has a third posture this crate does not define: delivery with an allowlisted environment and hooks off, and publication with isolated config and its own credential bridge. That is a third profile, or orbit's own environment over the crate's argument rules;
+- its allow-list of subcommands and pinned `-c` options overlaps the `Call` rules and would be reconciled with them;
+- the natural first step is the handful of places that build a git child outside its two runners, where the rules differ most.
+
+## 10. Changes in this repository
+
+- A new `crates/cw-git/` with a README, an example and these modules: `call/` (the builder and `Rev`), `profile/` (the two environments), `run/` (`Git`, `Reply`), `object/` (ids, entries, blobs), `error/`, `test_support/`.
+- A section in `ARCHITECTURE.md`, a row `cw-git: cw-base cw-supervise` in `scripts/check-dependency-direction.sh`, and a row in the README's table.
+- The module that builds the child carries the reasoned expectation for `std::process::Command`, as `cw-supervise`'s does.
+
+## 11. Verification
+
+Moved from canon with the code, each through the public API against a real `git`:
+
+- a commit is named by its full id; a revision that is an option or names nothing is refused;
+- entries come from the commit, never the working tree; an earlier commit reads as it was;
+- a directory never matches a longer name or a pattern;
+- a replace ref does not change what a commit holds;
+- a root inside another repository never reads the outer one;
+- `git` missing from the search path is `Unavailable`;
+- a name with a tab or a newline is read whole; a submodule has no size;
+- a missing object is `ObjectMissing`.
+
+New:
+
+- each argument rule of section 3, with a hostile value: a `value` that looks like an option, a path with `*`, a path with a leading `:`, beside a source-written exclude;
+- `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_WORK_TREE` set in the handed-in variables do not move an operator call;
+- a sealed call does not run a hook or an fsmonitor program the repository's config names, and cannot fetch;
+- an operator commit uses the identity in the handed-in config and runs a hook;
+- an exit code outside `exits` is `Failed` with the code; one inside is a reply;
+- a `git` that never exits is `TimedOut` and leaves no process; output past the cap is `OutputLimit`;
+- `command` and `run` give the child the same arguments and environment.
+
+## 12. Limits
+
+- **The repository's own config is read in both profiles.** The sealed profile pins the three keys it knows can run a program or reach a network. A key git adds later is not covered until the crate pins it.
+- **An option that runs a program can still be written in source.** `--upload-pack` or `rebase -x` as a `flag` is a line a reviewer can see, not one the crate refuses. orbit refuses such options at run time; whether the crate should is left to orbit's design.
+- **A parent killed by a signal leaves its git child running**, until `cw-supervise` covers it (section 9). For canon's short reads that is a process that finishes on its own. For a commit it is the reason nebula waits.
+- **Linux and macOS only**, as `cw-supervise` is.
+- **No minimum git version is set.** An older git ignores a variable it does not know, so `GIT_NO_LAZY_FETCH` protects only where git has it.
+- **No fetch, push, worktree or rebase call is typed.** They run through `run`. Remote work has its own rules (STD-03 §R32), which stay with the tool that automates it.
