@@ -11,7 +11,7 @@ summary: The choices behind a cw-git crate - whether the kit gets one, how wide 
 
 # cw-git — Decisions
 
-The operator approved the [design](2_design.md) on 2026-11-30, choosing the first of the four options in the first entry and confirming the order in the last. The reading of a standard in the second entry was put to the operator and not ruled on; it stands as designed. None is built.
+The operator approved the [design](2_design.md) on 2026-11-30, choosing the first of the four options in the first entry and confirming the order in the last. The operator confirmed the reading of a standard in the second entry the same day. None is built.
 
 ## The kit gets a git crate, sized by what two tools need
 
@@ -37,7 +37,7 @@ Build `cw-git` from canon's module: the two profiles, the call builder, the boun
 
 ## The operator profile passes the environment through
 
-**Recorded:** 2026-11 · approved with the design, the reading itself not ruled on; not built · reads [STD-05](../../standards/STD-05-security-boundaries/STD-05.md)@1 §R10 as not binding here
+**Recorded:** 2026-11 · reading confirmed by the operator on 2026-11-30; not built · reads [STD-05](../../standards/STD-05-security-boundaries/STD-05.md)@1 §R10 as not binding here
 
 ### Context
 
@@ -49,7 +49,7 @@ Two profiles. The sealed one is an allowlist of one name, the search path. The o
 
 ### Consequences
 
-- This is a reading of §R10, not a deviation from it, and the operator has not ruled on it. If the operator reads the rule as binding, the operator profile becomes an allowlist the caller extends, and this entry becomes a recorded deviation.
+- This is a reading of §R10, not a deviation from it, and the operator confirmed it. The operator profile is not an allowlist.
 - The caller still keeps its own override variables out (§R11).
 
 ## A general call, with the kind of each argument fixed in source

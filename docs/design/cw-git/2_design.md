@@ -51,7 +51,7 @@ For an action taken as the operator, such as a commit to their repository. It is
 - The locale is left alone: a hook may depend on it, and the crate reads no text.
 - The caller drops its own override variables before handing the rest over ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R11); `cw_supervise::env::Allow` already does that.
 
-STD-05 §R10 asks for an allowlist for a child that is not fully trusted. The operator's git, running the operator's hooks, is as trusted as their shell, and a hook may need any variable. nebula's code states the same reading. The [decisions](4_decisions.md#the-operator-profile-passes-the-environment-through) record it, and that the operator has not ruled on the reading itself.
+STD-05 §R10 asks for an allowlist for a child that is not fully trusted. The operator's git, running the operator's hooks, is as trusted as their shell, and a hook may need any variable. nebula's code states the same reading. The operator confirmed this reading on 2026-11-30 ([decisions](4_decisions.md#the-operator-profile-passes-the-environment-through)).
 
 ## 3. A call
 
