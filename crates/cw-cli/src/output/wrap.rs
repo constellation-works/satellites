@@ -2,12 +2,16 @@
 //!
 //! Width is measured in display columns on the escaped form of the text,
 //! the form the sink writes, so a control character counts as its visible
-//! escape (`\u{1b}` is six columns). The text comes back unescaped: the sink
+//! escape (`\u{1b}` is six columns). A character and the zero-width characters
+//! that follow it (a variation selector such as the emoji presentation selector
+//! U+FE0F, a combining mark, a zero-width joiner and the character it joins)
+//! are one unit, measured as a whole, so a heart plus U+FE0F is two columns and
+//! is never split. The text comes back unescaped: the sink
 //! escapes it, through [`super::Sink::emit_text`] or
 //! [`super::Sink::emit_text_spans`].
 
 use super::escape::escape;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The least room for text on a line at which [`wrap`] wraps at all.
 const MIN_ROOM: usize = 8;
@@ -25,6 +29,11 @@ const MIN_ROOM: usize = 8;
 /// - A word is broken only when it alone is wider than the line.
 /// - Width is measured on the escaped form the sink writes; the text is
 ///   returned unescaped.
+/// - A character and the zero-width characters after it, such as an emoji
+///   presentation sequence (a character plus U+FE0F), are measured together
+///   and never split or dropped, also when a long word is broken. Room is at
+///   least eight columns, so a sequence fits a line; a sequence wider than
+///   the room would still be written whole on a line of its own.
 ///
 /// With no width, or with under eight columns of room, `text` comes back
 /// unchanged.
@@ -82,8 +91,8 @@ impl Lines {
     /// One line of the text, which holds no line break.
     fn push_line(&mut self, line: &str) {
         for (space, word) in tokens(line) {
-            let space_width = space.chars().map(char_width).sum::<usize>();
-            let word_width = word.chars().map(char_width).sum::<usize>();
+            let space_width = str_width(space);
+            let word_width = str_width(word);
             if self.used + space_width + word_width <= self.room {
                 self.push(space);
                 self.push(word);
@@ -100,12 +109,12 @@ impl Lines {
                 self.used = word_width;
                 continue;
             }
-            for c in word.chars() {
-                let w = char_width(c);
-                if self.used + w > self.room {
+            for unit in units(word) {
+                let w = unit_width(unit);
+                if self.used > 0 && self.used + w > self.room {
                     self.next_line();
                 }
-                self.out.push(c);
+                self.out.push_str(unit);
                 self.used += w;
             }
         }
@@ -136,6 +145,53 @@ fn tokens(line: &str) -> Vec<(&str, &str)> {
         rest = &after[word_len..];
     }
     pairs
+}
+
+/// The display columns `text` takes as the sink writes it.
+fn str_width(text: &str) -> usize {
+    units(text).map(unit_width).sum()
+}
+
+/// `text` as units that are never split: a character with the zero-width
+/// characters after it, and after a zero-width joiner the character it joins.
+fn units(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        let (_, first) = chars.next()?;
+        let mut end = first.len_utf8();
+        let mut joined = false;
+        for (at, c) in chars {
+            let joins = joined && !c.is_control();
+            if !joins && !is_zero_width(c) {
+                break;
+            }
+            joined = c == ZWJ;
+            end = at + c.len_utf8();
+        }
+        let (unit, tail) = rest.split_at(end);
+        rest = tail;
+        Some(unit)
+    })
+}
+
+const ZWJ: char = '\u{200d}';
+
+/// Whether `c` continues the character before it: not a control character,
+/// and no columns of its own.
+fn is_zero_width(c: char) -> bool {
+    !c.is_control() && c.width() == Some(0)
+}
+
+/// The display columns of one unit from [`units`]: the unit as a whole, so
+/// an emoji presentation selector widens the character before it.
+fn unit_width(unit: &str) -> usize {
+    let mut chars = unit.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => char_width(c),
+        (Some(c), Some(_)) if c.is_control() => char_width(c),
+        _ => unit.width(),
+    }
 }
 
 /// The display columns `c` takes as the sink writes it: a control character
