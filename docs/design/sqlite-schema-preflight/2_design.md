@@ -3,7 +3,7 @@ title: SQLite schema preflight — Design
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: sqlite-schema-preflight
 doc_role: design
 summary: How Db::preflight decides through read-only descriptors alone whether a database is newer than this build, the two bounds it works with, what a caller does with each result, and the choice a program has before an audit line.
@@ -11,7 +11,7 @@ summary: How Db::preflight decides through read-only descriptors alone whether a
 
 # SQLite schema preflight — Design
 
-Proposed, not approved, not built. This document describes one addition to `cw-sqlite`. The reasons are in the [overview](1_overview.md).
+The operator approved this design on 2026-11-30. Nothing is built yet. This document describes one addition to `cw-sqlite`. The reasons are in the [overview](1_overview.md).
 
 *Changed after three reviews. The first draft read through a SQLite connection on the write-ahead log, which can create a `-wal` and can update read marks in the `-shm`; section 1 replaces it with a path that holds no writable descriptor. The second draft reported the version in the log's last commit frame, which SQLite writes before it makes the commit visible to readers; sections 2 and 3 replace the single version with two bounds, and the call no longer returns a number. A third review found that one transaction can end in several commit frames, and section 3 groups them. Section 7 states the audit gap and the contract the operator chose.*
 
@@ -143,7 +143,7 @@ The sidecar cases:
 | `-shm`, with content in the `-wal` | The main file and the frame walk, as with the `-shm` present |
 | both | The main file |
 
-`Error::Unsettled` is the one new variant. Its kind is `Kind::Incompatible`: a store whose compatibility is in doubt is treated as incompatible, and a program that maps kinds to exit codes needs no new case. The design recommends that an adopter give it the exit of a newer store and keep the message's uncertainty ([decisions](4_decisions.md)).
+`Error::Unsettled` is the one new variant. Its kind is `Kind::Incompatible`: a store whose compatibility is in doubt is treated as incompatible, and a program that maps kinds to exit codes needs no new case. An adopter gives it the exit of a newer store and keeps the message's uncertainty, as the operator chose ([decisions](4_decisions.md)).
 
 ## 7. Use before an audit line
 

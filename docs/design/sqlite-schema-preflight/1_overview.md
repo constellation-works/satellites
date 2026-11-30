@@ -3,17 +3,17 @@ title: SQLite schema preflight — Overview
 owner: claude
 created_date: 2026-11-29
 updated_date: 2026-11-30
-status: Draft
+status: Accepted
 feature: sqlite-schema-preflight
 doc_role: overview
-stage: designing
-next: The operator approves or changes the design.
+stage: building
+next: Build `Db::preflight` in `cw-sqlite`.
 summary: cw-sqlite gains a call that says, through read-only descriptors alone, whether a database is newer than this build, also when its WAL files are missing, so a program can refuse a newer store before it writes anything beside it.
 ---
 
 # SQLite schema preflight — Overview
 
-Proposed. The operator has chosen the contract for the audit gap and has not yet approved the design, and nothing is built. `cw-sqlite` gains one call, `Db::preflight`, which says whether a database is newer than this build and cannot create or change a file: every descriptor it holds is read-only. It answers for a database whose `-wal` and `-shm` are missing, which `Db::read_strict` refuses. Three reviews of earlier drafts each found a fault, and the [decisions](4_decisions.md) record what changed. The [design](2_design.md) holds the rules.
+The operator approved this design on 2026-11-30. Nothing is built yet. `cw-sqlite` gains one call, `Db::preflight`, which says whether a database is newer than this build and cannot create or change a file: every descriptor it holds is read-only. It answers for a database whose `-wal` and `-shm` are missing, which `Db::read_strict` refuses. Three reviews of earlier drafts each found a fault, and the [decisions](4_decisions.md) record what changed. The [design](2_design.md) holds the rules.
 
 ## 1. Motivation
 

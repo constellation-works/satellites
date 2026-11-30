@@ -11,11 +11,11 @@ summary: Why the check gets its own call, why the crate reads the log's frames i
 
 # SQLite schema preflight — Decisions
 
-Every entry is proposed with the [design](2_design.md), and none is built. The operator has chosen the contract in the last entry and has approved nothing else yet. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
+The operator approved every entry with the [design](2_design.md) on 2026-11-30, choosing between the options in the fourth and the last. None is built. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
 
 ## The check gets its own call
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved, not built
 **Code anchors:** `crates/cw-sqlite/src/db/mod.rs::Db::preflight`
 
 ### Context
@@ -33,7 +33,7 @@ A new call makes that one check. `read_strict` keeps its refusal. The alternativ
 
 ## The crate reads the log's frames itself
 
-**Recorded:** 2026-11 · proposed; changed after review
+**Recorded:** 2026-11 · changed after review; approved, not built
 
 ### Context
 
@@ -60,7 +60,7 @@ The call opens no SQLite connection on the log and never opens the `-shm`. The c
 
 ## The call decides from two bounds and returns no version
 
-**Recorded:** 2026-11 · proposed; added after a second review
+**Recorded:** 2026-11 · added after a second review; approved, not built
 
 ### Context
 
@@ -82,7 +82,7 @@ The call works with a low and a high bound on the version a reader sees, which d
 
 ## An unsettled store is refused, and the message says the outcome is uncertain
 
-**Recorded:** 2026-11 · proposed; added after a third review
+**Recorded:** 2026-11 · added after a third review; chosen by the operator on 2026-11-30; not built
 
 ### Context
 
@@ -90,20 +90,20 @@ The usual unsettled store is one a newer build migrated, where the migration is 
 
 ### Decision
 
-Open, for the operator. The design recommends the first:
+The operator chose the first of three:
 
-- **Refuse with a newer store's exit and an uncertain message (recommended).** The adopting program stops as it does for a newer store. Its message does not say the store is too new: it says a migration to the named version is in the store's log and may not have taken effect yet, names the version this build supports and the older one readers may still see, and says that nothing was written. In the usual case the store is in fact newer. In the rare one, a mutating command is refused while readers still see a compatible store, for as long as the [design](2_design.md) describes in section 3.
-- **Report it under its own code.** Exact, and a second code for scripts and people to handle, for a state that is nearly always just a newer store.
-- **Settle it with an ordinary read.** `Db::read` sees what readers see, so the result is always exact. In a writable directory it can create or rebuild the `-shm` beside a store that may be newer, which is the write the preflight exists to avoid.
+- **Refuse with a newer store's exit and an uncertain message (chosen).** The adopting program stops as it does for a newer store. Its message does not say the store is too new: it says a migration to the named version is in the store's log and may not have taken effect yet, names the version this build supports and the older one readers may still see, and says that nothing was written. In the usual case the store is in fact newer. In the rare one, a mutating command is refused while readers still see a compatible store, for as long as the [design](2_design.md) describes in section 3.
+- **Report it under its own code (not taken).** Exact, and a second code for scripts and people to handle, for a state that is nearly always just a newer store.
+- **Settle it with an ordinary read (not taken).** `Db::read` sees what readers see, so the result is always exact. In a writable directory it can create or rebuild the `-shm` beside a store that may be newer, which is the write the preflight exists to avoid.
 
 ### Consequences
 
-- Under the first, a refused command writes nothing in every case, and no caller handles a new code.
-- Cost under the first: a build that could still have written is refused in the rare case. The remedy is the same in every case: upgrade, since a newer build has already written its migration into the store's log.
+- A refused command writes nothing in every case, and no caller handles a new code.
+- Cost: a build that could still have written is refused in the rare case. The remedy is the same in every case: upgrade, since a newer build has already written its migration into the store's log.
 
 ## The main file is read through SQLite
 
-**Recorded:** 2026-11 · proposed
+**Recorded:** 2026-11 · approved, not built
 
 ### Context
 
