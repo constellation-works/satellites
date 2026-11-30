@@ -2,18 +2,18 @@
 title: SQLite schema preflight — Overview
 owner: claude
 created_date: 2026-11-29
-updated_date: 2026-11-29
+updated_date: 2026-11-30
 status: Draft
 feature: sqlite-schema-preflight
 doc_role: overview
 stage: designing
 next: The operator approves or changes the design.
-summary: cw-sqlite gains a call that reports a database's schema version through read-only descriptors alone, also when its WAL files are missing, so a program can refuse a newer store before it writes anything beside it.
+summary: cw-sqlite gains a call that says, through read-only descriptors alone, whether a database is newer than this build, also when its WAL files are missing, so a program can refuse a newer store before it writes anything beside it.
 ---
 
 # SQLite schema preflight — Overview
 
-Proposed. The operator has not approved it and nothing is built. `cw-sqlite` gains one call, `Db::schema_version`, which reports the schema version of a database and cannot create or change a file: every descriptor it holds is read-only. It answers for a database whose `-wal` and `-shm` are missing, which `Db::read_strict` refuses. A review of the first draft found two cases in which that draft could still write, and this version removes the path that allowed them ([decisions](4_decisions.md)). The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
+Proposed. The operator has not approved it and nothing is built. `cw-sqlite` gains one call, `Db::preflight`, which says whether a database is newer than this build and cannot create or change a file: every descriptor it holds is read-only. It answers for a database whose `-wal` and `-shm` are missing, which `Db::read_strict` refuses. Two reviews of earlier drafts each found a fault, and the [decisions](4_decisions.md) record what changed. The [design](2_design.md) holds the rules.
 
 ## 1. Motivation
 
@@ -31,19 +31,21 @@ A store loses both files when a connection that does not keep them closes last, 
 
 - **Schema preflight.** A program's check, before its first write of any kind, that the store is not newer than the build. It is an admission check. The writer's check under the write lock stays the guard.
 - **First page.** The page that holds `user_version`. Its newest committed copy is either in the main file or in a frame of the `-wal`.
-- **Frame walk.** The crate's own read of the `-wal`: it accepts the frames SQLite's recovery accepts and finds the last committed copy of the first page. It never opens the `-shm`.
-- **Indeterminate.** The version could not be shown. The call refuses, and the caller stops before it writes.
+- **Frame walk.** The crate's own read of the `-wal`: it accepts the frames SQLite's recovery accepts. It never opens the `-shm`.
+- **Bounds.** The walk cannot tell whether the last transaction in the log is visible to readers yet. So the call works with two versions: the lowest a reader can see now, and the highest a reader can see now or after recovery.
+- **Unsettled.** The bounds lie on both sides of this build's last step. The call refuses, and the caller stops before it writes.
 
 ## 3. At a Glance
 
 | Concern | File |
 | --- | --- |
 | The call | [`crates/cw-sqlite/src/db/mod.rs`](../../../crates/cw-sqlite/src/db/mod.rs) |
-| The frame walk and the two looks around it | a new module under [`crates/cw-sqlite/src/connection/`](../../../crates/cw-sqlite/src/connection/) |
+| The frame walk, the bounds and the two looks | a new module under [`crates/cw-sqlite/src/connection/`](../../../crates/cw-sqlite/src/connection/) |
 | The main-file read | [`crates/cw-sqlite/src/connection/reader.rs`](../../../crates/cw-sqlite/src/connection/reader.rs) |
-| Tests | a new `crates/cw-sqlite/tests/schema_version.rs` |
+| The new refusal | [`crates/cw-sqlite/src/error/mod.rs`](../../../crates/cw-sqlite/src/error/mod.rs) |
+| Tests | a new `crates/cw-sqlite/tests/preflight.rs` |
 | What a reader of the crate is told | [`crates/cw-sqlite/README.md`](../../../crates/cw-sqlite/README.md) |
 
 ## 4. Who takes it
 
-A program takes the call when it moves its kit pin, and calls it where it needs the check. `Db::read`, `Db::read_strict`, `Db::write` and `Db::open_writer` do not change, so a program that does not call it sees no difference.
+A program takes the call when it moves its kit pin, and calls it where it needs the check. `Db::read`, `Db::read_strict`, `Db::write` and `Db::open_writer` do not change. `Error` gains one variant, so a program that matches it exhaustively adds an arm.

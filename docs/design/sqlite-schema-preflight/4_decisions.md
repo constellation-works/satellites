@@ -2,33 +2,33 @@
 title: SQLite schema preflight — Decisions
 owner: claude
 created_date: 2026-11-29
-updated_date: 2026-11-29
+updated_date: 2026-11-30
 status: Draft
 feature: sqlite-schema-preflight
 doc_role: decisions
-summary: Why the version gets its own call, why the crate reads the log's frames itself, why the main file is read through SQLite, and the choice between a narrower promise and coordination through audit admission.
+summary: Why the check gets its own call, why the crate reads the log's frames itself, why the call decides from two bounds and returns no version, why the main file is read through SQLite, and the choice between a narrower promise and coordination through audit admission.
 ---
 
 # SQLite schema preflight — Decisions
 
-Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built. A review changed the second entry and reframed the last.
+Every entry is proposed with the [design](2_design.md). The operator has approved none, and none is built. A first review changed the second entry and reframed the last. A second review added the third.
 
-## The version gets its own call
+## The check gets its own call
 
 **Recorded:** 2026-11 · proposed
-**Code anchors:** `crates/cw-sqlite/src/db/mod.rs::Db::schema_version`
+**Code anchors:** `crates/cw-sqlite/src/db/mod.rs::Db::preflight`
 
 ### Context
 
-A program needs the schema version before its first write, with no file created, from a store whose `-wal` and `-shm` may be missing. `Db::read_strict` refuses that store, and its refusal was a deliberate choice: it returns a `Reader`, and a reader on the main file alone can read stale pages once a writer appears.
+A program needs to know before its first write, with no file created, whether a store is newer than the build, from a store whose `-wal` and `-shm` may be missing. `Db::read_strict` refuses that store, and its refusal was a deliberate choice: it returns a `Reader`, and a reader on the main file alone can read stale pages once a writer appears.
 
 ### Decision
 
-A new call returns the version and nothing else. `read_strict` keeps its refusal. The alternative was to let `read_strict` fall back to the main file, which would hand out a long-lived reader whose later statements nothing protects.
+A new call makes that one check. `read_strict` keeps its refusal. The alternative was to let `read_strict` fall back to the main file, which would hand out a long-lived reader whose later statements nothing protects.
 
 ### Consequences
 
-- A caller that needs rows still needs both files. Only the version is available without them.
+- A caller that needs rows still needs both files. Only the check is available without them.
 - Cost: a second strict entry point to document and test.
 
 ## The crate reads the log's frames itself
@@ -56,7 +56,29 @@ The call opens no SQLite connection on the log and never opens the `-shm`. The c
 - The call cannot write, and that is tested with every file read-only.
 - A store with log content and no `-shm` is answered. The first draft's indeterminate sidecar state is gone.
 - The call no longer shares `read_strict`'s limit on writers of the same process.
-- Cost: the crate carries a reader of SQLite's log format, about a hundred lines, held to SQLite's own answer by the tests. The format has not changed since SQLite introduced it, and a log in another version is refused. Each call reads the whole log.
+- Cost: the crate carries a reader of SQLite's log format, held to SQLite's own behaviour by the tests. The format has not changed since SQLite introduced it, and a log in another version is refused. Each call reads the whole log.
+
+## The call decides from two bounds and returns no version
+
+**Recorded:** 2026-11 · proposed; added after a second review
+
+### Context
+
+The second draft returned the version in the log's last committed first-page frame. The review found that SQLite writes a commit frame, syncs, and only then records it in the `-shm`. A writer that pauses, fails or dies at the sync leaves a whole commit frame that no reader sees, so the draft could report a version readers do not have. The recorded end of the log is in the `-shm`, and the crate cannot read it safely: SQLite holds its locks on that file, and on POSIX closing any descriptor of a file drops every lock the process holds on it.
+
+### Decision
+
+The call works with a low and a high bound on the version a reader sees, which differ only by the log's final transaction, and returns `Ok`, `Incompatible` or a new `Unsettled`. It returns no number. The alternatives were:
+
+- **Refuse any log with content that a writer may be using.** The bytes cannot show whether a writer is there, so this refuses every store the crate's writers have touched.
+- **Refuse whenever the final transaction changed the version.** A store whose last commit was a migration this build knows would then refuse every audited write, and since refused commands write nothing, it would stay refused.
+- **Return the low bound as the version.** For a visible migration that is the version before it: a stale number.
+
+### Consequences
+
+- `Ok` holds whichever way the final transaction goes, so a compatible migration as the last commit does not refuse anyone.
+- A caller gets a decision, not a version. One that needs the number opens a reader.
+- Cost: a newer build's migration that is the last commit reads as unsettled, not newer, until the next commit or checkpoint. `Error` gains a variant, and a program that matches it exhaustively adds an arm.
 
 ## The main file is read through SQLite
 
