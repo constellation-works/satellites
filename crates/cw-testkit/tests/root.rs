@@ -98,10 +98,11 @@ fn drain(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<S
 }
 
 /// Rerun the test `name` in a kit child, in `cwd` if given, with `TMPDIR`
-/// at `tmpdir` (created unless empty) and
-/// [`RERUN`] at `fixture`, through `sh -c <script>` so the script can change
-/// the child's process state first, and require that it passed within
-/// [`CHILD_DEADLINE`]. The kit command starts from a cleared environment, so
+/// at `tmpdir` and [`RERUN`] at `fixture`, through `sh -c <script>` so the
+/// script can change the child's process state first, and require that it
+/// passed within [`CHILD_DEADLINE`]. A `tmpdir` that is not yet there is
+/// made owner-only (`0700`) whatever the umask; one the caller already made
+/// is used as it is. The kit command starts from a cleared environment, so
 /// any marker this process inherited is not passed on; only `fixture` is.
 #[cfg(unix)]
 fn rerun(
@@ -112,10 +113,15 @@ fn rerun(
     fixture: &std::ffi::OsStr,
     cwd: Option<&std::path::Path>,
 ) {
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
 
-    if !tmpdir.as_os_str().is_empty() {
+    if !tmpdir.as_os_str().is_empty() && !tmpdir.exists() {
         std::fs::create_dir_all(tmpdir).expect("create the child's TMPDIR");
+        // The umask could leave it group-writable (0775 under 0002), which
+        // the child's temp root refuses.
+        std::fs::set_permissions(tmpdir, std::fs::Permissions::from_mode(0o700))
+            .expect("make the child's TMPDIR owner-only");
     }
     let mut command = outer.command("sh");
     if let Some(cwd) = cwd {

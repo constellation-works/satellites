@@ -94,7 +94,16 @@ fn git_in_the_default_child_finds_no_enclosing_repository() {
         // inside it, so the child's temp roots are too.
         let outer = TempRoot::new("CWTEST").expect("create temp root");
         let repo = outer.elsewhere("repo");
-        std::fs::create_dir_all(repo.join("tmp")).expect("create repo tmp");
+        let repo_tmp = repo.join("tmp");
+        std::fs::create_dir_all(&repo_tmp).expect("create repo tmp");
+        // The child's TMPDIR must be owner-only: the umask could leave it
+        // group-writable (0775 under 0002), which the child's temp root refuses.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&repo_tmp, std::fs::Permissions::from_mode(0o700))
+                .expect("make repo tmp owner-only");
+        }
         let init = outer
             .command("git")
             .args(["init", "-q"])

@@ -16,9 +16,9 @@
 #                    decoy trees inside that home, read-only too, so neither
 #                    the per-user directories nor the system search paths
 #                    reach the host's;
-#   TMPDIR           a fresh directory whose path has a space and a non-ASCII
-#                    letter, so a fixture that splits or re-encodes paths
-#                    breaks.
+#   TMPDIR           a fresh owner-only (0700, whatever the umask) directory
+#                    whose path has a space and a non-ASCII letter, so a
+#                    fixture that splits or re-encodes paths breaks.
 #
 # Afterwards it checks that the suite passed, no git hook marker exists, the
 # home tree is byte for byte as it was, and TMPDIR holds nothing (every temp
@@ -68,7 +68,11 @@ hooks="$scratch/hooks"
 tmp="$scratch/tmp dir é"
 
 mkdir -p "$home/.config/git" "$home/.local/share" "$home/.local/state" \
-    "$home/.cache" "$home/.run" "$home/.config-dirs" "$home/.data-dirs" "$hooks" "$tmp"
+    "$home/.cache" "$home/.run" "$home/.config-dirs" "$home/.data-dirs" "$hooks"
+# TMPDIR is owner-only whatever the umask: cw-testkit refuses a temporary
+# parent that group or other can write, and mkdir -p would give it 0775 under
+# umask 0002. -m sets the mode exactly, without the umask.
+mkdir -m 700 "$tmp"
 
 # Decoys: what a test would find if it looked at the home.
 printf 'echo "hostile-env: a test sourced the home profile" >&2; exit 97\n' >"$home/.profile"
