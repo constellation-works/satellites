@@ -1,0 +1,170 @@
+---
+title: cw-sandbox — Design
+owner: claude
+created_date: 2026-12-04
+updated_date: 2026-12-04
+status: Draft
+feature: process-sandbox
+doc_role: design
+summary: What a cw-sandbox crate owns, the rules every backend follows, its API, how it meets cw-supervise, what stays with Orbit, and what v1 leaves out.
+---
+
+# cw-sandbox — Design
+
+A proposal, not yet approved. The reasons are in the [overview](1_overview.md) and the open choices in the [decisions](4_decisions.md). Facts about Orbit were read from its `agent-main` (`409269a`) on 2026-12-04. Landlock ABI facts are from the [kernel documentation for 7.2](https://docs.kernel.org/7.2/userspace-api/landlock.html).
+
+## 1. What the crate owns
+
+`cw-sandbox` owns starting a child inside a boundary: compiling a [boundary](1_overview.md#2-core-concepts) to one backend's form, checking the host can enforce it, and changing a `std::process::Command` so the child starts confined. It is mechanism (STD-02 §R4). It knows no tool's profiles, file names, provider directories or glob grammar.
+
+It reads no environment and discovers no path (STD-02 §R3). `$HOME`, a temporary directory and every root are values the caller hands in. It does not run, wait for or supervise the child; that is `cw-supervise`'s.
+
+## 2. The rules every backend follows
+
+| Rule | How |
+| --- | --- |
+| Fail closed | A boundary the backend cannot hold, a backend the probe rejected, or a kernel below the ABI a right needs is an error before spawn. There is no weaker fallback, and no "best effort" mode (STD-05 §R5). |
+| One answer per right | Each backend states what it enforces for reads, writes and network, and `Confined::enforcement()` returns it, so a caller can record what actually held. |
+| Physical paths | Every root is canonicalized before it is compiled, and a root that does not exist is an error, not a silent no-op: a Landlock rule binds an inode, a bind mount needs a source, and SBPL matches the physical path (STD-05 §R6). |
+| Trusted wrappers | `bwrap` and `sandbox-exec` come from a fixed list of absolute paths that the caller may extend only with a root-owned, not group- or world-writable file. `PATH` is never read. |
+| Probe by applying | Availability means a trivial sandbox applied on this host, not a binary on disk. The result is cached per process and can be refreshed. |
+| Writes imply nothing about reads | A read deny under a write root keeps the subtree unreadable and still writable, as in Orbit's plugin boundary. |
+| Nested sandboxes | A boundary can only narrow what an enclosing sandbox already allows. The crate says so; it never claims to escape one. |
+
+## 3. The backends
+
+| | Landlock | Bubblewrap | Seatbelt |
+| --- | --- | --- | --- |
+| Platform | Linux 5.19+ (ABI 2) | Linux, unprivileged user namespaces | macOS |
+| How it applies | ruleset built in the parent; `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` in a `pre_exec` hook | argv prefix: `bwrap <mounts> -- program args` | argv prefix: `/usr/bin/sandbox-exec -p <profile> program args` |
+| Process left between caller and child | none | `bwrap` and the pid-namespace init | none (`sandbox-exec` execs the program) |
+| Reads | read roots only; denies carved by granting siblings | broad: `/` bound read-only, denies masked (`--tmpfs` or a `/dev/null` bind). Narrow: an empty root with only the read roots bound | broad: `allow file-read*`, denies as `deny file-read*`. Narrow: deny by default, read roots as `subpath` |
+| Writes | write roots only (ABI 3, for `TRUNCATE`) | write roots bound writable over a read-only `/` | write roots only |
+| Network | `None` or TCP ports (ABI 4); UDP open below ABI 10 | `Any` or `None` (a new network namespace) | `None` or `Any`; no port rule in v1 |
+| Extra | — | private `/dev`, `/proc`, `/tmp`; `--die-with-parent` | — |
+
+The backends are not equivalent and the crate does not pretend they are. Reads are narrow by default: the child reads only its read and write roots, which must then include what the program loads (`/usr`, `/lib`, the dynamic loader, `/etc/ssl`). Orbit's build profile works this way. `broad_reads()` gives Orbit's agent posture instead: the host readable, less the named denies. Landlock has no broad mode with denies short of granting `/` and carving, which it does the same way. A port list compiles under Landlock and is refused by the others. Combining Bubblewrap with Landlock inside it (Orbit does this for build `fetch`) is a later addition ([section 8](#8-out-of-scope)).
+
+### 3.1 Landlock ABI floor
+
+| Right | ABI | Kernel docs name |
+| --- | --- | --- |
+| reads, and moves across directories that would widen access | 2 | `REFER` |
+| writes, truncate included | 3 | `TRUNCATE` |
+| TCP bind and connect | 4 | `NET_BIND_TCP`, `NET_CONNECT_TCP` |
+| device ioctls | 5 | `IOCTL_DEV` |
+| abstract Unix sockets and signals outside the sandbox | 6 | scopes |
+| connecting to a pathname Unix socket | 9 | `RESOLVE_UNIX` |
+| UDP bind and send | 10 | `NET_BIND_UDP`, `NET_CONNECT_SEND_UDP` |
+
+v1 handles ABI 2 to 4 as Orbit does, and also handles ABI 5 and 6 when the kernel has them, since they only narrow. Whether a boundary may *require* 6 or later is [decision 4](4_decisions.md#4-what-landlock-abi-v1-requires).
+
+## 4. API
+
+```rust
+/// What the child may reach. Every path is absolute; none is a glob.
+pub struct Boundary { /* private */ }
+
+impl Boundary {
+    pub fn new() -> Self;                           // reads none, writes none, network none
+    pub fn read(self, root: impl Into<PathBuf>) -> Self;
+    pub fn broad_reads(self) -> Self;               // the whole host readable, less denies
+    pub fn write(self, root: impl Into<PathBuf>) -> Self;  // implies read unless denied
+    pub fn deny_read(self, path: impl Into<PathBuf>) -> Self;
+    pub fn network(self, network: Network) -> Self;
+}
+
+pub enum Network { None, Any, Tcp(Vec<u16>) }
+
+pub enum Backend { Landlock, Bubblewrap, Seatbelt }
+
+/// What this host can apply. Cached; `refresh` probes again.
+pub struct Host { /* private */ }
+
+impl Host {
+    pub fn probe() -> &'static Host;
+    pub fn refresh() -> Host;
+    pub fn supports(&self, backend: Backend) -> Result<(), Unavailable>;
+    pub fn landlock_abi(&self) -> Option<u32>;
+    /// The backend this platform uses for a boundary, or why none fits.
+    pub fn choose(&self, boundary: &Boundary) -> Result<Backend, Error>;
+}
+
+impl Boundary {
+    /// Change `command` so its child starts inside this boundary.
+    pub fn confine(&self, backend: Backend, command: Command) -> Result<Confined, Error>;
+}
+
+/// A command ready for `cw_supervise::Run::new`, plus anything that must
+/// live until the child has started (the profile file, bind descriptors).
+pub struct Confined { /* private */ }
+
+impl Confined {
+    pub fn command(&mut self) -> &mut Command;
+    /// The command, and a guard to keep until `Run::run` has started it.
+    pub fn into_command(self) -> (Command, Guard);
+    pub fn enforcement(&self) -> Enforcement;
+}
+
+/// Who holds each part of the boundary.
+pub struct Enforcement { pub reads: Hold, pub writes: Hold, pub network: Hold }
+/// `Kernel`: the backend enforces it. `Host`: left to the account's own rights.
+pub enum Hold { Kernel, Host }
+```
+
+`confine` takes the program, arguments, environment and working directory the caller already set on the `Command`, and keeps them. For Bubblewrap and Seatbelt it builds a new `Command` for the wrapper and moves them across. The environment stays the caller's choice; `cw_supervise::env::allow` composes it as before (STD-05 §R10).
+
+`Error` stands alone, as `cw_supervise::Error` does: `Unavailable { backend, reason }`, `Unenforceable { backend, what }` (for example a port list under Bubblewrap), `Path { path, source }` and `Spawn`. Adopters map it onto their own kind and code.
+
+## 5. With cw-supervise
+
+```rust
+let backend = Host::probe().choose(&boundary)?;
+let confined = boundary.confine(backend, command)?;
+let (command, _held) = confined.into_command();
+let outcome = cw_supervise::Run::new(command, Duration::from_secs(60)).run()?;
+```
+
+`cw-supervise` needs no change for Landlock or Seatbelt: the child is the program itself, in the group `cw-supervise` creates. Bubblewrap changes three things the caller must know:
+
+- **The polite stop does not reach the program.** `SIGTERM` to the group reaches `bwrap`, which dies; `--die-with-parent` then kills the namespace init, and the kernel kills everything in the pid namespace. The program gets `SIGKILL`, not `SIGTERM` and the grace.
+- **The sweep is stronger.** A descendant that calls `setsid` or daemonizes, which `cw-supervise` cannot sweep, is still inside the pid namespace and dies with it.
+- **`--new-session`**, which Orbit passes to stop a child writing to the caller's terminal, puts the program in a session of its own, outside the group. The pid namespace still collects it. [Decision 3](4_decisions.md#3-bubblewrap-and-the-polite-stop) asks whether to keep it.
+
+The Landlock hook is the only `unsafe` code the crate needs (`Command::pre_exec`), and it runs only async-signal-safe syscalls on a ruleset descriptor opened before `fork`. It is confined to one module, as `cw-supervise` confines its signal code.
+
+## 6. Tests
+
+- **Compilation, on any platform.** A boundary compiled to a Landlock rule list, a `bwrap` argv and an SBPL profile, checked against golden files. These need no kernel.
+- **Enforcement, on the host that has it.** A child that tries to read a denied file, write outside a write root and connect to a live loopback listener, through the public API. A host without the backend reports a skip with the probe's reason, never a pass (STD-04 §R16).
+- **Refusals.** A boundary the backend cannot hold, a missing root, a wrapper at an untrusted path, and a fake `bwrap` earlier on `PATH`.
+- `make ci` runs on Linux and macOS, so both platforms' enforcement tests run in CI if the Linux runner allows user namespaces; where it does not, that is recorded as a skip and as a gap in the handoff.
+
+## 7. What stays with each tool
+
+| Stays in Orbit | Why |
+| --- | --- |
+| `fsProfile` resolution, globs, last-match-wins rules, `denyRead` and `denyModify` | Orbit's policy language |
+| The `.orbit` store exceptions, provider state directories, Codex side roots, Cargo cache grants | what Orbit's own children need |
+| Anchor materialization for re-allows under a read-only parent, and the post-run guard | tied to Orbit's managed worktrees |
+| The plugin-broker masks, the clock credentials file | Orbit's secrets |
+| The bundled `bwrap` and its install by `orbit init` | Orbit's packaging; the crate only accepts its path |
+| The list of credential paths to deny | [decision 2](4_decisions.md#2-ship-a-list-of-credential-paths-or-not) |
+
+Orbit would build a `Boundary` from its resolved profile and keep the rest. Its Bubblewrap mount planner does more than a boundary can say (narrow re-allows nested inside a deny, in rule order); the crate's `write` roots plus `deny_read` cover the plugin backend and build profiles but not the agent profile without a further addition.
+
+## 8. Out of scope
+
+- Globs, rule order, or any policy grammar.
+- Write denies nested inside a write root (Orbit's agent profile has them). Bubblewrap can express them with a read-only bind; Landlock cannot without the same carving reads use. Left until an adopter needs it.
+- Landlock layered inside Bubblewrap (Orbit's build `fetch` phase).
+- seccomp, cgroups and resource limits (memory, open files, CPU). `cw-supervise` bounds time and output; nothing in the kit bounds memory.
+- Windows, FreeBSD, containers and VMs.
+- Seatbelt port filters and UDP rules.
+
+## 9. Limits
+
+- **Seatbelt is deprecated by Apple** and SBPL is undocumented. The kernel still enforces it, and Orbit and Codex both use it. A future macOS may remove it, and the crate would then report the backend unavailable.
+- **Bubblewrap depends on host policy.** Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor; the probe reports that and the operator fixes the host (Orbit's runbook RB-11 has the steps).
+- **Broad reads are broad.** Under Bubblewrap and Seatbelt everything not denied is readable, including credentials the caller did not name.
+- **The boundary is fixed at spawn.** A path created later under a write root is writable. A read deny that names a path absent at spawn holds under Seatbelt, which matches names, and under Landlock, which carves it as Orbit does. Bubblewrap cannot mask a path that does not exist, so it refuses such a boundary rather than skip the deny as Orbit's credential mask does.
