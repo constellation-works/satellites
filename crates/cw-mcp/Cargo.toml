@@ -29,7 +29,9 @@ test-support = []
 
 [dev-dependencies]
 cw-mcp = { path = ".", features = ["test-support"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tempfile.workspace = true
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
 
 [lints]
 workspace = true
