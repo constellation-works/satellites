@@ -92,8 +92,10 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
 - Piped, the same rows are tab-separated lines with no header.
 - Every control character in a value is written as a visible escape (`\n`, `\t`, `\r`,
   else `\u{...}`), so a value cannot break its line or reach the terminal as control.
-  JSON writes every control character as `\u00XX` (U+0000–U+001F and U+007F–U+009F), so the
-  document is the same text on any reader and a value cannot reach a terminal as control.
+  JSON writes backspace, tab, line feed, form feed and carriage return as `\b`, `\t`, `\n`,
+  `\f` and `\r`; every other control in U+0000–U+001F, and DEL and the C1 controls
+  (U+007F–U+009F), as `\u00XX`. The document is the same text on any reader, and a value
+  cannot reach a terminal as control.
 - JSON is compact by default: one line, then a line break. `sink.pretty_json()` opts in to
   the same document indented as `serde_json::to_string_pretty` writes it, with one line
   break after it. It applies to `emit`, `emit_text` and `emit_text_spans` alike, changes
