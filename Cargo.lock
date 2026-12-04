@@ -210,6 +210,7 @@ dependencies = [
  "cw-app",
  "cw-base",
  "cw-mcp",
+ "futures-util",
  "rmcp",
  "schemars",
  "serde",
@@ -217,6 +218,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

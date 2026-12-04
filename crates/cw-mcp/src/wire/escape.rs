@@ -106,11 +106,10 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for EscapeControls<W> {
         // to one write.
         ready!(this.poll_drain(cx))?;
         this.rewrite(bytes);
-        // Taken in full; what `inner` cannot take yet is written by the next
-        // call, flush or shutdown.
-        if let Poll::Ready(Err(error)) = this.poll_drain(cx) {
-            return Poll::Ready(Err(error));
-        }
+        // Accept the rewritten bytes into `pending` before touching `inner`.
+        // If draining failed here, the caller would retry the same input while
+        // this wrapper still held its rewritten copy. The next write, flush or
+        // shutdown drains it and reports any underlying error.
         Poll::Ready(Ok(bytes.len()))
     }
 
@@ -136,7 +135,67 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for EscapeControls<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::SinkExt as _;
     use tokio::io::AsyncWriteExt as _;
+    use tokio_util::codec::{FramedWrite, LinesCodec};
+
+    #[derive(Default)]
+    struct InterruptedAfterPrefix {
+        output: Vec<u8>,
+        wrote_prefix: bool,
+        interrupted: bool,
+    }
+
+    impl AsyncWrite for InterruptedAfterPrefix {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if bytes.is_empty() {
+                return Poll::Ready(Ok(0));
+            }
+            if !self.wrote_prefix {
+                self.output.push(bytes[0]);
+                self.wrote_prefix = true;
+                return Poll::Ready(Ok(1));
+            }
+            if !self.interrupted {
+                self.interrupted = true;
+                return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+            }
+            self.output.extend_from_slice(bytes);
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct BrokenPipeWriter;
+
+    impl AsyncWrite for BrokenPipeWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
 
     /// Write each of `chunks` in turn, then shut down, and return the bytes.
     fn written(chunks: &[&[u8]]) -> Vec<u8> {
@@ -184,5 +243,50 @@ mod tests {
     #[test]
     fn a_lone_c2_at_the_end_is_not_lost() {
         assert_eq!(written(&[b"a\xc2"]), b"a\xc2");
+    }
+
+    #[test]
+    fn framed_write_does_not_replay_a_frame_after_a_recoverable_output_error() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut framed = FramedWrite::new(
+                EscapeControls::new(InterruptedAfterPrefix::default()),
+                LinesCodec::new(),
+            );
+
+            let error = framed.send("{}".to_owned()).await.unwrap_err();
+            match error {
+                tokio_util::codec::LinesCodecError::Io(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+                }
+                tokio_util::codec::LinesCodecError::MaxLineLengthExceeded => {
+                    panic!("expected the injected I/O error, got a line length error");
+                }
+            }
+
+            framed.send("[]".to_owned()).await.unwrap();
+            assert_eq!(framed.into_inner().inner.output, b"{}\n[]\n");
+        });
+    }
+
+    #[test]
+    fn a_persistent_output_error_is_reported_on_every_flush() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut output = EscapeControls::new(BrokenPipeWriter);
+            output.write_all(b"frame").await.unwrap();
+            assert_eq!(
+                output.flush().await.unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+            assert_eq!(
+                output.flush().await.unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+        });
     }
 }
