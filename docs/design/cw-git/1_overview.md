@@ -2,12 +2,12 @@
 title: cw-git — Overview
 owner: claude
 created_date: 2026-11-30
-updated_date: 2026-11-30
+updated_date: 2026-12-03
 status: Accepted
 feature: cw-git
 doc_role: overview
-stage: building
-next: Adopt `cw-git` in canon.
+stage: built
+next: Adopt `cw-git` in nebula.
 summary: A kit crate that owns how a command-line tool runs the git program, so the environment, the argument rules and the output readers have one definition instead of one per tool.
 ---
 

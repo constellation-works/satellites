@@ -17,11 +17,11 @@ its own: no dependency on Orbit, its own docs and examples, and semver from its 
 | [cw-app](crates/cw-app) | The one path from a CLI or MCP surface to a program's commands: the command context, the environment captured once, and an append-only audit log | 0.1.0, unreleased |
 | [cw-cli](crates/cw-cli) | What every command line repeats: one terminal decision, a payload-only stdout with borderless tables, errors with exit codes, logging to stderr, grouped root help | 0.1.0, unreleased |
 | [cw-mcp](crates/cw-mcp) | A stdio MCP server over a list of typed, synchronous tools: input schemas derived from the input types, structured results, one mapping from an error to a tool error | 0.1.0, unreleased |
-| — | A cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt) | In progress |
+| — | A cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt) | Not started |
 
 ## Development
 
-`make ci` runs everything CI runs (fmt, clippy, cargo-deny, tests, doctests) on Linux and macOS.
+`make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run and the guard scripts) on Linux and macOS.
 `make ci-fast` is the pre-handoff gate and does not compile.
 
 ## License
