@@ -53,8 +53,8 @@ lock/
 
 Owns test isolation for command-line tools: a private temporary root, a
 child command built from a cleared environment, and a golden-file harness.
-It is a dev-dependency of the other crates' tests and of downstream
-projects. May import no other kit crate.
+It is meant as a dev-dependency for downstream projects' tests; no crate in
+this workspace takes it yet. May import no other kit crate.
 
 ```
 child/
@@ -131,8 +131,8 @@ test_support/
 - `db/` — the database a project names once, and what it does.
 - `error/` — what a database operation fails with.
 - `migration/` — the schema as an ordered, append-only list of steps.
-- `test_support/` — for a project's own tests, behind the feature of the
-  same name: a database in a temporary root, and staging at an older schema
+- `test_support/` — for a project's own tests, behind the `test-support`
+  feature: a database in a temporary root, and staging at an older schema
   version.
 
 ## `cw-app` — the command chokepoint
@@ -206,8 +206,8 @@ wire/
 - `payload/` — what a client receives from a tool call: a wire contract.
 - `server/` — the server: a checked list of tools over a program's runtime,
   served over standard input and output.
-- `testing/` — an in-process harness for wire tests, behind the feature of
-  the same name.
+- `testing/` — an in-process harness for wire tests, behind the
+  `test-support` feature.
 - `tool/` — a tool: what a client can call, and the function that answers
   it.
 - `wire/` — the protocol and the runtime, kept private: the only folder
@@ -216,8 +216,8 @@ wire/
 ## Standing against the v5 and v6 architecture rules
 
 This is a standing note, not a deviation record. Per Adopting v5 and
-Adopting v6 in STD-02, the R39 to R44 rules with the v5 forms of R1, R2, R6
-and R7, and the R45 to R47 rules with the v6 form of R7, bind a new project
+Adopting v6 in STD-02, the R39 to R44 rules with the v5 forms of R1, R2, R6,
+R7 and R18, and the R45 to R47 rules with the v6 form of R7, bind a new project
 and any restructuring of an existing one; this workspace records where it
 stands until it restructures and is not required to restructure in order to
 re-pin.

@@ -17,7 +17,7 @@ The operator approved a first version on 2026-11-29. A review then found three p
 
 ## 1. Sharing the shortfall
 
-Today `Table::fit` walks the truncatable columns first to last and takes the whole excess from the first one it can.
+Before this change, `Table::fit` walked the truncatable columns first to last and took the whole excess from the first one it could.
 
 Every cut column is cut to one cap instead. The cap is the largest width at which the line fits, counting each truncatable column as the smaller of its natural width and the cap. A truncatable column narrower than the cap is not cut.
 
@@ -27,10 +27,10 @@ Two prose columns of natural width 120 and 55 with 70 columns to share:
 
 | | First | Second |
 | --- | --- | --- |
-| Today | 15 | 55 |
-| Proposed | 35 | 35 |
+| Before | 15 | 55 |
+| Now | 35 | 35 |
 
-A table with one truncatable column fits exactly as it does today.
+A table with one truncatable column fits exactly as it did before this change.
 
 ## 2. Optional columns
 
