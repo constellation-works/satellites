@@ -71,8 +71,10 @@ mkdir -p "$home/.config/git" "$home/.local/share" "$home/.local/state" \
     "$home/.cache" "$home/.run" "$home/.config-dirs" "$home/.data-dirs" "$hooks"
 # TMPDIR is owner-only whatever the umask: cw-testkit refuses a temporary
 # parent that group or other can write, and mkdir -p would give it 0775 under
-# umask 0002. -m sets the mode exactly, without the umask.
+# umask 0002. A setgid parent can pass its special bit to a new directory, so
+# set the ordinary permissions and clear every special bit after creation.
 mkdir -m 700 "$tmp"
+chmod u=rwx,go=,a-s,-t "$tmp"
 
 # Decoys: what a test would find if it looked at the home.
 printf 'echo "hostile-env: a test sourced the home profile" >&2; exit 97\n' >"$home/.profile"

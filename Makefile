@@ -93,6 +93,7 @@ test:
 # TMPDIR, checking the host side afterwards (STD-03 R20). cargo test, not
 # nextest, so the gate runs where nextest is not installed.
 hostile-env-test:
+	./scripts/tests/hostile-env-test.sh
 	./scripts/hostile-env-test.sh $(CARGO) test --workspace --all-targets $(LOCKED)
 
 # The constellation standards this repo adopted are vendored under
