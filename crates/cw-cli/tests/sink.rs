@@ -366,3 +366,18 @@ fn json_without_such_characters_is_unchanged_byte_for_byte() -> TestResult {
     );
     Ok(())
 }
+
+/// Backspace, form feed and carriage return take short escapes like tab and
+/// line feed; another C0 control takes `\u00XX`. The README names these.
+#[test]
+fn json_writes_short_escapes_for_backspace_form_feed_and_carriage_return() -> TestResult {
+    let payload = serde_json::json!({ "text": "a\u{8}b\tc\nd\u{c}e\rf\u{1}" });
+    let mut sink = sink(Probe::piped(), Some(Format::Json));
+    sink.emit(&payload, |_| Table::default())?;
+    sink.finish()?;
+    assert_eq!(
+        String::from_utf8(sink.into_parts().0)?,
+        "{\"text\":\"a\\bb\\tc\\nd\\fe\\rf\\u0001\"}\n"
+    );
+    Ok(())
+}
