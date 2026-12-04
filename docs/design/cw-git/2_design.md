@@ -2,7 +2,7 @@
 title: cw-git — Design
 owner: claude
 created_date: 2026-11-30
-updated_date: 2026-11-30
+updated_date: 2026-12-03
 status: Accepted
 feature: cw-git
 doc_role: design
@@ -94,10 +94,10 @@ The builder exists so that the kind of each argument is fixed where it is writte
 - **An option is written in source.** `flag`, `pathspec` and the name in `value` take `&'static str`, so no string read at run time can become an option.
 - **A value stays a value.** `value` writes a long option as one argument, `--format=<value>`, and a short one as two, `-m` then the value. Either way git cannot read the value as another option.
 - **A revision cannot be an option.** `Rev::new` refuses a leading `-`. That is canon's rule, kept. `--end-of-options` is not relied on, because not every subcommand accepts it.
-- **A path from input matches itself only.** Paths are written after `--`. With no source-written pathspec the call runs under `--literal-pathspecs`; with one, each input path is written as `:(literal)<path>`. So a path with `*` or a leading `:` names one file.
+- **A path from input matches itself only.** Paths are written after `--`. A call with paths and no source-written pathspec runs under `--literal-pathspecs`; with one, each input path is written as `:(literal)<path>`. So a path with `*` or a leading `:` names one file.
 - **No global option.** A call has no way to pass `-c`, `--git-dir`, `--exec-path` or `-C`. The pins of section 2.1 belong to the profile.
 
-Arguments are written in a fixed order: the profile's pins, the subcommand, flags and values in the order given, revisions, `--`, then pathspecs and paths.
+Arguments are written in a fixed order: the profile's pins, `--literal-pathspecs` when it applies, the subcommand, flags and values in the order given, revisions, `--`, then pathspecs and paths.
 
 ## 4. Running
 
@@ -167,9 +167,9 @@ pub enum EntryKind { File, Executable, Link, Submodule }
 ```
 
 - `commit` is `rev-parse --verify --quiet <rev>^{commit}`. Exit 1 is `Error::RevUnknown`. The reply must be 40 or 64 hex digits.
-- `entries` is `ls-tree -r -z --long`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`. An empty list means no entries matched. Ordinary commits omit empty directories, but plumbing commands can create an empty tree.
+- `entries` is `ls-tree -r -z --long --full-tree`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`. An empty list means no entries matched. Ordinary commits omit empty directories, but plumbing commands can create an empty tree.
 - `entries_limited` sets the cap on `ls-tree` output; `entries` delegates to it with 1 MiB. A listing past the cap is `Error::TooLarge { limit }`, with `limit` the cap in bytes of output. The cap bounds the listing, not the sizes of the blobs it names.
-- `entry` is a non-recursive `ls-tree -z --long`, with the path as a literal path, read by the same record parser as `entries`. A file, executable, link or submodule is `Some(Entry)`, with `Entry::path` from the tree root. An absent path is `None`. A directory, or the root (`""`), is `Error::NotFile`. A trailing slash names a directory only, so a file at `path/` is absent. `Entry` and `EntryKind` stay "one non-directory entry".
+- `entry` is a non-recursive `ls-tree -z --long --full-tree`, with the path as a literal path, read by the same record parser as `entries`. A file, executable, link or submodule is `Some(Entry)`, with `Entry::path` from the tree root. An absent path is `None`. A directory, or the root (`""`), is `Error::NotFile`. A trailing slash names a directory only, so a file at `path/` is absent. `Entry` and `EntryKind` stay "one non-directory entry".
 - In both reads an unknown mode or object type is `Error::Unreadable` (fail closed; the caller maps it), and a `BAD` size on a file or link means the object is missing: `Error::ObjectMissing`.
 - `blobs` is one `cat-file --batch`. Each header is checked against the id asked for; a missing object is `Error::ObjectMissing`; anything that is not a blob is `Error::Unreadable`.
 - `entries` reports sizes and reads no blob, so a caller checks its own size limits before it calls `blobs`. canon's order of work is kept: sizes are checked before bytes are read.
