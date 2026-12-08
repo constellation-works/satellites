@@ -1,0 +1,91 @@
+---
+title: cw-supervise — Decisions
+owner: claude
+created_date: 2026-12-08
+updated_date: 2026-12-08
+status: Accepted
+feature: cw-supervise
+doc_role: decisions
+summary: The choices behind cw-supervise - a small crate rather than a port of Orbit's supervisor, the name, cw-sandbox left alone, refusing on Windows, adoption order, timeouts as outcomes, the crate setting the group, and no built-in allow-list.
+---
+
+# cw-supervise — Decisions
+
+The operator approved the first five entries in the umbrella's scope on 2026-11-21, each with a recommendation, and the last three are decisions that scope recorded as made in its own text. All are built. This file summarises each choice and its reason; the questions as put, the recommendations and the operator's own words stay in the umbrella scope (`docs/design/cw-supervise/1_scope.md`, section "Settled by Daniel", constellation repository, pinned at `0651d3d`) and are not copied here. The [design](2_design.md) says what the code does. The later choices about held stop signals are in [supervise-parent-signal](../supervise-parent-signal/4_decisions.md).
+
+## A small crate, not a port of Orbit's supervisor
+
+**Recorded:** 2026-11 · approved 2026-11-21
+
+### Context
+
+Orbit's supervisor is 5,377 lines tied to Orbit's error and identity types. A port would be the stronger code and would also serve a future sandbox, at many times the work. Its natural consumer is Orbit, whose switch onto a satellites crate was parked once.
+
+### Decision
+
+A new small crate sized for what scribe and orbit-office need. A port would bring a large amount of Orbit-specific code to callers that need a small part of it.
+
+### Consequences
+
+- Orbit keeps its own supervisor and is a reference, not a consumer.
+- What the small crate does not handle (descendants that leave the group) is documented as a limit.
+
+## The name is `cw-supervise`
+
+**Recorded:** 2026-11 · approved 2026-11-21
+
+### Decision
+
+`cw-supervise`, after the planned `cw-sandbox`, in the `cw-` family the kit uses.
+
+## cw-sandbox is not rescoped
+
+**Recorded:** 2026-11 · approved 2026-11-21
+
+### Decision
+
+The parked `cw-sandbox` task (ORB-18147) scoped Orbit's supervision alongside the sandbox. It is not rescoped by this crate; a comment on it says it should build on this crate when taken up. The later [process-sandbox](../process-sandbox/1_overview.md) proposal does: it hands the confined command to this crate.
+
+## The crate refuses on Windows
+
+**Recorded:** 2026-11 · approved 2026-11-21
+
+### Context
+
+scribe's runner fell back, on Windows, to killing only the direct child.
+
+### Decision
+
+Every run returns `Error::Unsupported` on a platform other than Linux and macOS, with no weaker fallback. Both tools run on Linux, macOS and WSL2. Refusing means no caller believes a group was swept.
+
+## Adoption order
+
+**Recorded:** 2026-11 · approved 2026-11-21
+
+### Decision
+
+scribe after its SQLite phases land, orbit-office whenever it is taken up; neither blocks the crate. Each adoption is a task in that tool's own workspace. Each tool depends on a pinned commit of this repository until a version is published.
+
+## Timeout and overflow are outcomes, not errors
+
+**Recorded:** 2026-11 · stated in the scope
+
+### Decision
+
+Only a failure to start is an `Err`. A timeout and an output overflow carry what was captured, because orbit-office's script runner already kept the log of a child that timed out and its capturing calls lost it.
+
+## The crate sets the group
+
+**Recorded:** 2026-11 · stated in the scope
+
+### Decision
+
+The crate sets the process group and the stdio on the caller's command. scribe's hang on timeout existed only because the caller could forget.
+
+## No built-in allow-list
+
+**Recorded:** 2026-11 · stated in the scope
+
+### Decision
+
+`env::allow` is mechanism with no list of its own. The seven hand-written lists shared only `PATH` and `HOME`, and which names a child gets is each tool's decision under [STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10 and §R11.

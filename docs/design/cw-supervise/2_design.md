@@ -1,0 +1,89 @@
+---
+title: cw-supervise — Design
+owner: claude
+created_date: 2026-12-08
+updated_date: 2026-12-08
+status: Accepted
+feature: cw-supervise
+doc_role: design
+summary: What cw-supervise does today and why - the single call, the behaviour chosen where scribe's and orbit-office's runners differed, the environment helper, the limits, and what changed since the original scope.
+---
+
+# cw-supervise — Design
+
+The reasons are in the [overview](1_overview.md), and the choices in the [decisions](4_decisions.md). The [README](../../../crates/cw-supervise/README.md) is the reference for the calls and guarantees. Held stop signals, the `Interrupted` outcome and `SIGCONT` with the polite stop are designed in [supervise-parent-signal](../supervise-parent-signal/2_design.md) and only referred to here.
+
+## 1. The crate
+
+`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror` and, on Linux and macOS, on `rustix` for the process and group calls and on `libc` for the signal actions, whose `unsafe` code is confined to `src/signal/`. Unix only: on any other platform every run returns `Error::Unsupported`. It depends on no other kit crate.
+
+## 2. One call
+
+The caller builds a `std::process::Command` as before: program, arguments, environment, working directory and inherited descriptors stay the caller's. Two tools passed a descriptor to their Orbit callback child, so the crate closes nothing. The crate sets the process group and all three stdio handles on that command.
+
+```rust
+let outcome = Run::new(command, deadline)       // the deadline is not optional
+    .stdin(prompt_bytes)                        // default: no input, the child reads EOF
+    .stdout(Cap::truncate(1 << 20))             // or Cap::kill(n)
+    .stderr(Cap::truncate(64 << 10))
+    .grace(Duration::from_secs(1))              // default 1 s
+    .run()?;                                    // Err: Spawn { program, source } | Unsupported
+```
+
+`.combined(Cap::kill(n))` captures both streams as one interleaved log instead, which orbit-office's script runner needed.
+
+An `Outcome` holds the `End` (`Exited`, `TimedOut`, `OutputLimit` or `Interrupted`), the two `Captured` values (`bytes`, `truncated`, `complete`) and `swept`. Only a failure to start is an `Err`, and it keeps the `io::Error`. A timeout and an output overflow are outcomes that carry what was captured, because the stderr of a hung child is the diagnosis.
+
+## 3. Behaviour, where the two runners differed
+
+| Matter | The crate | From |
+| --- | --- | --- |
+| Process group and stdio | Set by the crate on the caller's command, so a caller cannot forget them | orbit-office |
+| Input | Optional bytes, written from a thread; none by default. An input larger than a pipe buffer works | scribe |
+| Past the cap | The caller chooses per stream: `Cap::truncate` keeps the prefix and keeps draining, `Cap::kill` keeps the prefix and stops the group. Both return the prefix | both |
+| Caps | Per stream, per call; neither tool had a per-call stderr cap | new |
+| Grace after `SIGTERM` | 1 s by default, per call; ends as soon as the leader exits. `SIGKILL` follows either way, so survival is never inferred (STD-03 §R12) | scribe |
+| Sweep | `SIGKILL` to the group on every path, a clean exit included, while the leader is unreaped, then the reap (STD-03 §R13, §R14). No signal is sent after the reap | both |
+| A pipe still held after the sweep | The readers get up to 2 s; then the run returns what was read with `complete: false` and the real exit status | new |
+| Interrupted read | Retried | orbit-office |
+| Spawn failure | Typed, with the program and the `io::Error`, so "not installed" (`ErrorKind::NotFound`) is distinguishable | orbit-office |
+| System calls | Through `rustix`, with no hand-declared ABI | scribe |
+| Other platforms | Refused | orbit-office |
+| Panic or early return | A drop guard sweeps and reaps | both |
+| Cleanup that fails or cannot be verified | The run returns with `swept` false instead of waiting without bound | new |
+
+orbit-office's Linux `/proc` scan after a kill is left out. What it guarded is "nothing still holds the pipes when the call returns", and the readers reaching end of file show that on both platforms; `complete: false` reports when they did not.
+
+## 4. The limits
+
+- A descendant that calls `setsid` or daemonizes is not swept. It can keep a reader or stdin-writer thread blocked, with its pipe, after the run returns, until it closes the pipe. Orbit's supervisor is the reference if a consumer needs this.
+- A stopped member of the group is continued during the polite stop so it can act on the pending `SIGTERM`; a running member can observe `SIGCONT` if it handles that signal. This narrows the scope's non-goal for stopped descendants; it does not remove the `setsid` limit.
+- `SIGKILL`, a crash or the default action of `SIGQUIT` can end the supervising process before it cleans up.
+- The caller reaps its children only through this crate: no other waiter, and `SIGCHLD` neither ignored nor set with `SA_NOCLDWAIT`.
+- A deadline or grace longer than about ten years is treated as ten years.
+- On macOS `swept` is also false when the leader exited before the sweep, because the kernel refuses a signal to a group of zombies.
+- Linux and macOS only; there is no weaker fallback.
+
+## 5. The environment helper
+
+Both tools cleared the child's environment and passed a named list ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10), and between them they had written seven lists by hand. The crate ships the mechanism and no list of its own:
+
+```rust
+cw_supervise::env::allow(&mut command, &["PATH", "HOME", "LANG", "GH_TOKEN"]);
+```
+
+It clears the environment, copies each named variable that is set, and skips the rest. `env::Allow` adds a prefix to pass and a prefix never to pass (a tool's own override variables, how scribe keeps its own variables from a child, STD-05 §R11), and `apply_from` takes a snapshot instead of this process's environment. Which names a child gets stays each tool's decision; the seven lists shared only `PATH` and `HOME`.
+
+## 6. What superseded the scope
+
+The umbrella scope was written before the crate. These points of it no longer hold, and the code and this folder win:
+
+| Scope said | Now |
+| --- | --- |
+| `rustix` for the system calls, "no `unsafe`, no hand-written ABI" | `rustix` still makes the process and group calls, but holding stop signals needed `sigaction`, so `libc` is a dependency and the crate has `unsafe` code in `src/signal/` only. The choice is a decision in [supervise-parent-signal](../supervise-parent-signal/4_decisions.md) |
+| `End` is `Exited`, `TimedOut`, `OutputLimit` | Also `Interrupted(StopSignal)`; `Outcome` also has `swept` |
+| Stopped descendants are a non-goal, and `SIGTERM` then `SIGKILL` | The polite stop sends `SIGTERM` then `SIGCONT` |
+| "satellites still pins STD-02@3, so the standards sync comes first" | Done; the repository adopts the current canon ([`canon.toml`](../../../canon.toml)) |
+| `cw-sandbox` (ORB-18147) parked, its scope to be rescoped onto this crate | A new proposal, [process-sandbox](../process-sandbox/1_overview.md), whose confined command is handed to this crate |
+| scribe adopts after its SQLite phases; orbit-office whenever taken up | Each tool's own task and record; not tracked here |
+| Phasing: one task per phase, tagged `cw-supervise` | Phase 1 (the crate, its README, example and tests) is built (ORB-26738) |
