@@ -71,7 +71,7 @@ One builder, `Call`, where an option can only be a `&'static str` and a value fr
 
 ## The crate reports names; the tool judges them
 
-**Recorded:** 2026-11 · approved · [STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md)@8 §R4, §R47
+**Recorded:** 2026-11 · approved · [STD-02](../../standards/STD-02-architecture-and-errors/STD-02.md)@8 §R4, §R47
 
 ### Context
 

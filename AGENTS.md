@@ -13,7 +13,7 @@ crates, published for anyone to use.
 - Every crate is public API with semver: document every public item, ship a README and at
   least one example, and treat any change to a public type or behavior as a contract change.
 - New crate: `crates/<name>/`, `[lints] workspace = true`, inherit `[workspace.package]`
-  ([STD-02](docs/standards/STD-02-rust-architecture-and-errors/STD-02.md) §R9, §R22), add a
+  ([STD-02](docs/standards/STD-02-architecture-and-errors/STD-02.md) §R9, §R22), add a
   row to the README's Crates table in the same change.
 - Update affected docs in the same change as the code. Edit this file only when a rule, a
   command or a pointer in it changes; describing a feature goes in that feature's docs.

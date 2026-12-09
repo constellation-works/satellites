@@ -36,7 +36,7 @@ Most of that code is Orbit policy: resolving `fsProfile` globs, provider state d
 - **A missing sandbox is a refusal**, never an unconfined run, unless the caller opts out by name ([orbit decision: availability is a host precondition](https://github.com/constellation-works/orbit/blob/agent-main/docs/design/policy-sandbox/4_decisions.md#sandbox-availability-is-a-host-precondition-not-a-runtime-fallback)).
 - **SBPL is text.** A path must be resolved to its physical location and escaped before it is written into a `subpath`, `literal` or `regex` filter.
 
-These are mechanism ([STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md) §R4). They are the layer this crate would own.
+These are mechanism ([STD-02](../../standards/STD-02-architecture-and-errors/STD-02.md) §R4). They are the layer this crate would own.
 
 ## 2. Core Concepts
 
