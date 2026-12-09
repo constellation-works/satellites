@@ -15,7 +15,7 @@ Approved by the operator on 2026-11-30 and implemented in [`cw-git`](../../../cr
 
 ## 1. What the crate owns
 
-`cw-git` owns running the `git` program for one repository and reading what it prints: the child's arguments and environment, the bounded run, and readers for the output formats two or more tools need. It is mechanism ([STD-02](../../standards/STD-02-rust-architecture-and-errors/STD-02.md) §R4). It knows no tool's records, file names or rules, and it links no git library.
+`cw-git` owns running the `git` program for one repository and reading what it prints: the child's arguments and environment, the bounded run, and readers for the output formats two or more tools need. It is mechanism ([STD-02](../../standards/STD-02-architecture-and-errors/STD-02.md) §R4). It knows no tool's records, file names or rules, and it links no git library.
 
 It imports `cw-base`, for the error kind, and `cw-supervise`, for the run. It reads no environment and discovers no root (§R3): the repository root, the search path and any variables are values the caller hands in.
 
