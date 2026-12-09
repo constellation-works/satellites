@@ -19,6 +19,10 @@ its own: no dependency on Orbit, its own docs and examples, and semver from its 
 | [cw-mcp](crates/cw-mcp) | A stdio MCP server over a list of typed, synchronous tools: input schemas derived from the input types, structured results, one mapping from an error to a tool error | 0.1.0, unreleased |
 | — | A cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt) | Design proposed: [overview](docs/design/process-sandbox/1_overview.md) |
 
+## Design
+
+The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_overview.md); `cw-supervise` in [docs/design/cw-supervise](docs/design/cw-supervise/1_overview.md). Each crate's README is its reference.
+
 ## Development
 
 `make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run and the guard scripts) on Linux and macOS.
