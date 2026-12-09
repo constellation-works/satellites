@@ -384,3 +384,72 @@ fn command_uses_the_same_arguments_and_environment_as_run() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn command_orders_global_options_and_path_operands() -> TestResult {
+    let repo = TestRepo::new()?;
+    let git = Git::operator(repo.root(), isolated_vars());
+    let root = repo.root().as_os_str().to_os_string();
+    let head = Rev::new("HEAD")?;
+
+    let no_paths: Vec<_> = git
+        .command(&Call::new("rev-parse").flag("--verify").rev(&head))
+        .get_args()
+        .map(OsStr::to_os_string)
+        .collect();
+    assert_eq!(
+        no_paths,
+        vec![
+            "--no-pager".into(),
+            "-C".into(),
+            root.clone(),
+            "rev-parse".into(),
+            "--verify".into(),
+            "HEAD".into(),
+        ]
+    );
+
+    let literal_paths: Vec<_> = git
+        .command(&Call::new("ls-files").path("first").path("second"))
+        .get_args()
+        .map(OsStr::to_os_string)
+        .collect();
+    assert_eq!(
+        literal_paths,
+        vec![
+            "--no-pager".into(),
+            "-C".into(),
+            root.clone(),
+            "--literal-pathspecs".into(),
+            "ls-files".into(),
+            "--".into(),
+            "first".into(),
+            "second".into(),
+        ]
+    );
+
+    let mixed_paths: Vec<_> = git
+        .command(
+            &Call::new("ls-files")
+                .path("first")
+                .pathspec(":(glob)second")
+                .path("third"),
+        )
+        .get_args()
+        .map(OsStr::to_os_string)
+        .collect();
+    assert_eq!(
+        mixed_paths,
+        vec![
+            "--no-pager".into(),
+            "-C".into(),
+            root,
+            "ls-files".into(),
+            "--".into(),
+            ":(literal)first".into(),
+            ":(glob)second".into(),
+            ":(literal)third".into(),
+        ]
+    );
+    Ok(())
+}
