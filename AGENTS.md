@@ -33,6 +33,12 @@ crates, published for anyone to use.
   [STD-04](docs/standards/STD-04-testing-and-verification/STD-04.md) §R1, §R2, §R16.
 - Host state in tests: [STD-03](docs/standards/STD-03-concurrency-and-process-safety/STD-03.md) §R20.
 
+## Updating adopted standards
+
+The copies in `docs/standards/` are generated and read-only. Follow the
+[standards maintenance guide](docs/standards-maintenance.md) to change the
+declared set and regenerate them.
+
 <!-- canon:begin -->
 <!-- Managed by canon sync; edits inside this block are overwritten. -->
 ## Standards from the constellation canon
