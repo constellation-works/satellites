@@ -40,10 +40,10 @@ It reads no environment and discovers no path (STD-02 §R3). `$HOME`, a temporar
 | Process left between caller and child | none | `bwrap` and the pid-namespace init | none (`sandbox-exec` execs the program) |
 | Reads | read roots only; denies carved by granting siblings | broad: `/` bound read-only, denies masked (`--tmpfs` or a `/dev/null` bind). Narrow: an empty root with only the read roots bound | broad: `allow file-read*`, denies as `deny file-read*`. Narrow: deny by default, read roots as `subpath` |
 | Writes | write roots only (ABI 3, for `TRUNCATE`) | write roots bound writable over a read-only `/` | write roots only |
-| Network | `None` or TCP ports (ABI 4); UDP open below ABI 10 | `Any` or `None` (a new network namespace) | `None` or `Any`; no port rule in v1 |
+| Network | `Any`: no network ABI required; `None` or `Tcp`: ABI 10, handling TCP and UDP rights | `Any`; refuses `None` and `Tcp` | `Any` or `None` with a successfully applied profile; refuses `Tcp` |
 | Extra | — | private `/dev`, `/proc`, `/tmp`; `--die-with-parent` | — |
 
-The backends are not equivalent and the crate does not pretend they are. Reads are narrow by default: the child reads only its read and write roots, which must then include what the program loads (`/usr`, `/lib`, the dynamic loader, `/etc/ssl`). Orbit's build profile works this way. `broad_reads()` gives Orbit's agent posture instead: the host readable, less the named denies. Landlock has no broad mode with denies short of granting `/` and carving, which it does the same way. A port list compiles under Landlock and is refused by the others. Combining Bubblewrap with Landlock inside it (Orbit does this for build `fetch`) is a later addition ([section 8](#8-out-of-scope)).
+The backends are not equivalent and the crate does not pretend they are. Reads are narrow by default: the child reads only its read and write roots, which must then include what the program loads (`/usr`, `/lib`, the dynamic loader, `/etc/ssl`). Orbit's build profile works this way. `broad_reads()` gives Orbit's agent posture instead: the host readable, less the named denies. Landlock has no broad mode with denies short of granting `/` and carving, which it does the same way. A port list compiles under Landlock at ABI 10 or later and is refused by the others. Combining Bubblewrap with Landlock inside it (Orbit does this for build `fetch`) is a later addition ([section 8](#8-out-of-scope)).
 
 ### 3.1 Landlock ABI floor
 
@@ -57,7 +57,17 @@ The backends are not equivalent and the crate does not pretend they are. Reads a
 | connecting to a pathname Unix socket | 9 | `RESOLVE_UNIX` |
 | UDP bind and send | 10 | `NET_BIND_UDP`, `NET_CONNECT_SEND_UDP` |
 
-v1 handles ABI 2 to 4 as Orbit does, and also handles ABI 5 and 6 when the kernel has them, since they only narrow. Whether a boundary may *require* 6 or later is [decision 4](4_decisions.md#4-what-landlock-abi-v1-requires).
+The recommended v1 floor is ABI 2, with each requested right refused below its own ABI. Unlike Orbit's TCP-only ruleset, the proposed restricted network modes require both ABI 4 TCP rights and ABI 10 UDP rights; a higher ABI alone is insufficient unless the implementation actually handles all four rights. ABI 5 and 6 protections may also be applied when available, but are not represented by the network report. The floor and alternatives remain open in [decision 4](4_decisions.md#4-what-landlock-abi-v1-requires).
+
+### Network contract
+
+The default `Network::None` denies IPv4 and IPv6 TCP bind and connect, and UDP bind, connect and send, including loopback. `Network::Tcp(ports)` permits TCP bind and connect only on the listed local or remote ports, respectively, and denies those UDP operations. An empty list permits no TCP bind/connect. Listed port 0 permits an explicit TCP bind to a kernel-assigned ephemeral port, whose actual number need not be listed; it does not mean all explicit ports. `Network::Any` adds no restriction on either protocol; enclosing sandboxes and host policy may still deny operations. Port rules do not filter IP addresses. No mode promises to control other protocols, Unix sockets, DNS via a proxy, or communication through another process.
+
+The restricted modes assume the caller does not pass pre-existing network sockets to the child or let it acquire them from another process. Existing connections and previously bound sockets can bypass checks on new bind/connect, and a sandbox is not a substitute for controlling inherited descriptors or IPC. The caller must arrange those preconditions; the report covers only the stated operations on sockets created within the boundary, not all possible communication.
+
+For Landlock, `None` handles both TCP and both UDP rights with no network allow rules. `Tcp` handles the same rights, grants both TCP rights for each listed port, and grants no UDP rights. Both require a working Landlock backend and ABI 10 or later; the ruleset must be built and applied without compatibility downgrades. At ABI 4–9, TCP alone is insufficient, so both modes are refused before spawn. `Any` does not request network rights and is subject only to the filesystem and other requested rights' ABI requirements.
+
+Bubblewrap's isolated network namespace alone does not implement this contract: it can permit namespace-local loopback and bind operations, and does not revoke inherited sockets. It therefore refuses `None` and `Tcp` in v1; layering another mechanism is out of scope. Seatbelt may implement `None` only when its applied profile denies the specified TCP and UDP operations, including loopback; it refuses `Tcp` in v1. `Any` adds no network restriction on either backend. A failed probe, unsupported mode or missing required right makes `choose` reject that backend and `confine` return an error before spawn, never a partial network rule. A successful report describes this crate's applied restriction, not a promise that the host permits an `Any` operation.
 
 ## 4. API
 
@@ -74,6 +84,7 @@ impl Boundary {
     pub fn network(self, network: Network) -> Self;
 }
 
+/// IP TCP/UDP policy; see the network contract for operations and exclusions.
 pub enum Network { None, Any, Tcp(Vec<u16>) }
 
 pub enum Backend { Landlock, Bubblewrap, Seatbelt }
@@ -124,10 +135,18 @@ impl Confined {
 }
 
 /// Who holds each part of the boundary.
-pub struct Enforcement { pub reads: Hold, pub writes: Hold, pub network: Hold }
+pub struct Enforcement { pub reads: Hold, pub writes: Hold, pub network: NetworkEnforcement }
+/// Effective requested mode and who enforces each protocol's stated operations.
+pub struct NetworkEnforcement {
+    pub mode: Network,
+    pub tcp: Hold,
+    pub udp: Hold,
+}
 /// `Kernel`: the backend enforces it. `Host`: left to the account's own rights.
 pub enum Hold { Kernel, Host }
 ```
+
+For `None` and `Tcp`, both protocol fields are `Kernel`; the mode supplies the permitted TCP ports, if any. For `Any`, both are `Host`: this crate adds no network restriction. A report is returned only for a successfully compiled boundary; it never labels an unsupported protocol as enforced. Other protocols, inherited sockets and IPC are outside these fields, and optional Landlock scopes are not reported here.
 
 `confine` takes the program, arguments, working directory, explicit environment entries (`Command::get_envs`), and base `EnvPolicy` from the caller. Rust's stable `Command::get_envs` exposes explicit `env` and `env_remove` mappings, not whether `Command::env_clear` was called — so `Command` alone cannot distinguish an inherited environment from a cleared environment with the same mappings (including one built by `cw_supervise::env::Allow::apply_from`, which calls `env_clear` first). Passing `EnvPolicy` makes that base policy explicit without a boolean mode flag (STD-02 §R36).
 
@@ -163,6 +182,7 @@ The Landlock hook is the only `unsafe` code the crate needs (`Command::pre_exec`
   - *Cleared:* with a synthetic parent variable (`CW_SANDBOX_PARENT=parent_only`) present in the driver process and no explicit mappings on `Command`, `EnvPolicy::Cleared` yields an empty child environment (whether or not the caller called `Command::env_clear`).
   - *Inherited:* with the same synthetic parent variable present, `EnvPolicy::Inherit` delivers `CW_SANDBOX_PARENT=parent_only` to the child and honors `Command::env_remove` on a second synthetic parent variable (`CW_SANDBOX_DROP`).
   - *Explicitly configured:* with synthetic mappings (`Command::env("CW_SANDBOX_EXPLICIT", "synthetic_val")` and a `cw_supervise::env::Allow::apply_from` snapshot containing both allowed and disallowed synthetic keys), `EnvPolicy::Cleared` delivers only the explicitly configured or allowed synthetic variables and never `CW_SANDBOX_PARENT`, while `EnvPolicy::Inherit` delivers `CW_SANDBOX_PARENT` alongside the explicit overrides and without removed keys.
+- **Network contract.** Through the public API, test TCP bind/connect and UDP bind/connect/send on IPv4 and IPv6, including loopback, for each supported mode; test listed and unlisted TCP ports, port 0 and its assigned ephemeral port, an empty port list, and the per-protocol report. Check `Any` adds no restriction in a controlled host environment. On Landlock, verify ABI 4–9 refuses `None` and `Tcp`, ABI 10 handles both protocols, and missing rights never downgrade silently. Check Bubblewrap refuses both restricted modes and Seatbelt refuses `Tcp`. State the inherited-socket and IPC exclusions in test documentation.
 - **Refusals.** A boundary the backend cannot hold, a missing root, a wrapper at an untrusted path, and a fake `bwrap` earlier on `PATH`.
 - `make ci` runs on Linux and macOS, so both platforms' enforcement tests run in CI if the Linux runner allows user namespaces; where it does not, that is recorded as a skip and as a gap in the handoff.
 
@@ -186,7 +206,7 @@ Orbit would build a `Boundary` from its resolved profile and keep the rest. Its 
 - Landlock layered inside Bubblewrap (Orbit's build `fetch` phase).
 - seccomp, cgroups and resource limits (memory, open files, CPU). `cw-supervise` bounds time and output; nothing in the kit bounds memory.
 - Windows, FreeBSD, containers and VMs.
-- Seatbelt port filters and UDP rules.
+- Seatbelt port filters and per-port UDP rules.
 
 ## 9. Limits
 

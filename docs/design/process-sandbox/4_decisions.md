@@ -61,16 +61,17 @@ Under Bubblewrap, `cw-supervise`'s `SIGTERM` reaches `bwrap`, not the program ([
 
 ## 4. What Landlock ABI v1 requires
 
-**Status:** open · recommended: ABI 2 floor, each right refused below its own ABI, 5 and 6 applied when present
+**Status:** open · recommended: ABI 2 floor, each requested right refused below its own ABI; restricted network modes require ABI 10
 
 ### Context
 
-ABI 2 is Linux 5.19; ABI 6 adds scopes for signals and abstract Unix sockets, which close two ways out of a read and write boundary. The kernel documents ABIs up to 10 (UDP rules). Orbit requires 2, 3 for writes and 4 for TCP.
+ABI 2 is Linux 5.19; ABI 6 adds scopes for signals and abstract Unix sockets, which close two ways out of a read and write boundary. Orbit requires 2, 3 for writes and 4 for TCP, but its TCP-only rules do not enforce this proposal’s UDP restrictions. ABI 10 adds UDP bind and connect/send rights. The [network contract](2_design.md#network-contract) defines the covered operations, preconditions and exclusions.
 
 ### Options
 
-- **As recommended.** Matches Orbit. On an older kernel a child can still signal processes outside, or reach an abstract socket, and `Enforcement` reports it.
-- **Require 6.** Holds more, and refuses every kernel older than about two years.
+- **As recommended.** Require ABI 2 generally, ABI 3 for truncate, and ABI 10 plus actual TCP and UDP rights for `None` (the default) and `Tcp`; `Any` requires no network ABI. Apply ABI 5 and 6 protections when available. On older kernels signal and abstract socket restrictions can be absent; the proposed network report does not report those scopes. The default is refused on ABI 2–9 rather than silently leaving UDP open.
+- **Require 6 globally.** Holds the signal and abstract socket scopes on every Landlock host, but restricted network modes still require ABI 10. This refuses more hosts even for `Any`.
+- **Change the network contract.** A separately named TCP-only mode could work at ABI 4 while explicitly leaving UDP to the host; that is a different public contract, not a fallback for `None` or `Tcp`, and needs its own operator decision.
 
 ## 5. Raw syscalls or the `landlock` crate
 

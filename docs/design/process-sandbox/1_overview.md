@@ -13,7 +13,7 @@ summary: A kit crate that confines a child process to named read roots, write ro
 
 # cw-sandbox — Overview
 
-A proposal for the crate the README lists as "a cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt)", not yet approved. `cw-supervise` bounds a child in time and output. `cw-sandbox` would bound what the child can reach on the machine: which files it reads, which it writes, and whether it opens a TCP connection. The [design](2_design.md) holds the scope and the API, and the [decisions](4_decisions.md) the choices still open.
+A proposal for the crate the README lists as "a cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt)", not yet approved. `cw-supervise` bounds a child in time and output. `cw-sandbox` would bound what the child can reach on the machine: which files it reads, which it writes, and which IP TCP and UDP operations it may initiate. The [design](2_design.md) holds the scope and the API, and the [decisions](4_decisions.md) the choices still open.
 
 ## 1. Motivation
 
@@ -40,11 +40,11 @@ These are mechanism ([STD-02](../../standards/STD-02-architecture-and-errors/STD
 
 ## 2. Core Concepts
 
-- **Boundary.** What the child may reach, as concrete absolute paths and one network rule: read roots, write roots, read denies beneath them, and network `None`, `Any` or a list of TCP ports. No globs and no policy language; the caller resolves its own rules to paths first.
+- **Boundary.** What the child may reach, as concrete absolute paths and one network rule: read roots, write roots, read denies beneath them, and network `None`, `Any` or a list of TCP ports. `None` denies TCP bind/connect and UDP bind/connect/send; `Tcp` permits TCP bind/connect only on listed ports and denies those UDP operations; `Any` adds no network restriction. These rules cover IPv4 and IPv6, including loopback, under the preconditions and exclusions in the [design](2_design.md#network-contract). No globs and no policy language; the caller resolves its own rules to paths first.
 - **Backend.** One OS mechanism that enforces a boundary: Landlock, Bubblewrap or Seatbelt.
 - **Probe.** A check that applies a trivial sandbox on this host and reports which backends work and, for Landlock, which ABI.
 - **Confined command.** A `std::process::Command` changed so that the child starts inside the boundary: wrapped in `bwrap` or `sandbox-exec`, or given a Landlock hook that runs before `exec`. The caller passes it to `cw_supervise::Run`.
-- **Enforcement report.** For each part of the boundary, whether the backend holds it in the kernel or leaves it to the host. A boundary that asks for something the chosen backend cannot hold fails before spawn.
+- **Enforcement report.** For each part of the boundary, whether the backend holds it in the kernel or leaves it to the host; network reports the effective mode and TCP and UDP separately. A boundary that asks for something the chosen backend cannot hold fails before spawn.
 
 ## 3. At a Glance
 
