@@ -2,7 +2,7 @@
 title: cw-supervise — Decisions
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-08
+updated_date: 2026-12-10
 status: Accepted
 feature: cw-supervise
 doc_role: decisions
@@ -72,7 +72,7 @@ scribe after its SQLite phases land, orbit-office whenever it is taken up; neith
 
 ### Decision
 
-Only a failure to start is an `Err`. A timeout and an output overflow carry what was captured, because orbit-office's script runner already kept the log of a child that timed out and its capturing calls lost it.
+An `Err` is only a child that could not be started or supervised, a child whose exit status could not be collected after it exited on its own, or an unsupported platform. A timeout, an output overflow and an interruption are outcomes that carry what was captured, because orbit-office's script runner already kept the log of a child that timed out and its capturing calls lost it. An `Err` after the child started carries no captures (see the [design](2_design.md), section 2).
 
 ## The crate sets the group
 

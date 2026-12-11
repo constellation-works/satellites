@@ -2,7 +2,7 @@
 title: cw-supervise — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-08
+updated_date: 2026-12-10
 status: Accepted
 feature: cw-supervise
 doc_role: design
@@ -15,7 +15,7 @@ The reasons are in the [overview](1_overview.md), and the choices in the [decisi
 
 ## 1. The crate
 
-`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror` and, on Linux and macOS, on `rustix` for the process and group calls and on `libc` for the signal actions, whose `unsafe` code is confined to `src/signal/`. Unix only: on any other platform every run returns `Error::Unsupported`. It depends on no other kit crate.
+`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror` and, on Linux and macOS, on `rustix` for the process and group calls and on `libc` for the signal actions, whose `unsafe` code is confined to `src/signal/`. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
 
 ## 2. One call
 
@@ -32,7 +32,11 @@ let outcome = Run::new(command, deadline)       // the deadline is not optional
 
 `.combined(Cap::kill(n))` captures both streams as one interleaved log instead, which orbit-office's script runner needed.
 
-An `Outcome` holds the `End` (`Exited`, `TimedOut`, `OutputLimit` or `Interrupted`), the two `Captured` values (`bytes`, `truncated`, `complete`) and `swept`. Only a failure to start is an `Err`, and it keeps the `io::Error`. A timeout and an output overflow are outcomes that carry what was captured, because the stderr of a hung child is the diagnosis.
+An `Outcome` holds the `End` (`Exited`, `TimedOut`, `OutputLimit` or `Interrupted`), the two `Captured` values (`bytes`, `truncated`, `complete`) and `swept`.
+
+An `Err` is `Spawn` (the program and the `io::Error`) or `Unsupported`, and it carries no `Outcome`. `Spawn` is returned in two cases. The first is a child that cannot be started, or whose supervision cannot be set up (signal handling, pipes, threads). The second is a child that started but whose exit status cannot be collected: another waiter reaped the leader, the wait failed, or the leader was not reaped within 2 s of its own `SIGKILL`. The sweep runs before that `Err` returns, but the captures and `swept` are not returned with it.
+
+Only `End::Exited` carries an `ExitStatus`. It is produced only when the leader exits on its own, with no deadline, held stop signal or kill-cap overflow. A pipe still held after the sweep does not change `End`, so `Exited` keeps the real status and the held stream is returned with `complete: false`. `TimedOut`, `OutputLimit` and `Interrupted` never carry a status. A timeout, an output overflow and an interruption are outcomes that carry what was captured, not `Err`s, because the stderr of a hung child is the diagnosis.
 
 ## 3. Behaviour, where the two runners differed
 
@@ -44,7 +48,7 @@ An `Outcome` holds the `End` (`Exited`, `TimedOut`, `OutputLimit` or `Interrupte
 | Caps | Per stream, per call; neither tool had a per-call stderr cap | new |
 | Grace after `SIGTERM` | 1 s by default, per call; ends as soon as the leader exits. `SIGKILL` follows either way, so survival is never inferred (STD-03 §R12) | scribe |
 | Sweep | `SIGKILL` to the group on every path, a clean exit included, while the leader is unreaped, then the reap (STD-03 §R13, §R14). No signal is sent after the reap | both |
-| A pipe still held after the sweep | The readers get up to 2 s; then the run returns what was read with `complete: false` and the real exit status | new |
+| A pipe still held after the sweep | The readers get up to 2 s; then the run returns what was read with `complete: false`. The held pipe does not change `End`, so `End::Exited` still carries the real status | new |
 | Interrupted read | Retried | orbit-office |
 | Spawn failure | Typed, with the program and the `io::Error`, so "not installed" (`ErrorKind::NotFound`) is distinguishable | orbit-office |
 | System calls | Through `rustix`, with no hand-declared ABI | scribe |

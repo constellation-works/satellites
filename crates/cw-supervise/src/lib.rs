@@ -58,8 +58,8 @@
 //!   leader is bounded.
 //! - **Output is never lost silently.** After the sweep the readers get up to
 //!   2 s to reach end of file. A stream whose pipe is still held is returned
-//!   with what was read and `complete: false`, and the real exit status is
-//!   kept.
+//!   with what was read and `complete: false`. The held pipe does not change
+//!   `End`, so `End::Exited` still carries the real status.
 //!
 //! # Limits
 //!

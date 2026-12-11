@@ -51,7 +51,8 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
   reap. A drop guard does the same on a panic or an early return.
 - **Output is never lost silently.** After the sweep the readers get up to 2 s. A pipe still
   held then (by a process that left the group) is returned with what was read and
-  `complete: false`, and the real exit status is kept. An interrupted read is retried.
+  `complete: false`. The held pipe does not change `End`, so `End::Exited` still carries the
+  real status. An interrupted read is retried.
 - **Failures to start or supervise a child** carry the program and an `io::Error`,
   so "not installed" (`ErrorKind::NotFound`) is distinguishable. A timeout, an
   output overflow and an interruption are outcomes.
