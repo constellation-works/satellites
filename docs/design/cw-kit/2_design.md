@@ -26,7 +26,7 @@ Ids are left out of the kit: every project has its own scheme and nothing is sha
 
 ## 2. cw-base
 
-No I/O, no environment, no clock read; `scripts/check-dependency-direction.sh` fails when it names `std::fs`, `std::env` or `std::process`. Depends on `thiserror` and `time`.
+No files, no environment, no processes; `scripts/check-dependency-direction.sh` fails when `cw-base` names `std::fs`, `std::env` or `std::process`, and that is the whole guard — it does not forbid the clock. Constructing `Clock::system()` reads nothing; each `Clock::now` on it reads the operating system's clock (`OffsetDateTime::now_utc()`); `Clock::fixed(at)` never reads and always answers `at`. Depends on `thiserror` and `time`.
 
 **`error/`.** One `Error { kind, code, cause }` and a `Kind` of `Usage`, `NotFound`, `Refused`, `Busy`, `Corrupt`, `Incompatible`, `Config`, `Io`, `Internal`.
 
@@ -35,7 +35,7 @@ No I/O, no environment, no clock read; `scripts/check-dependency-direction.sh` f
 - **`Usage` is in `Kind` because two readers act on it.** `cw-cli` exits 2 for `Usage` and 1 otherwise; `cw-mcp` marks `Busy` retryable. Before `Usage`, every kind exited 1 and `Kind` decided nothing; one project had needed a usage error a command can raise and had written its own exit mapping.
 - `Kind` is not `#[non_exhaustive]`: a new kind is meant to break every match that decides on it.
 
-**`time/`.** `Clock`, a value a test can pin (`Clock::system()`, `Clock::fixed(at)`), and one timestamp format, RFC 3339 in UTC. The copies injected a closure or a trait, and one store still called `now_utc()` directly, which is the gap a shared type closes. All the projects already stored RFC 3339 UTC, through two time crates.
+**`time/`.** `Clock`, a value a test can pin, and one timestamp format, RFC 3339 in UTC: building `Clock::system()` reads nothing, each `Clock::now` on it reads the operating system's clock, and `Clock::fixed(at)` always answers `at` without reading. The copies injected a closure or a trait, and one store still called `now_utc()` directly, which is the gap a shared type closes. All the projects already stored RFC 3339 UTC, through two time crates.
 
 ## 3. cw-fs
 
