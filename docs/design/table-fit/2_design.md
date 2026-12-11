@@ -2,7 +2,7 @@
 title: Table fit — Design
 owner: claude
 created_date: 2026-11-29
-updated_date: 2026-11-29
+updated_date: 2026-12-11
 status: Accepted
 feature: table-fit
 doc_role: design
@@ -39,13 +39,15 @@ A table with one truncatable column fits exactly as it did before this change.
 - **When.** After the cap is found, if it is below the readable width and it cuts some column, the next optional column is left out and the cap is found again. This repeats until the cap reaches the readable width, nothing is cut, or no optional column is left.
 - **The readable width is 20 columns.** *Changed after review and approved by the operator on 2026-11-29: the first version said 24. Twenty is what the one shipped table that already does this reserves for its prose.*
 - **The same when the line cannot fit at all:** optional columns go, in order, before anything in section 4 happens.
+- **Applies to any marked column:** optional-column removal runs after empty-column filtering and does not exempt the first original column if it is marked optional; keep at least one non-optional column when a line must remain shown.
 - **The reader is told.** The sink writes one stderr notice naming the columns left out, in table order, left to right: `left out to fit the terminal: TOPICS, ROUTE`. Stdout carries the table only.
 - **Mark only a column shown elsewhere,** in a detail command or the JSON.
 
 ## 3. Empty columns
 
-When a width is known, a column with no value in any row is not rendered, header included. No notice is written, because the column carried nothing.
+When a width is known, empty-column filtering runs first (before optional-column processing and section 4): any column with no value in any row—including the first original column when another column holds a value—is not rendered, header included. No notice is written, because the column carried nothing.
 
+- **When every column is absent,** the first column is retained (with no notice) so each record still renders a line (`-` in every row, with its header).
 - **A cell has no value when it is `Cell::absent()`,** or when its text is empty. An empty-text cell is a layout cell: a continuation row has one in every column but its own, and it must not keep a column alive.
 - **A cell built with `Cell::new("-")` has a value.** The kit does not guess that a dash means absent. A program hands the kit `Cell::absent()` for an absent value.
 
@@ -55,7 +57,7 @@ With no width, which is a table sent through a pipe with `--format table`, every
 
 *Changed after review and approved by the operator on 2026-11-29: the first version let a table of fixed columns run past the terminal.*
 
-When the line is still wider than the terminal after every optional column is gone and every truncatable column is at its floor, the table leaves out further columns from the right until it fits, and the notice names them too. The first column is never left out. If the first column alone is wider than the terminal, it is cut with `…` like a truncatable column.
+When the line is still wider than the terminal after empty-column filtering, every optional column is gone, and every truncatable column is at its floor, the table leaves out further remaining columns from the right until it fits, and the notice names them too. The first remaining column—which may be a later original column if the first original column was empty across every row or marked optional—is never left out by this fallback. If that first remaining column alone is wider than the terminal, it is cut with `…` like a truncatable column.
 
 A line is measured as printed: when a cut wide character leaves the lines at the floors no wider than the terminal, though the floors add up to more, they are kept, as the kit did before.
 
@@ -83,8 +85,8 @@ A public function wraps text for a detail view: `wrap(text, width, indent)`.
 - **Sharing:** at a pinned width, two truncatable columns end at the same width, a column narrower than the cap is whole, and a column with a wide header stays at its header's width.
 - **One truncatable column:** where the table fits, the rendering is byte-identical to the current one at several widths.
 - **Optional columns:** below the readable width, columns go in ascending order whatever their position, and the notice names them in table order. At a wider width they are present and there is no notice.
-- **Empty columns:** a column of absent and empty-text cells is left out with a width and present without one; a column holding one `Cell::new("-")` stays.
-- **Never wrapping:** at every width from 1 to 200, no line of a table is wider than the width.
+- **Empty columns:** a column of absent and empty-text cells (including the first column when another holds a value) is left out with a width and present without one; when every column is absent, the first stays with a width; a column holding one `Cell::new("-")` stays.
+- **Never wrapping:** at every width from 1 to 200, no line of a table is wider than the width; when the first original column is marked optional or empty, optional removal can drop it and the right-edge fallback keeps (and cuts if too wide) the first remaining column.
 - **Wrap:** no printed line wider than the width with the indent counted, the indent on every later line, a long word broken, and the text unchanged with no width or under eight columns of room.
 
 ## 8. Concerns & Honest Limitations
@@ -92,4 +94,4 @@ A public function wraps text for a detail view: `wrap(text, width, indent)`.
 - **The readable width is a chosen number.** It is one constant in the kit, and a table that reads badly at it is the evidence for changing it.
 - **A program cannot rank two prose columns.** They share equally. A program that wants one to win marks the other optional.
 - **A terminal table's shape depends on its records and its width.** An empty column appears when one row gains a value, and a narrow terminal shows fewer columns. Scripts read the tab-separated or JSON form, which never changes shape.
-- **Below the width its first column needs, a table cuts an identifier.** That is the one case where a fixed cell is cut. The standard asks both that no row wraps and that no fixed cell is cut, and at that width only one can hold.
+- **Below the width its first remaining column needs, a table cuts an identifier.** That is the one case where a fixed cell is cut. The standard asks both that no row wraps and that no fixed cell is cut, and at that width only one can hold.
