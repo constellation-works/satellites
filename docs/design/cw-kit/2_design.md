@@ -2,7 +2,7 @@
 title: cw-kit — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-08
+updated_date: 2026-12-11
 status: Accepted
 feature: cw-kit
 doc_role: design
@@ -86,14 +86,14 @@ Sized for a command-line tool: a connection is opened per write and per read; th
 | Setting a pragma | Plain SQL, not `rusqlite`'s helper, which reads the schema and fails on a read-only directory | orbit |
 | Busy handling | The crate's own clock-bounded handler, one deadline per call, in place of SQLite's `busy_timeout` (which counts planned sleeps and never reads the clock) | scribe's `busy_timeout`, tightened |
 | Write transactions | Always `IMMEDIATE`; the schema version is re-checked under the write lock | scribe. Orbit's ledger notes `SQLITE_BUSY_SNAPSHOT` under `DEFERRED` |
-| Readers | Read-only and `query_only`. When the WAL cannot be read (a copy on a read-only mount), retried as `immutable=1` and the reader says so | both |
+| Readers | Read-only and `query_only`. In a writable directory, shares the `-shm` index and falls back to a read-only index (`readonly_shm=1`) when `-shm` cannot be shared, never using `immutable=1` (SQLite may still create a missing empty `-wal`, or `-shm` on the shared path). In a non-writable directory (such as a copy on a read-only mount), opens `-shm` read-only and, when the WAL cannot be read that way, retries as `immutable=1` (`Reader::immutable()`) only if `-wal` has no content, refusing when `-wal` has content | both |
 | Schema version | `PRAGMA user_version` | scribe. Orbit's ledger table serves a fleet on mixed versions |
 | Migrations | An ordered, append-only list of SQL or function steps ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R23). Each runs in an `IMMEDIATE` transaction that re-reads the version first, so two writers racing on a new database each run a step once | both |
 | A database newer than the binary | Refused, for readers and writers (STD-03 §R10) | scribe |
 | Errors | Busy or locked becomes `Locked`; not-a-database or corrupt becomes `Corrupt`; a newer format becomes `Incompatible`; the rest keep action, path and source | both; the corrupt class from scribe |
 | Statements | `prepare_cached` | orbit |
 
-Added after the proposal, each with its own design where it needed one: `read_strict` (a read that creates and changes no file) and `preflight` (is the store newer than this build, without opening it; see [sqlite-schema-preflight](../sqlite-schema-preflight/1_overview.md)), `open_writer` and the `Writer` it returns, `checkpoint_truncate` and `Step::checkpoint_truncate_before`, and `secure_delete` as an option, off by default (scribe needs it for forgetting text and no other project does).
+Added after the proposal, each with its own design where it needed one: `read_strict` (opens `-shm` read-only with `readonly_shm=1` and checks for `-wal` and `-shm` by name before SQLite opens anything, refusing with `Error::WalUnavailable` if either is missing or `-shm` needs recovery and never using `immutable=1`; creates and changes no file except that it shares an already-writable `-shm` mapping—and may update read marks—if another connection in the same process holds one, while mapping `-shm` read-only first blocks same-process writers until all connections close, and SQLite may still create sidecars if the last other connection removes them between the pre-open check and SQLite's open) and `preflight` (checks whether the store is newer than this build without creating or changing any file or taking a lock: it checks names like `-journal` without opening them, opens the main file read-only through SQLite with `immutable=1`, and opens `-wal` directly read-only to walk its frames, never opening `-shm` or a SQLite connection on the log so same-process writers keep their writable `-shm`; see [sqlite-schema-preflight](../sqlite-schema-preflight/1_overview.md)), `open_writer` and the `Writer` it returns, `checkpoint_truncate` and `Step::checkpoint_truncate_before`, and `secure_delete` as an option, off by default (scribe needs it for forgetting text and no other project does).
 
 Conventions the example shows, with no code in the kit: `STRICT` tables, RFC 3339 UTC text timestamps, JSON in text columns with a `json_valid` check.
 
