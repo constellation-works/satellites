@@ -148,7 +148,7 @@ Singular names everywhere except the names Cargo fixes (`tests/`, `examples/`, `
 
 ### Decision
 
-Before a mutating command runs, `exec` appends a started line; when that append fails the command does not run. After the output a second line carries the outcome under the same id, and a failure to write it stays a warning because the command has already run. A started line with no outcome reads as unknown, never as success or failure. Read-only commands write nothing. An itemized command writes its started lines before the commit rather than before the run (see the [design](2_design.md#5-cw-app)).
+Before a mutating command runs, `exec` appends a started line; when that append fails the command does not run. After the output a second line carries the outcome under the same id, and a failure to write it stays a warning because the command has already run. A started line with no outcome reads as unknown, never as success or failure. Read-only commands write nothing. An itemized command writes its started lines before the commit rather than before the run, and its outcome lines after the reply, or at the commit when it calls `Batch::committed()` (see the [design](2_design.md#5-cw-app)).
 
 Passed over: accepting the loss window for scribe and handling its old file format apart; audit rows in each project's SQLite store.
 
