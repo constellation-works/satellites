@@ -101,7 +101,11 @@ fn seeded_log() -> Result<(tempfile::TempDir, AuditLog, cw_app::Record), Box<dyn
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
-    let seed = r#"{"format":5,"phase":"standalone","at":"2026-01-01T00:00:00Z","surface":"mcp","self_reported_actor":"agent-7","euid":null,"command":"note add","status":"success","target":"n-1","error_code":null,"duration_ms":1}"#;
+    let seed = concat!(
+        r#"{"format":5,"phase":"standalone","at":"2026-01-01T00:00:00Z","surface":"mcp","#,
+        r#""self_reported_actor":"agent-7","euid":null,"command":"note add","status":"success","#,
+        r#""target":"n-1","error_code":null,"duration_ms":1}"#,
+    );
     cw_fs::append(&log.path(), format!("{seed}\n").as_bytes())?;
     let read = log.read(Cap::bytes(1 << 16))?;
     let [Ok(record)] = read.as_slice() else {
@@ -156,7 +160,11 @@ fn a_format_4_line_names_its_claim_and_records_no_euid() -> TestResult {
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
-    let older = r#"{"format":4,"phase":"standalone","at":"2026-01-01T00:00:00Z","surface":"mcp","actor":"agent-7","command":"note add","status":"success","target":"n-1","error_code":null,"duration_ms":2}"#;
+    let older = concat!(
+        r#"{"format":4,"phase":"standalone","at":"2026-01-01T00:00:00Z","surface":"mcp","#,
+        r#""actor":"agent-7","command":"note add","status":"success","target":"n-1","#,
+        r#""error_code":null,"duration_ms":2}"#,
+    );
     cw_fs::append(&log.path(), format!("{older}\n").as_bytes())?;
 
     let read = log.read(Cap::bytes(1 << 16))?;

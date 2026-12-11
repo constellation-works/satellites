@@ -4,7 +4,8 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "stdio fixture: starts the server binary and keeps its pipes open for the session, which the bounded runner cannot do"
+    reason = "stdio fixture: starts the server binary and keeps its pipes open for the session, \
+        which the bounded runner cannot do"
 )]
 
 #[expect(
@@ -24,16 +25,6 @@ use std::time::{Duration, Instant};
 /// How long the server has to answer, and then to exit.
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// The server side: run only as the child the test below starts.
-#[test]
-#[ignore = "the server side of serve_stdio_returns_when_its_input_closes"]
-fn stdio_server() {
-    let root = tempfile::tempdir().unwrap();
-    let info = ServerInfo::new("fixture", "1.2.3", fixture::PANIC_CODE);
-    let runtime = Runtime::new(root.path(), fixture::Calls::default());
-    serve_stdio(info, runtime, fixture::tools()).expect("serve_stdio returns Ok");
-}
-
 /// The server child, killed and reaped when dropped, so a failing test
 /// leaves no process behind.
 struct Reaped(Child);
@@ -43,6 +34,16 @@ impl Drop for Reaped {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// The server side: run only as the child the test below starts.
+#[test]
+#[ignore = "the server side of serve_stdio_returns_when_its_input_closes"]
+fn stdio_server() {
+    let root = tempfile::tempdir().unwrap();
+    let info = ServerInfo::new("fixture", "1.2.3", fixture::PANIC_CODE);
+    let runtime = Runtime::new(root.path(), fixture::Calls::default());
+    serve_stdio(info, runtime, fixture::tools()).expect("serve_stdio returns Ok");
 }
 
 #[test]

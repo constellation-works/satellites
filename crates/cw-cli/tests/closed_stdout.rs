@@ -1,16 +1,16 @@
 //! A closed stdout ends the writes, not the command, and the exit is 0.
 
-use cw_app::Env;
-use cw_cli::{Error, Exit, Format, Probe, Sink, Table, Terminal};
-use std::io::{self, Write};
-
 /// The example program, so its own command path runs against a closed reader.
 #[expect(
     dead_code,
     reason = "this test runs the example's list path, not its main"
 )]
-#[path = "../examples/notes.rs"]
-mod notes;
+#[path = "../examples/note.rs"]
+mod note;
+
+use cw_app::Env;
+use cw_cli::{Error, Exit, Format, Probe, Sink, Table, Terminal};
+use std::io::{self, Write};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -27,6 +27,46 @@ impl Write for Closed {
 
     fn flush(&mut self) -> io::Result<()> {
         Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+/// A writer that takes nothing, or whose first flush is interrupted.
+#[derive(Default)]
+struct Stubborn {
+    takes_nothing: bool,
+    interrupted: bool,
+    flushed: bool,
+}
+
+impl Write for Stubborn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(if self.takes_nothing { 0 } else { buf.len() })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.interrupted {
+            self.interrupted = false;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.flushed = true;
+        Ok(())
+    }
+}
+
+/// A writer whose every write fails with `kind`, other than a closed reader.
+struct Failing {
+    kind: io::ErrorKind,
+    attempts: usize,
+}
+
+impl Write for Failing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.attempts += 1;
+        Err(self.kind.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(self.kind.into())
     }
 }
 
@@ -52,29 +92,6 @@ fn a_closed_stdout_latches_shut_and_the_command_exits_zero() -> TestResult {
     assert_eq!(out.attempts, 1, "nothing is written after the latch");
     assert!(err.is_empty(), "nothing on stderr");
     Ok(())
-}
-
-/// A writer that takes nothing, or whose first flush is interrupted.
-#[derive(Default)]
-struct Stubborn {
-    takes_nothing: bool,
-    interrupted: bool,
-    flushed: bool,
-}
-
-impl Write for Stubborn {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        Ok(if self.takes_nothing { 0 } else { buf.len() })
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if self.interrupted {
-            self.interrupted = false;
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        self.flushed = true;
-        Ok(())
-    }
 }
 
 #[test]
@@ -110,8 +127,8 @@ fn a_write_that_takes_nothing_fails_finish_and_an_interrupted_flush_is_retried()
 fn the_example_list_is_silent_on_stderr_after_its_reader_goes_away() -> TestResult {
     let terminal = Terminal::decide(&Env::default(), "notes", Probe::piped(), None);
     let mut sink = Sink::new(terminal, Closed { attempts: 0 }, Vec::new());
-    let matches = notes::cli().try_get_matches_from(["notes", "list"])?;
-    let outcome = notes::run(&mut sink, &matches);
+    let matches = note::cli().try_get_matches_from(["notes", "list"])?;
+    let outcome = note::run(&mut sink, &matches);
     assert!(outcome.is_ok(), "{outcome:?}");
     sink.finish()?;
     let (_, err) = sink.into_parts();
@@ -141,23 +158,6 @@ fn pretty_json_keeps_the_closed_reader_latch() -> TestResult {
     assert_eq!(out.attempts, 1, "nothing is written after the latch");
     assert!(err.is_empty(), "nothing on stderr");
     Ok(())
-}
-
-/// A writer whose every write fails with `kind`, other than a closed reader.
-struct Failing {
-    kind: io::ErrorKind,
-    attempts: usize,
-}
-
-impl Write for Failing {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        self.attempts += 1;
-        Err(self.kind.into())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Err(self.kind.into())
-    }
 }
 
 #[test]

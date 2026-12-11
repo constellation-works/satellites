@@ -1,9 +1,10 @@
 //! One Git subcommand, with its options and operands assembled by role.
 
-use crate::Error;
 use std::ffi::OsString;
 use std::process::Command;
 use std::time::Duration;
+
+use crate::Error;
 
 /// One Git subcommand and its arguments, stdin and run limits.
 ///
@@ -22,11 +23,6 @@ pub struct Call {
     pub(crate) stdout_cap: usize,
 }
 
-enum Pathspec {
-    Literal(OsString),
-    Source(&'static str),
-}
-
 impl Call {
     /// One run of `git <subcommand>`. Use a subcommand name from source.
     pub fn new(subcommand: &'static str) -> Self {
@@ -39,6 +35,46 @@ impl Call {
             exits: &[0],
             deadline: None,
             stdout_cap: 1 << 20,
+        }
+    }
+
+    pub(crate) fn path_mode(&self) -> PathMode {
+        if self.paths.is_empty() {
+            PathMode::Inherited
+        } else if self
+            .paths
+            .iter()
+            .any(|path| matches!(path, Pathspec::Source(_)))
+        {
+            PathMode::Mixed
+        } else {
+            PathMode::Literal
+        }
+    }
+
+    pub(crate) fn append_to(&self, command: &mut Command, mode: PathMode) {
+        if mode == PathMode::Literal {
+            command.arg("--literal-pathspecs");
+        }
+        command.arg(self.subcommand).args(&self.options);
+        command.args(self.revisions.iter().map(|rev| rev.0.as_str()));
+        if !self.paths.is_empty() {
+            command.arg("--");
+        }
+        for path in &self.paths {
+            match path {
+                Pathspec::Literal(path) if mode == PathMode::Mixed => {
+                    let mut literal = OsString::from(":(literal)");
+                    literal.push(path);
+                    command.arg(literal);
+                }
+                Pathspec::Literal(path) => {
+                    command.arg(path);
+                }
+                Pathspec::Source(pathspec) => {
+                    command.arg(pathspec);
+                }
+            }
         }
     }
 
@@ -105,46 +141,11 @@ impl Call {
         self.stdout_cap = bytes;
         self
     }
+}
 
-    pub(crate) fn path_mode(&self) -> PathMode {
-        if self.paths.is_empty() {
-            PathMode::Inherited
-        } else if self
-            .paths
-            .iter()
-            .any(|path| matches!(path, Pathspec::Source(_)))
-        {
-            PathMode::Mixed
-        } else {
-            PathMode::Literal
-        }
-    }
-
-    pub(crate) fn append_to(&self, command: &mut Command, mode: PathMode) {
-        if mode == PathMode::Literal {
-            command.arg("--literal-pathspecs");
-        }
-        command.arg(self.subcommand).args(&self.options);
-        command.args(self.revisions.iter().map(|rev| rev.0.as_str()));
-        if !self.paths.is_empty() {
-            command.arg("--");
-        }
-        for path in &self.paths {
-            match path {
-                Pathspec::Literal(path) if mode == PathMode::Mixed => {
-                    let mut literal = OsString::from(":(literal)");
-                    literal.push(path);
-                    command.arg(literal);
-                }
-                Pathspec::Literal(path) => {
-                    command.arg(path);
-                }
-                Pathspec::Source(pathspec) => {
-                    command.arg(pathspec);
-                }
-            }
-        }
-    }
+enum Pathspec {
+    Literal(OsString),
+    Source(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

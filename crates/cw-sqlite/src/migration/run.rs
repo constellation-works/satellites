@@ -1,12 +1,21 @@
 //! Running the steps a database has not had.
 
+use rusqlite::{Connection, TransactionBehavior};
+use std::path::Path;
+
 use super::Step;
 use crate::connection::{
     CheckpointAttempt, Deadline, get_pragma, set_pragma, try_checkpoint_truncate_once,
 };
 use crate::error::{Error, Result, ended_transaction};
-use rusqlite::{Connection, TransactionBehavior};
-use std::path::Path;
+
+/// Outcome of a step's outside-transaction WAL `TRUNCATE` checkpoint barrier.
+enum Barrier {
+    /// The checkpoint completed (`busy == 0`); proceed to the step transaction.
+    Completed,
+    /// Another connection already advanced `user_version` past `expected`.
+    VersionChanged,
+}
 
 /// How many steps `migrations` has: the newest version this build knows.
 fn supported(migrations: &[Step]) -> u32 {
@@ -17,7 +26,7 @@ fn supported(migrations: &[Step]) -> u32 {
 /// is past the end of `migrations`.
 pub(crate) fn refuse_newer(conn: &Connection, path: &Path, migrations: &[Step]) -> Result<u32> {
     let found: u32 = get_pragma(conn, "user_version", None)
-        .map_err(|e| Error::sqlite("read the schema version of", path, e))?;
+        .map_err(|error| Error::sqlite("read the schema version of", path, error))?;
     refuse_past(path, found, migrations)
 }
 
@@ -60,27 +69,20 @@ pub(crate) fn run(
         // SQLite ignores `foreign_keys` inside a transaction, so the guard
         // goes around it, and is lifted whether the step committed or not.
         if step.runs_with_foreign_keys_off() {
-            set_pragma(conn, "foreign_keys", "OFF")
-                .map_err(|e| Error::sqlite("turn off foreign keys for a migration of", path, e))?;
+            set_pragma(conn, "foreign_keys", "OFF").map_err(|error| {
+                Error::sqlite("turn off foreign keys for a migration of", path, error)
+            })?;
         }
         let applied = apply_one(conn, path, migrations, version, step);
         if step.runs_with_foreign_keys_off() {
             let restored = set_pragma(conn, "foreign_keys", "ON")
-                .map_err(|e| Error::sqlite("turn foreign keys back on in", path, e));
+                .map_err(|error| Error::sqlite("turn foreign keys back on in", path, error));
             applied?;
             restored?;
         } else {
             applied?;
         }
     }
-}
-
-/// Outcome of a step's outside-transaction WAL `TRUNCATE` checkpoint barrier.
-enum Barrier {
-    /// The checkpoint completed (`busy == 0`); proceed to the step transaction.
-    Completed,
-    /// Another connection already advanced `user_version` past `expected`.
-    VersionChanged,
 }
 
 /// Run `PRAGMA wal_checkpoint(TRUNCATE)` outside any transaction before a step
@@ -104,7 +106,7 @@ fn checkpoint_truncate_barrier(
                 match refuse_newer(conn, path, migrations) {
                     Ok(current) if current != expected => return Ok(Barrier::VersionChanged),
                     Ok(_) | Err(Error::Locked { .. }) => {}
-                    Err(e) => return Err(e),
+                    Err(error) => return Err(error),
                 }
                 if !deadline.sleep_retry(attempt) {
                     return Err(Error::Locked {
@@ -129,7 +131,7 @@ fn apply_one(
 ) -> Result<()> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| Error::sqlite("begin a migration of", path, e))?;
+        .map_err(|error| Error::sqlite("begin a migration of", path, error))?;
     let version = refuse_newer(&tx, path, migrations)?;
     if version != expected {
         // Another connection applied this step while this one waited for
@@ -147,7 +149,7 @@ fn apply_one(
                 set_pragma(&tx, "user_version", next)
             }
         })
-        .map_err(|e| Error::migration(path, next, e))?;
+        .map_err(|error| Error::migration(path, next, error))?;
     tx.commit()
-        .map_err(|e| Error::sqlite("commit a migration of", path, e))
+        .map_err(|error| Error::sqlite("commit a migration of", path, error))
 }

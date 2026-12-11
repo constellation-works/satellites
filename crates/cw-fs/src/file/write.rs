@@ -1,11 +1,12 @@
 //! Writing a whole file durably: replacing one, or creating one that must
 //! not replace another.
 
-use crate::dir::sync_parent;
-use crate::error::{Error, Result};
 use std::io::Write as _;
 use std::path::Path;
 use tempfile::NamedTempFile;
+
+use crate::dir::sync_parent;
+use crate::error::{Error, Result};
 
 /// Replace `path` with `bytes`, atomically and durably. The file is `0600`.
 ///
@@ -29,7 +30,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let staged = stage(path, bytes)?;
     staged
         .persist(path)
-        .map_err(|e| Error::io("replace", path, e.error))?;
+        .map_err(|error| Error::io("replace", path, error.error))?;
     sync_parent(path)
 }
 
@@ -44,7 +45,7 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let staged = stage(path, bytes)?;
     staged
         .persist_noclobber(path)
-        .map_err(|e| Error::io("create", path, e.error))?;
+        .map_err(|error| Error::io("create", path, error.error))?;
     sync_parent(path)
 }
 
@@ -54,10 +55,10 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
 fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let parent = crate::dir::parent_of(path);
     let mut staged = NamedTempFile::new_in(parent)
-        .map_err(|e| Error::io("create a temporary file in", parent, e))?;
+        .map_err(|error| Error::io("create a temporary file in", parent, error))?;
     staged
         .write_all(bytes)
         .and_then(|()| staged.as_file().sync_all())
-        .map_err(|e| Error::io("write", staged.path().to_path_buf(), e))?;
+        .map_err(|error| Error::io("write", staged.path().to_path_buf(), error))?;
     Ok(staged)
 }

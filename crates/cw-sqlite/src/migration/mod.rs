@@ -15,6 +15,5 @@
 mod run;
 mod step;
 
-pub use step::Step;
-
 pub(crate) use run::{refuse_newer, refuse_past, run};
+pub use step::Step;

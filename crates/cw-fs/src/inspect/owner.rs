@@ -1,8 +1,9 @@
 //! The owner and mode check.
 
-use crate::error::Result;
 use std::fs::Metadata;
 use std::path::Path;
+
+use crate::error::Result;
 
 /// Refuse state that another user owns or that any group or other
 /// permission bit reaches. `fix` is the owner-only mode to name in the

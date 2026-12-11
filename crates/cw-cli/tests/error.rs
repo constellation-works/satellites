@@ -10,6 +10,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[error("no note named {0}")]
 struct Missing(&'static str);
 
+#[derive(Debug, thiserror::Error)]
+#[error("bad \u{7f} \u{80} \u{85} \u{9f} text")]
+struct Controls;
+
 fn report(
     format: Option<Format>,
     hint: Option<&str>,
@@ -42,7 +46,11 @@ fn json_mode_prints_one_object_with_error_code_and_hint() -> TestResult {
     let value: serde_json::Value = serde_json::from_str(&err)?;
     assert_eq!(
         value,
-        serde_json::json!({"error": "no note named draft", "code": "note_not_found", "hint": "run `notes list`"})
+        serde_json::json!({
+            "error": "no note named draft",
+            "code": "note_not_found",
+            "hint": "run `notes list`",
+        })
     );
 
     let (_, err, _) = report(Some(Format::Json), None)?;
@@ -53,10 +61,6 @@ fn json_mode_prints_one_object_with_error_code_and_hint() -> TestResult {
     );
     Ok(())
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("bad \u{7f} \u{80} \u{85} \u{9f} text")]
-struct Controls;
 
 #[test]
 fn json_mode_escapes_del_and_c1_controls_and_parses_back() -> TestResult {

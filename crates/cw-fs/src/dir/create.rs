@@ -1,7 +1,8 @@
 //! Creating a private directory.
 
-use crate::error::{Error, Result};
 use std::path::Path;
+
+use crate::error::{Error, Result};
 
 /// Create `dir` and every missing parent, each new one `0700`. A directory
 /// that already exists is left as its owner made it.
@@ -16,5 +17,5 @@ pub fn create_private_dir(dir: &Path) -> Result<()> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
         .create(dir)
-        .map_err(|e| Error::io("create directory", dir, e))
+        .map_err(|error| Error::io("create directory", dir, error))
 }

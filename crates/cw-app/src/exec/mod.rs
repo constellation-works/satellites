@@ -12,19 +12,19 @@ mod context;
 mod finished;
 mod origin;
 
+use crate::audit::{AuditHandle, AuditMeta, InstructionNotes, Live, Pending};
+
 pub use app::App;
 pub use context::{Ctx, Runtime};
 pub use finished::Finished;
 pub use origin::{Origin, Surface};
 
-use crate::audit::{AuditHandle, AuditMeta, InstructionNotes, Live, Pending};
-
 /// Run `command` of app `A` against `runtime`, for the client `origin`.
 ///
 /// A command [`App::audit`] declares mutating runs only after its started
 /// line has been appended; [`App::subject`] is asked first, for that command
-/// alone, so the line can name the record the command is aimed at. If preparing or appending the line fails, the
-/// result contains `audit_start_failed` with a typed [`crate::Error`]
+/// alone, so the line can name the record the command is aimed at. If preparing or appending the
+/// line fails, the result contains `audit_start_failed` with a typed [`crate::Error`]
 /// cause, or `audit_id_failed` if an ID could not be generated. A read-only
 /// command creates no audit file and takes no audit lock. The app's typed
 /// error crosses into [`cw_base::Error`] through its own translator.

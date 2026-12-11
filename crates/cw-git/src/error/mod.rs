@@ -1,9 +1,10 @@
 //! Typed Git failures and their shared error kinds.
 
-use crate::ObjectId;
 use cw_base::Kind;
 use cw_supervise::StopSignal;
 use std::time::Duration;
+
+use crate::ObjectId;
 
 /// Why a Git call or object read failed.
 ///

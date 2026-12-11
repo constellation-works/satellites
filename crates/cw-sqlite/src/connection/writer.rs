@@ -1,17 +1,18 @@
 //! Opening a read-write connection, the owned [`Writer`] handle, and WAL
 //! `TRUNCATE` checkpointing.
 
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags};
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
 use super::deadline::{Deadline, DeadlineSlot};
 use super::reader::open_resolved;
 use super::{create_if_missing, get_pragma, inspect, resolve, set_pragma};
 use crate::error::{Error, Result, checkpoint_busy, inside_transaction, is_busy};
 use crate::migration;
 use crate::migration::Step;
-use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags};
-use std::ops::{Deref, DerefMut};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// How often the switch to WAL is retried while another connection holds a
 /// new database.
@@ -54,22 +55,6 @@ impl Writer {
         &self.conn
     }
 
-    /// Mutable access to the underlying connection, for callers that start
-    /// `rusqlite` transactions or savepoints directly.
-    #[must_use]
-    pub fn connection_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
-    /// Consume this handle and return the configured, migrated [`Connection`].
-    ///
-    /// The connection keeps its pragmas and clock-bounded per-wait busy
-    /// handler.
-    #[must_use]
-    pub fn into_connection(self) -> Connection {
-        self.conn
-    }
-
     /// Run `PRAGMA wal_checkpoint(TRUNCATE)` outside any transaction, retrying
     /// while `busy != 0` until the database's `lock_wait` expires by the clock.
     ///
@@ -87,6 +72,22 @@ impl Writer {
         let deadline = Deadline::after(self.lock_wait);
         let _guard = self.busy_deadline.override_with(deadline);
         checkpoint_truncate(&self.conn, &self.path, deadline)
+    }
+
+    /// Mutable access to the underlying connection, for callers that start
+    /// `rusqlite` transactions or savepoints directly.
+    #[must_use]
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    /// Consume this handle and return the configured, migrated [`Connection`].
+    ///
+    /// The connection keeps its pragmas and clock-bounded per-wait busy
+    /// handler.
+    #[must_use]
+    pub fn into_connection(self) -> Connection {
+        self.conn
     }
 }
 
@@ -111,6 +112,14 @@ enum Missing {
     Create,
     /// Fail with [`Error::Missing`] without creating any file.
     Refuse,
+}
+
+/// Outcome of one `PRAGMA wal_checkpoint(TRUNCATE)` attempt.
+pub(crate) enum CheckpointAttempt {
+    /// `busy == 0`: every frame was checkpointed and the WAL truncated.
+    Done,
+    /// `busy != 0` or SQLite returned a busy/locked error.
+    Busy(rusqlite::Error),
 }
 
 /// A read-write connection to the database at `path`, created `0600` when
@@ -153,7 +162,7 @@ pub(crate) fn open_handle(
     let (mut conn, version) =
         open_with(path, migrations, deadline, secure_delete, Missing::Create)?;
     let busy_deadline = DeadlineSlot::install(lock_wait, &mut conn)
-        .map_err(|e| Error::sqlite("configure", path, e))?;
+        .map_err(|error| Error::sqlite("configure", path, error))?;
     Ok(Writer {
         conn,
         path: path.to_path_buf(),
@@ -190,8 +199,8 @@ fn open_with(
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
-    .map_err(|e| Error::sqlite("open", path, e))?;
-    let configure = |e| Error::sqlite("configure", path, e);
+    .map_err(|error| Error::sqlite("open", path, error))?;
+    let configure = |error| Error::sqlite("configure", path, error);
     deadline.install(&mut conn).map_err(configure)?;
     let mut persist = 1;
     conn.file_control(
@@ -219,14 +228,6 @@ fn open_with(
     Ok((conn, version))
 }
 
-/// Outcome of one `PRAGMA wal_checkpoint(TRUNCATE)` attempt.
-pub(crate) enum CheckpointAttempt {
-    /// `busy == 0`: every frame was checkpointed and the WAL truncated.
-    Done,
-    /// `busy != 0` or SQLite returned a busy/locked error.
-    Busy(rusqlite::Error),
-}
-
 /// Run one `PRAGMA wal_checkpoint(TRUNCATE)` attempt outside a transaction.
 pub(crate) fn try_checkpoint_truncate_once(
     conn: &Connection,
@@ -251,7 +252,7 @@ pub(crate) fn try_checkpoint_truncate_once(
             // WAL mode or when a WAL-mode database has no active WAL yet
             // (for example a brand-new 0-page file with no migrations).
             let mode = get_pragma::<String>(conn, "journal_mode", None)
-                .map_err(|e| Error::sqlite("checkpoint the write-ahead log of", path, e))?;
+                .map_err(|error| Error::sqlite("checkpoint the write-ahead log of", path, error))?;
             if mode.eq_ignore_ascii_case("wal") {
                 Ok(CheckpointAttempt::Done)
             } else {
@@ -262,8 +263,12 @@ pub(crate) fn try_checkpoint_truncate_once(
             }
         }
         Ok(_) => Ok(CheckpointAttempt::Busy(checkpoint_busy())),
-        Err(e) if is_busy(&e) => Ok(CheckpointAttempt::Busy(e)),
-        Err(e) => Err(Error::sqlite("checkpoint the write-ahead log of", path, e)),
+        Err(error) if is_busy(&error) => Ok(CheckpointAttempt::Busy(error)),
+        Err(error) => Err(Error::sqlite(
+            "checkpoint the write-ahead log of",
+            path,
+            error,
+        )),
     }
 }
 
@@ -327,10 +332,10 @@ fn switch_to_wal(conn: &Connection, path: &Path, deadline: Deadline) -> Result<(
                     mode,
                 });
             }
-            Err(e) if is_busy(&e) && !deadline.passed() => {
+            Err(error) if is_busy(&error) && !deadline.passed() => {
                 std::thread::sleep(WAL_RETRY.min(deadline.left()));
             }
-            Err(e) => return Err(Error::sqlite("switch to WAL", path, e)),
+            Err(error) => return Err(Error::sqlite("switch to WAL", path, error)),
         }
     }
 }

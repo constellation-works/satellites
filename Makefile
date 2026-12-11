@@ -1,4 +1,4 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime ci-fast ci-lint ci clean
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean
 
 CARGO ?= cargo
 # Every build uses the committed Cargo.lock as is; a stale lock fails instead
@@ -29,14 +29,15 @@ endef
 help:
 	@echo "satellites make targets"
 	@echo ""
-	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, dependency-direction, mcp-private-runtime"
-	@echo "  make ci-lint          clippy -D warnings, rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
+	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make hostile-env-test The tests under a hostile HOME, TMPDIR and XDG_*"
 	@echo "  make standards-check  Run the vendored standards check (docs/standards/check.sh)"
 	@echo "  make architecture-map    Check ARCHITECTURE.md maps every crate and top-level module"
 	@echo "  make dependency-direction  Check which kit crates each crate may depend on"
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
+	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Everything above; what CI runs"
 	@echo "  make build | fmt | clean"
 
@@ -46,8 +47,18 @@ build:
 fmt:
 	$(CARGO) fmt --all
 
+# STD-12 R11: rustfmt on the stable toolchain is the layout gate, and
+# rustfmt.toml sets only stable options: stable rustfmt warns about an
+# unstable one and ignores it, so that warning fails the gate. Its stderr is
+# kept in target/ for the check.
 fmt-check:
-	$(CARGO) fmt --all -- --check
+	@set -e; mkdir -p target; log=target/fmt-check.log; \
+	status=0; $(CARGO) fmt --all -- --check 2>"$$log" || status=$$?; \
+	cat "$$log" >&2; \
+	if grep -qi 'unstable features are only available in nightly' "$$log"; then \
+		echo "error: rustfmt.toml sets an option that is unstable on this toolchain (STD-12 R11)" >&2; exit 1; \
+	fi; \
+	exit $$status
 
 clippy:
 	$(CARGO) clippy --workspace --all-targets $(LOCKED) -- -D warnings
@@ -128,8 +139,19 @@ dependency-direction:
 mcp-private-runtime:
 	sh scripts/check-mcp-private-runtime.sh
 
+# STD-12: singular names (R1) and the source style rustfmt cannot check on the
+# stable toolchain (R12 blank lines, R13 line width, R16 one module per `use`,
+# R19 `rustfmt::skip` reason, R21 a type beside its impls, R22 impl member
+# order, R26 no `super::super`, R27 `use` groups). The scripts are the
+# constellation template's, unchanged; no compile. The clippy lints (R14
+# one-letter names, R15 glob imports, R18 docs, R20 item order, R23 struct
+# literal order) run in clippy, under ci-lint.
+source-style:
+	./scripts/check-singular-names.sh
+	./scripts/check-source-style.sh
+
 # Pre-handoff gate for agents: no compile (STD-04 R12).
-ci-fast: fmt-check standards-check architecture-map dependency-direction mcp-private-runtime
+ci-fast: fmt-check standards-check architecture-map dependency-direction mcp-private-runtime source-style
 
 ci-lint: clippy doc deny
 

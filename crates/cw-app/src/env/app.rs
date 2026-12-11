@@ -1,12 +1,13 @@
 //! One program's view of the environment: its own variables and its data
 //! directory.
 
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
 use super::Env;
 use super::kit::{FORMAT, LOG, ROOT};
 use super::var::{EnvVar, VarName, prefix};
 use crate::error::{Error, Result};
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
 
 /// The variables of one program, named from the program's name: for
 /// `notes`, `NOTES_ROOT`, `NOTES_FORMAT` and `NOTES_LOG`, and the default

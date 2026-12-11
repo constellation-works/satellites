@@ -15,13 +15,6 @@ use std::time::{Duration, Instant};
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// `/bin/sh -c <script>`, with any further words as `$1`, `$2`, ….
-pub fn sh(script: &str, args: &[&str]) -> Command {
-    let mut command = Command::new("/bin/sh");
-    command.arg("-c").arg(script).arg("sh").args(args);
-    command
-}
-
 /// Kills, on drop, every process id it was told of and not since found gone,
 /// and the one written in each pid file it watches, whether the test passed
 /// or panicked. Declare it after anything it reads (a pid file's temporary
@@ -46,7 +39,7 @@ impl Reaper {
     pub fn gone_within(&mut self, pid: i32, within: Duration) -> bool {
         let gone = gone_within(pid, within);
         if gone {
-            self.pids.retain(|&p| p != pid);
+            self.pids.retain(|&other| other != pid);
             self.pid_files.retain(|path| pid_in_file(path) != Some(pid));
         }
         gone
@@ -62,6 +55,13 @@ impl Drop for Reaper {
             }
         }
     }
+}
+
+/// `/bin/sh -c <script>`, with any further words as `$1`, `$2`, ….
+pub fn sh(script: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(script).arg("sh").args(args);
+    command
 }
 
 fn pid_in_file(path: &std::path::Path) -> Option<i32> {

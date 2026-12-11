@@ -114,9 +114,9 @@ impl EnvVar {
 /// that is not an ASCII letter or digit written as `_`.
 pub(super) fn prefix(app: &str) -> String {
     app.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_uppercase()
             } else {
                 '_'
             }

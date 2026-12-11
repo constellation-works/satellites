@@ -2,13 +2,116 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "file fixture: writes and inspects raw files and modes, and runs mkfifo, to create the states cw-fs must refuse"
+    reason = "file fixture: writes and inspects raw files and modes, and runs mkfifo, to create \
+        the states cw-fs must refuse"
 )]
+
+#[cfg(unix)]
+mod unix {
+    use cw_fs::{Cap, EntryKind, Error, append, read};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::TestResult;
+
+    #[test]
+    fn append_creates_the_file_owner_only() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let log = dir.path().join("log.jsonl");
+        append(&log, b"one\n")?;
+        assert_eq!(
+            std::fs::metadata(&log)?.permissions().mode() & 0o7777,
+            0o600
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_and_lock_refuse_a_file_open_to_others() -> TestResult {
+        use cw_fs::{Lock, write_atomic};
+        use std::fs::{Permissions, set_permissions};
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        write_atomic(&data, b"{}")?;
+        set_permissions(&data, Permissions::from_mode(0o644))?;
+        let err = read(&data, Cap::bytes(64))
+            .err()
+            .ok_or("a 0644 file was read")?;
+        assert!(
+            matches!(
+                err,
+                Error::Permissions {
+                    mode: 0o644,
+                    fix: "600",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+
+        let lock = dir.path().join(".lock");
+        drop(Lock::acquire(&lock, "t", Duration::ZERO)?);
+        set_permissions(&lock, Permissions::from_mode(0o666))?;
+        let err = Lock::acquire(&lock, "t", Duration::ZERO)
+            .err()
+            .ok_or("a 0666 lock file was taken")?;
+        assert!(
+            matches!(
+                err,
+                Error::Permissions {
+                    mode: 0o666,
+                    fix: "600",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn read_refuses_a_symlink() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"secret")?;
+        let link = dir.path().join("link");
+        symlink(&target, &link)?;
+        let err = read(&link, Cap::bytes(64)).err().ok_or("a link was read")?;
+        assert!(matches!(err, Error::Symlink { .. }), "got {err:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn read_refuses_a_fifo_without_blocking() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let fifo = dir.path().join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status()?;
+        assert!(made.success(), "mkfifo failed");
+        // A read that blocked would never send; the deadline turns that into
+        // a failure instead of a hang.
+        let (sent, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(read(&fifo, Cap::bytes(64)));
+        });
+        let result = received.recv_timeout(Duration::from_secs(10))?;
+        let err = result.err().ok_or("a FIFO was read")?;
+        assert!(
+            matches!(
+                err,
+                Error::NotRegular {
+                    found: EntryKind::Fifo,
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        Ok(())
+    }
+}
 
 use cw_fs::{Cap, Error, append, create_new, read, write_atomic};
 use std::io;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SIZE: usize = 64 * 1024;
 
@@ -21,6 +124,8 @@ const MAX_READS: usize = 1_000_000;
 /// The most replacements the writer makes before it stops on its own.
 const MAX_WRITES: usize = 100_000;
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 /// The replacing thread. Dropping it, on any path out of the test (an
 /// error or a panic included), tells it to stop and waits for it.
 struct Writer {
@@ -30,7 +135,9 @@ struct Writer {
 
 impl Writer {
     fn is_running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
     }
 
     /// Stop the writer and return how its writes went.
@@ -159,107 +266,4 @@ fn read_past_the_cap_is_too_large() -> TestResult {
         "got {err:?}"
     );
     Ok(())
-}
-
-#[cfg(unix)]
-mod unix {
-    use super::TestResult;
-    use cw_fs::{Cap, EntryKind, Error, append, read};
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    #[test]
-    fn append_creates_the_file_owner_only() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let log = dir.path().join("log.jsonl");
-        append(&log, b"one\n")?;
-        assert_eq!(
-            std::fs::metadata(&log)?.permissions().mode() & 0o7777,
-            0o600
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn read_and_lock_refuse_a_file_open_to_others() -> TestResult {
-        use cw_fs::{Lock, write_atomic};
-        use std::fs::{Permissions, set_permissions};
-        let dir = tempfile::tempdir()?;
-        let data = dir.path().join("data");
-        write_atomic(&data, b"{}")?;
-        set_permissions(&data, Permissions::from_mode(0o644))?;
-        let err = read(&data, Cap::bytes(64))
-            .err()
-            .ok_or("a 0644 file was read")?;
-        assert!(
-            matches!(
-                err,
-                Error::Permissions {
-                    mode: 0o644,
-                    fix: "600",
-                    ..
-                }
-            ),
-            "got {err:?}"
-        );
-
-        let lock = dir.path().join(".lock");
-        drop(Lock::acquire(&lock, "t", Duration::ZERO)?);
-        set_permissions(&lock, Permissions::from_mode(0o666))?;
-        let err = Lock::acquire(&lock, "t", Duration::ZERO)
-            .err()
-            .ok_or("a 0666 lock file was taken")?;
-        assert!(
-            matches!(
-                err,
-                Error::Permissions {
-                    mode: 0o666,
-                    fix: "600",
-                    ..
-                }
-            ),
-            "got {err:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn read_refuses_a_symlink() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let target = dir.path().join("target");
-        std::fs::write(&target, b"secret")?;
-        let link = dir.path().join("link");
-        symlink(&target, &link)?;
-        let err = read(&link, Cap::bytes(64)).err().ok_or("a link was read")?;
-        assert!(matches!(err, Error::Symlink { .. }), "got {err:?}");
-        Ok(())
-    }
-
-    #[test]
-    fn read_refuses_a_fifo_without_blocking() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let fifo = dir.path().join("fifo");
-        let made = std::process::Command::new("mkfifo").arg(&fifo).status()?;
-        assert!(made.success(), "mkfifo failed");
-        // A read that blocked would never send; the deadline turns that into
-        // a failure instead of a hang.
-        let (sent, received) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sent.send(read(&fifo, Cap::bytes(64)));
-        });
-        let result = received.recv_timeout(Duration::from_secs(10))?;
-        let err = result.err().ok_or("a FIFO was read")?;
-        assert!(
-            matches!(
-                err,
-                Error::NotRegular {
-                    found: EntryKind::Fifo,
-                    ..
-                }
-            ),
-            "got {err:?}"
-        );
-        Ok(())
-    }
 }

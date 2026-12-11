@@ -23,6 +23,35 @@ pub enum Role {
     Neutral,
 }
 
+impl Role {
+    /// `text` in this role's colour when `color` is on, else as it is.
+    /// Blank text is never wrapped, so padding stays plain.
+    #[must_use]
+    pub fn paint(self, text: &str, color: Color) -> String {
+        match self.sgr() {
+            Some(code) => match color {
+                Color::On if !text.trim().is_empty() => {
+                    format!("\x1b[{code}m{text}\x1b[0m")
+                }
+                Color::On | Color::Off => text.to_owned(),
+            },
+            None => text.to_owned(),
+        }
+    }
+
+    /// The SGR parameters for the role, or `None` for plain text.
+    fn sgr(self) -> Option<&'static str> {
+        match self {
+            Self::Ok => Some("32"),
+            Self::Warn => Some("33"),
+            Self::Error => Some("31"),
+            Self::Active => Some("36"),
+            Self::Muted => Some("90"),
+            Self::Neutral => None,
+        }
+    }
+}
+
 /// Whether colour escapes may be emitted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Color {
@@ -53,34 +82,5 @@ impl Color {
 impl From<bool> for Color {
     fn from(enabled: bool) -> Self {
         Self::of(enabled)
-    }
-}
-
-impl Role {
-    /// The SGR parameters for the role, or `None` for plain text.
-    fn sgr(self) -> Option<&'static str> {
-        match self {
-            Self::Ok => Some("32"),
-            Self::Warn => Some("33"),
-            Self::Error => Some("31"),
-            Self::Active => Some("36"),
-            Self::Muted => Some("90"),
-            Self::Neutral => None,
-        }
-    }
-
-    /// `text` in this role's colour when `color` is on, else as it is.
-    /// Blank text is never wrapped, so padding stays plain.
-    #[must_use]
-    pub fn paint(self, text: &str, color: Color) -> String {
-        match self.sgr() {
-            Some(code) => match color {
-                Color::On if !text.trim().is_empty() => {
-                    format!("\x1b[{code}m{text}\x1b[0m")
-                }
-                Color::On | Color::Off => text.to_owned(),
-            },
-            None => text.to_owned(),
-        }
     }
 }

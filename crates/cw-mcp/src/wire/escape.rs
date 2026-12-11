@@ -134,10 +134,11 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for EscapeControls<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use futures_util::SinkExt as _;
     use tokio::io::AsyncWriteExt as _;
     use tokio_util::codec::{FramedWrite, LinesCodec};
+
+    use super::*;
 
     #[derive(Default)]
     struct InterruptedAfterPrefix {

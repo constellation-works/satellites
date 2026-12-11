@@ -1,3 +1,25 @@
+# STD-12 R14: no identifier is exempt from `clippy::min_ident_chars`, so the
+# lint's default list (`i`, `j`, `x`, `y`, `z`, `w`, `n`) is emptied.
+allowed-idents-below-min-chars = []
+
+# STD-12 R20: a file reads its modules, its `use` items, macros, constants,
+# types (each with its impl blocks) and functions in that order; the order
+# within a group is rustfmt's, not the lint's. `module` orders the items of a
+# module; the groupings below are the checked-in standard's.
+source-item-ordering = ["module"]
+module-item-order-groupings = [
+  ["modules", ["extern_crate", "mod", "foreign_mod"]],
+  ["use", ["use"]],
+  ["macros", ["macro"]],
+  ["constants", ["static", "const"]],
+  ["types", ["ty_alias", "enum", "struct", "union", "trait", "trait_alias", "impl"]],
+  ["functions", ["fn", "global_asm"]],
+]
+module-items-ordered-within-groupings = "none"
+
+# STD-12 R23: a struct literal lists its fields in declaration order.
+check-inconsistent-struct-field-initializers = true
+
 # STD-02 R13: tests may unwrap and expect. Clippy applies these to #[test]
 # functions and #[cfg(test)] code. A shared helper that is not a test (for
 # example crates/cw-mcp/tests/fixture) carries its own reasoned expect.

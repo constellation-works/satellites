@@ -3,21 +3,21 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "subject fixture: creates and reads the raw files a command writes, to check their bytes on disk"
+    reason = "subject fixture: creates and reads the raw files a command writes, to check their \
+        bytes on disk"
 )]
 
-use cw_app::{
-    App, AuditLog, AuditMeta, Ctx, Origin, Runtime, Status, Surface, audit::TARGET_MAX_LEN,
-    audit::TARGET_PLACEHOLDER, exec,
-};
+use cw_app::audit::{TARGET_MAX_LEN, TARGET_PLACEHOLDER};
+use cw_app::{App, AuditLog, AuditMeta, Ctx, Origin, Runtime, Status, Surface, exec};
 use cw_base::{Error, Kind};
 use cw_fs::Cap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 const SECRET_ARG: &str = "argument value: never logged";
+
 const SECRET_MESSAGE: &str = "error text: never logged";
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{SECRET_MESSAGE}")]

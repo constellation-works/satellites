@@ -5,22 +5,22 @@
 )]
 #![expect(
     clippy::disallowed_methods,
-    reason = "child fixture: reads inherited variables and runs a child with output, to check what the builder configures"
+    reason = "child fixture: reads inherited variables and runs a child with output, to check what \
+        the builder configures"
 )]
 
+use cw_testkit::TempRoot;
 use std::collections::BTreeMap;
 
-use cw_testkit::TempRoot;
+/// Set on the child [`git_in_the_default_child_finds_no_enclosing_repository`]
+/// starts with `TMPDIR` inside a repository.
+const IN_REPO: &str = "CWTEST_TMPDIR_IN_REPO";
 
 /// The canonical parent of `path`, as git compares it.
 fn canonical_parent(path: &std::path::Path) -> std::path::PathBuf {
     let canonical = path.canonicalize().expect("canonical path");
     canonical.parent().expect("a parent").to_path_buf()
 }
-
-/// Set on the child [`git_in_the_default_child_finds_no_enclosing_repository`]
-/// starts with `TMPDIR` inside a repository.
-const IN_REPO: &str = "CWTEST_TMPDIR_IN_REPO";
 
 #[test]
 fn child_sees_only_the_kit_variables_and_the_named_ones() {
@@ -74,7 +74,7 @@ fn child_runs_in_the_temp_root_unless_the_test_says_otherwise() {
         assert!(out.status.success(), "sh failed: {out:?}");
         std::path::PathBuf::from(String::from_utf8(out.stdout).expect("utf-8").trim_end())
     };
-    let canonical = |p: std::path::PathBuf| p.canonicalize().expect("canonical path");
+    let canonical = |input: std::path::PathBuf| input.canonicalize().expect("canonical path");
 
     assert_eq!(
         cwd(&mut root.command("sh")),

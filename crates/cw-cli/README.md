@@ -165,5 +165,5 @@ Left out: NDJSON streaming, log files and rotation, and a pager.
 
 ## Example
 
-`cargo run -p cw-cli --example notes -- list` runs a two-command program on the crate; the
+`cargo run -p cw-cli --example note -- list` runs a two-command program on the crate; the
 example's header lists more to try.

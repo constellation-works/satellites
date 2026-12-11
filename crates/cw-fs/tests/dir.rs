@@ -5,54 +5,14 @@
     reason = "dir fixture: sets raw modes on directories to create the states cw-fs must refuse"
 )]
 
-use cw_fs::{create_private_dir, inspect_dir, inspect_file, list, write_atomic};
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-/// A temporary directory that is owner-only whatever the umask.
-fn private_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    create_private_dir(&dir.path().join("root"))?;
-    Ok(dir)
-}
-
-#[test]
-fn list_is_sorted_and_skips_finder_files() -> TestResult {
-    let dir = private_tempdir()?;
-    let root = dir.path().join("root");
-    for name in ["b", ".DS_Store", "a", "._a", "c"] {
-        write_atomic(&root.join(name), b"x")?;
-    }
-    assert_eq!(list(&root)?, ["a", "b", "c"]);
-    Ok(())
-}
-
-#[test]
-fn list_reads_an_absent_directory_as_empty_without_creating_it() -> TestResult {
-    let dir = private_tempdir()?;
-    let absent = dir.path().join("root").join("absent");
-    assert!(list(&absent)?.is_empty());
-    assert!(!absent.exists(), "listing created the directory");
-    Ok(())
-}
-
-#[test]
-fn inspect_returns_false_for_an_absent_path() -> TestResult {
-    let dir = private_tempdir()?;
-    let root = dir.path().join("root");
-    assert!(!inspect_dir(&root.join("absent"))?);
-    assert!(!inspect_file(&root.join("absent"))?);
-    assert!(inspect_dir(&root)?);
-    Ok(())
-}
-
 #[cfg(unix)]
 mod unix {
-    use super::{TestResult, private_tempdir};
     use cw_fs::{Error, inspect_dir, inspect_file, write_atomic};
     use std::fs::{Permissions, set_permissions};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
+
+    use super::{TestResult, private_tempdir};
 
     /// Every group and other bit, alone.
     const LOOSE_BITS: [u32; 6] = [0o040, 0o020, 0o010, 0o004, 0o002, 0o001];
@@ -144,4 +104,45 @@ mod unix {
         assert!(inspect_dir(&root)?);
         Ok(())
     }
+}
+
+use cw_fs::{create_private_dir, inspect_dir, inspect_file, list, write_atomic};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A temporary directory that is owner-only whatever the umask.
+fn private_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    create_private_dir(&dir.path().join("root"))?;
+    Ok(dir)
+}
+
+#[test]
+fn list_is_sorted_and_skips_finder_files() -> TestResult {
+    let dir = private_tempdir()?;
+    let root = dir.path().join("root");
+    for name in ["b", ".DS_Store", "a", "._a", "c"] {
+        write_atomic(&root.join(name), b"x")?;
+    }
+    assert_eq!(list(&root)?, ["a", "b", "c"]);
+    Ok(())
+}
+
+#[test]
+fn list_reads_an_absent_directory_as_empty_without_creating_it() -> TestResult {
+    let dir = private_tempdir()?;
+    let absent = dir.path().join("root").join("absent");
+    assert!(list(&absent)?.is_empty());
+    assert!(!absent.exists(), "listing created the directory");
+    Ok(())
+}
+
+#[test]
+fn inspect_returns_false_for_an_absent_path() -> TestResult {
+    let dir = private_tempdir()?;
+    let root = dir.path().join("root");
+    assert!(!inspect_dir(&root.join("absent"))?);
+    assert!(!inspect_file(&root.join("absent"))?);
+    assert!(inspect_dir(&root)?);
+    Ok(())
 }

@@ -3,6 +3,12 @@
 use cw_app::Env;
 use cw_cli::{Format, Mode, Probe, Terminal};
 
+const TTY: Probe = Probe {
+    stdout: true,
+    stderr: true,
+    columns: Some(80),
+};
+
 fn decide(vars: &[(&str, &str)], probe: Probe, requested: Option<Format>) -> Terminal {
     Terminal::decide(
         &Env::from_vars(vars.iter().copied()),
@@ -11,12 +17,6 @@ fn decide(vars: &[(&str, &str)], probe: Probe, requested: Option<Format>) -> Ter
         requested,
     )
 }
-
-const TTY: Probe = Probe {
-    stdout: true,
-    stderr: true,
-    columns: Some(80),
-};
 
 #[test]
 fn a_terminal_is_coloured() {

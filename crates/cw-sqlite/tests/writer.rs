@@ -3,8 +3,11 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "writer fixture: reads and changes the raw files a writer leaves, to check their bytes and modes"
+    reason = "writer fixture: reads and changes the raw files a writer leaves, to check their \
+        bytes and modes"
 )]
+
+mod child;
 
 use cw_base::Kind;
 use cw_sqlite::rusqlite::TransactionBehavior;
@@ -13,11 +16,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-mod child;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-type Boxed = Box<dyn std::error::Error>;
-
 const MIGRATIONS: &[Step] = &[
     Step::sql("CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;"),
     Step::sql("CREATE INDEX note_body ON note (body);"),
@@ -25,10 +23,16 @@ const MIGRATIONS: &[Step] = &[
 
 /// Set on a child this file starts: the database it holds a write lock on.
 const HOLD_ENV: &str = "CW_SQLITE_TEST_WRITER_HOLD";
+
 /// What the child prints once it holds `BEGIN IMMEDIATE`.
 const READY: &str = "cw-sqlite-test-writer-child-ready";
+
 /// Short wait for lock-timeout assertions.
 const SHORT_WAIT: Duration = Duration::from_millis(200);
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+type Boxed = Box<dyn std::error::Error>;
 
 fn sidecar(db: &Db, suffix: &str) -> PathBuf {
     let mut name = db.path().as_os_str().to_os_string();
@@ -37,7 +41,9 @@ fn sidecar(db: &Db, suffix: &str) -> PathBuf {
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[test]
@@ -80,8 +86,8 @@ fn release(held: child::Owned) -> TestResult {
 fn open_writer_enforces_owner_only_files_and_refuses_symlinks_and_open_modes() -> TestResult {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-    let mode = |p: &Path| -> std::io::Result<u32> {
-        Ok(std::fs::metadata(p)?.permissions().mode() & 0o777)
+    let mode = |path: &Path| -> std::io::Result<u32> {
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
     };
 
     // Fresh database created 0600 with 0600 sidecars.
@@ -154,10 +160,10 @@ fn open_writer_configures_pragmas_persist_wal_and_optional_secure_delete() -> Te
     let writer = default_db.open_writer()?;
     assert!(writer.is_autocommit(), "returned outside any transaction");
     assert_eq!(writer.version(), 2);
-    let journal: String = writer.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-    let synchronous: i64 = writer.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
-    let foreign_keys: i64 = writer.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
-    let secure_delete: i64 = writer.query_row("PRAGMA secure_delete", [], |r| r.get(0))?;
+    let journal: String = writer.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+    let synchronous: i64 = writer.query_row("PRAGMA synchronous", [], |row| row.get(0))?;
+    let foreign_keys: i64 = writer.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+    let secure_delete: i64 = writer.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
     assert_eq!(journal.to_ascii_lowercase(), "wal");
     assert_eq!(synchronous, 2);
     assert_eq!(foreign_keys, 1);
@@ -168,7 +174,7 @@ fn open_writer_configures_pragmas_persist_wal_and_optional_secure_delete() -> Te
 
     let secure_db = Db::new(root.path().join("secure.db"), MIGRATIONS).secure_delete(true);
     let writer = secure_db.open_writer()?;
-    let secure_delete: i64 = writer.query_row("PRAGMA secure_delete", [], |r| r.get(0))?;
+    let secure_delete: i64 = writer.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
     assert_eq!(secure_delete, 1);
     Ok(())
 }
@@ -181,11 +187,11 @@ fn open_writer_refuses_a_newer_database_without_modifying_files() -> TestResult 
         tx.execute("INSERT INTO note (body) VALUES ('v2')", [])?;
         Ok::<_, Boxed>(())
     })?;
-    let snapshot = |p: &Path| -> std::io::Result<Vec<(Vec<u8>, std::time::SystemTime)>> {
+    let snapshot = |file: &Path| -> std::io::Result<Vec<(Vec<u8>, std::time::SystemTime)>> {
         ["", "-wal"]
             .into_iter()
             .map(|suffix| {
-                let mut name = p.as_os_str().to_os_string();
+                let mut name = file.as_os_str().to_os_string();
                 name.push(suffix);
                 Ok((std::fs::read(&name)?, std::fs::metadata(&name)?.modified()?))
             })
@@ -253,7 +259,7 @@ fn writer_supports_transactions_savepoints_and_into_connection() -> TestResult {
     let reader = db.read()?;
     let mut stmt = reader.prepare("SELECT body FROM note ORDER BY id")?;
     let bodies = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
+        .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(bodies, vec!["kept", "via rc", "via raw"]);
     Ok(())
@@ -390,7 +396,8 @@ fn checkpoint_truncate_edge_cases_missing_inside_tx_empty_and_non_wal() -> TestR
     assert_eq!(err.kind(), Kind::NotFound);
     assert!(!missing.path().exists());
 
-    // Calling checkpoint_truncate on a Writer inside an open transaction fails fast with Error::Sqlite.
+    // Calling checkpoint_truncate on a Writer inside an open transaction fails fast with
+    // Error::Sqlite.
     let db = Db::new(root.path().join("tx.db"), MIGRATIONS).lock_wait(Duration::from_secs(5));
     let writer = db.open_writer()?;
     writer.execute_batch("BEGIN IMMEDIATE")?;
@@ -417,7 +424,7 @@ fn checkpoint_truncate_edge_cases_missing_inside_tx_empty_and_non_wal() -> TestR
     // Manually switched out of WAL mode fails closed with Error::NotWal.
     let non_wal_writer = db.open_writer()?;
     let mode: String =
-        non_wal_writer.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+        non_wal_writer.query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))?;
     assert_eq!(mode.to_ascii_lowercase(), "delete");
     let err = non_wal_writer
         .checkpoint_truncate()

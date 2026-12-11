@@ -186,7 +186,7 @@ own. It is not `#[non_exhaustive]`.
 ## Example
 
 ```sh
-cargo run -p cw-app --example two_commands
+cargo run -p cw-app --example command_pair
 cargo run -p cw-app --example itemized
 ```
 

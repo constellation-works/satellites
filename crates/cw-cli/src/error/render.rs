@@ -6,12 +6,13 @@
 //! line: `error` (the same message), `code` (the program's stable code) and
 //! `hint` (`null` when there is none), so a script reads the fix as a field.
 
-use super::Exit;
-use crate::output::{Color, Role, Sink};
-use crate::terminal::Mode;
 use serde::Serialize;
 use std::error::Error as _;
 use std::io::Write;
+
+use super::Exit;
+use crate::output::{Color, Role, Sink};
+use crate::terminal::Mode;
 
 /// The JSON form of a failure.
 #[derive(Serialize)]

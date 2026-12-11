@@ -4,7 +4,55 @@ use cw_app::Env;
 use cw_cli::{Cell, Column, Format, Probe, Role, Sink, Table, Terminal, TextSpan};
 use serde::Serialize;
 
+const NOTES: [Note; 2] = [
+    Note {
+        id: "n1",
+        title: Some("draft"),
+    },
+    Note {
+        id: "n2",
+        title: None,
+    },
+];
+
+const DETAIL_COMPACT: &str = concat!(
+    "{\"id\":\"n1\",\"tags\":[\"draft\",\"wip\"],\"owner\":{\"name\":\"ana\",\"admin\":true},",
+    "\"links\":[]}\n",
+);
+
+const DETAIL_PRETTY: &str = concat!(
+    "{\n  \"id\": \"n1\",\n  \"tags\": [\n    \"draft\",\n    \"wip\"\n  ],",
+    "\n  \"owner\": {\n    \"name\": \"ana\",\n    \"admin\": true\n  },\n  \"links\": []\n}\n",
+);
+
+/// DEL and the C1 controls, which `serde_json` writes raw, between ordinary
+/// text, a tab and a line break, a character just outside each range and one
+/// beyond ASCII.
+const CONTROLS: &str = "a\u{7f}b\u{80}c\u{85}d\u{9f}e\t\n\u{7e}\u{a0}é\u{1b}";
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Serialize)]
+struct Note {
+    id: &'static str,
+    title: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct Owner {
+    name: &'static str,
+    admin: bool,
+}
+
+/// A structured payload with a nested object, an array and an empty array,
+/// so pretty output differs from compact at every level.
+#[derive(Serialize)]
+struct Detail {
+    id: &'static str,
+    tags: Vec<&'static str>,
+    owner: Option<Owner>,
+    links: Vec<u32>,
+}
 
 #[test]
 fn text_spans_escape_before_painting_and_respect_colour() -> TestResult {
@@ -31,23 +79,6 @@ fn text_spans_escape_before_painting_and_respect_colour() -> TestResult {
     assert_eq!(String::from_utf8(sink.into_parts().0)?, "\"value\"\n");
     Ok(())
 }
-
-#[derive(Serialize)]
-struct Note {
-    id: &'static str,
-    title: Option<&'static str>,
-}
-
-const NOTES: [Note; 2] = [
-    Note {
-        id: "n1",
-        title: Some("draft"),
-    },
-    Note {
-        id: "n2",
-        title: None,
-    },
-];
 
 fn table(notes: &[Note]) -> Table {
     let mut table = Table::new([Column::new("ID"), Column::new("TITLE")]);
@@ -228,22 +259,6 @@ fn an_empty_list_writes_no_header_and_json_still_writes_its_array() -> TestResul
     Ok(())
 }
 
-#[derive(Serialize)]
-struct Owner {
-    name: &'static str,
-    admin: bool,
-}
-
-/// A structured payload with a nested object, an array and an empty array,
-/// so pretty output differs from compact at every level.
-#[derive(Serialize)]
-struct Detail {
-    id: &'static str,
-    tags: Vec<&'static str>,
-    owner: Option<Owner>,
-    links: Vec<u32>,
-}
-
 fn detail() -> Detail {
     Detail {
         id: "n1",
@@ -255,9 +270,6 @@ fn detail() -> Detail {
         links: Vec::new(),
     }
 }
-
-const DETAIL_COMPACT: &str = "{\"id\":\"n1\",\"tags\":[\"draft\",\"wip\"],\"owner\":{\"name\":\"ana\",\"admin\":true},\"links\":[]}\n";
-const DETAIL_PRETTY: &str = "{\n  \"id\": \"n1\",\n  \"tags\": [\n    \"draft\",\n    \"wip\"\n  ],\n  \"owner\": {\n    \"name\": \"ana\",\n    \"admin\": true\n  },\n  \"links\": []\n}\n";
 
 #[test]
 fn json_is_compact_by_default_and_pretty_only_when_opted_in() -> TestResult {
@@ -309,11 +321,6 @@ fn pretty_json_leaves_tables_and_plain_lines_unchanged() -> TestResult {
     Ok(())
 }
 
-/// DEL and the C1 controls, which `serde_json` writes raw, between ordinary
-/// text, a tab and a line break, a character just outside each range and one
-/// beyond ASCII.
-const CONTROLS: &str = "a\u{7f}b\u{80}c\u{85}d\u{9f}e\t\n\u{7e}\u{a0}é\u{1b}";
-
 #[test]
 fn json_escapes_del_and_c1_controls_compact_and_pretty() -> TestResult {
     let payload = serde_json::json!({ "note": CONTROLS, CONTROLS: ["\u{85}"] });
@@ -330,7 +337,7 @@ fn json_escapes_del_and_c1_controls_compact_and_pretty() -> TestResult {
 
         // Nothing but plain ASCII control characters is left raw.
         assert!(
-            !written.contains(|c: char| matches!(c, '\u{7f}'..='\u{9f}')),
+            !written.contains(|character: char| matches!(character, '\u{7f}'..='\u{9f}')),
             "{written:?}"
         );
         for escape in ["\\u007f", "\\u0080", "\\u0085", "\\u009f"] {

@@ -1,13 +1,14 @@
 //! A tool's definition.
 
-use super::access::Access;
-use super::schema::input_schema;
 use cw_app::{Origin, Runtime};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::fmt;
 use std::sync::Arc;
+
+use super::access_mode::Access;
+use super::schema::input_schema;
 
 /// A parsed call, ready to run on a blocking thread.
 pub(crate) type Call<S> =
@@ -62,9 +63,12 @@ impl<S: 'static> Tool<S> {
     ///     name: String,
     /// }
     ///
-    /// let tool = Tool::<()>::new::<Input>("greet", "Greet someone.", Access::ReadOnly, |_, _, input| {
-    ///     Ok(json!({ "greeting": format!("hello, {}", input.name) }))
-    /// });
+    /// let tool = Tool::<()>::new::<Input>(
+    ///     "greet",
+    ///     "Greet someone.",
+    ///     Access::ReadOnly,
+    ///     |_, _, input| Ok(json!({ "greeting": format!("hello, {}", input.name) })),
+    /// );
     /// assert_eq!(tool.name(), "greet");
     /// ```
     pub fn new<I>(

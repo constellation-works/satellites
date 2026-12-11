@@ -6,7 +6,8 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "reader fixture: copies and chmods raw database and sidecar files that a reader must not write to"
+    reason = "reader fixture: copies and chmods raw database and sidecar files that a reader must \
+        not write to"
 )]
 
 use cw_base::Kind;
@@ -15,14 +16,25 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::SystemTime;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-type Boxed = Box<dyn std::error::Error>;
-
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;")];
 
-fn insert(db: &Db, v: i64) -> Result<(), Boxed> {
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+type Boxed = Box<dyn std::error::Error>;
+
+/// Restores a directory's mode when dropped, so the temporary root can be
+/// removed even when an assertion fails.
+struct Writable<'a>(&'a Path);
+
+impl Drop for Writable<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+fn insert(db: &Db, value: i64) -> Result<(), Boxed> {
     db.write(|tx| {
-        tx.execute("INSERT INTO t VALUES (?1)", [v])?;
+        tx.execute("INSERT INTO t VALUES (?1)", [value])?;
         Ok(())
     })
 }
@@ -113,16 +125,6 @@ fn a_write_through_a_reader_is_refused() -> TestResult {
     Ok(())
 }
 
-/// Restores a directory's mode when dropped, so the temporary root can be
-/// removed even when an assertion fails.
-struct Writable<'a>(&'a Path);
-
-impl Drop for Writable<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-    }
-}
-
 #[test]
 fn a_copy_with_no_wal_in_a_read_only_directory_is_read_as_immutable() -> TestResult {
     let root = tempfile::tempdir()?;
@@ -167,7 +169,7 @@ fn the_immutable_fallback_is_refused_when_the_wal_has_content() -> TestResult {
 
     match copy.read() {
         Ok(reader) => assert!(!reader.immutable(), "the WAL's pages were ignored"),
-        Err(e) => assert!(!matches!(e, Error::Missing { .. }), "{e:?}"),
+        Err(error) => assert!(!matches!(error, Error::Missing { .. }), "{error:?}"),
     }
     Ok(())
 }

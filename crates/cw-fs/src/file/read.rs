@@ -1,10 +1,11 @@
 //! Reading a whole file, never more than the caller allows.
 
+use std::io::Read as _;
+use std::path::Path;
+
 use super::open::{Access, open_regular};
 use crate::error::{Error, Result};
 use crate::inspect::check_owner_and_mode;
-use std::io::Read as _;
-use std::path::Path;
 
 /// The most bytes a [`read`] accepts. Every read states one, so a file that
 /// grew without bound cannot exhaust memory.
@@ -43,12 +44,14 @@ impl Cap {
 /// read.
 pub fn read(path: &Path, cap: Cap) -> Result<Vec<u8>> {
     let file = open_regular(path, Access::Read, "read")?;
-    let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| Error::io("inspect", path, error))?;
     check_owner_and_mode(path, &meta, "600")?;
     let mut bytes = Vec::new();
     file.take(cap.get().saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| Error::io("read", path, e))?;
+        .map_err(|error| Error::io("read", path, error))?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > cap.get() {
         return Err(Error::TooLarge {
             path: path.to_path_buf(),

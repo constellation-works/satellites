@@ -1,9 +1,10 @@
 //! A temporary Git repository with isolated configuration for tests.
 
-use crate::{Git, Reply};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+
+use crate::{Git, Reply};
 
 /// System program directories used to find Git in tests.
 pub const SEARCH_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
@@ -16,17 +17,6 @@ pub struct TestRepo {
     _temp: TempDir,
     root: PathBuf,
     sealed: Git,
-}
-
-/// Failure creating or initializing a test repository.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    /// The private temporary root could not be created or resolved.
-    #[error("cannot prepare the temporary Git root: {0}")]
-    Temp(#[from] std::io::Error),
-    /// A Git setup call failed.
-    #[error(transparent)]
-    Git(#[from] crate::Error),
 }
 
 impl TestRepo {
@@ -95,4 +85,15 @@ impl TestRepo {
         self.git(["commit", "--quiet", "-m", message])?;
         Ok(())
     }
+}
+
+/// Failure creating or initializing a test repository.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The private temporary root could not be created or resolved.
+    #[error("cannot prepare the temporary Git root: {0}")]
+    Temp(#[from] std::io::Error),
+    /// A Git setup call failed.
+    #[error(transparent)]
+    Git(#[from] crate::Error),
 }

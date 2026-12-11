@@ -73,21 +73,6 @@ impl Deadline {
     }
 }
 
-/// Sleep one step for retry `index`, capped at `left`; returns `false` when
-/// `left` is zero.
-fn sleep_step(left: Duration, index: Option<usize>) -> bool {
-    if left.is_zero() {
-        return false;
-    }
-    let step = index
-        .and_then(|i| STEPS_MS.get(i))
-        .or(STEPS_MS.last())
-        .copied()
-        .unwrap_or(1);
-    std::thread::sleep(Duration::from_millis(step).min(left));
-    true
-}
-
 /// The busy handler state for an owned [`super::Writer`]: by default each
 /// SQLite lock wait (`count == 0`) gets a fresh clock-bounded `lock_wait`, and
 /// a crate call on the writer (such as `checkpoint_truncate`) can pin one
@@ -97,12 +82,6 @@ pub(crate) struct DeadlineSlot {
     /// `0` means no active override (use per-wait `lock_wait`); any non-zero
     /// value `n` encodes a deadline at `epoch + Duration::from_nanos(n - 1)`.
     override_until_ns: Arc<AtomicU64>,
-}
-
-impl fmt::Debug for DeadlineSlot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeadlineSlot").finish_non_exhaustive()
-    }
 }
 
 impl DeadlineSlot {
@@ -148,6 +127,12 @@ impl DeadlineSlot {
     }
 }
 
+impl fmt::Debug for DeadlineSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeadlineSlot").finish_non_exhaustive()
+    }
+}
+
 /// Restores [`DeadlineSlot`] when dropped, on success, error or unwind.
 pub(crate) struct DeadlineOverride<'a> {
     slot: &'a DeadlineSlot,
@@ -160,4 +145,19 @@ impl Drop for DeadlineOverride<'_> {
             .override_until_ns
             .store(self.previous, Ordering::Relaxed);
     }
+}
+
+/// Sleep one step for retry `index`, capped at `left`; returns `false` when
+/// `left` is zero.
+fn sleep_step(left: Duration, index: Option<usize>) -> bool {
+    if left.is_zero() {
+        return false;
+    }
+    let step = index
+        .and_then(|position| STEPS_MS.get(position))
+        .or(STEPS_MS.last())
+        .copied()
+        .unwrap_or(1);
+    std::thread::sleep(Duration::from_millis(step).min(left));
+    true
 }

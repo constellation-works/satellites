@@ -6,7 +6,7 @@
 //! RFC 3339 UTC text timestamps, and JSON in a text column with a
 //! `json_valid` check.
 //!
-//! Run with `cargo run -p cw-sqlite --example notes`. It works in a
+//! Run with `cargo run -p cw-sqlite --example note`. It works in a
 //! temporary directory and removes it on exit.
 
 use cw_sqlite::rusqlite::Transaction;
@@ -56,14 +56,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(out, "schema version {}", reader.version())?;
     let mut notes = reader
         .prepare_cached("SELECT created, body FROM note ORDER BY created")
-        .map_err(|e| Error::sqlite("list the notes in", db.path(), e))?;
+        .map_err(|failure| Error::sqlite("list the notes in", db.path(), failure))?;
     let rows = notes
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
-        .map_err(|e| Error::sqlite("list the notes in", db.path(), e))?;
+        .map_err(|failure| Error::sqlite("list the notes in", db.path(), failure))?;
     for row in rows {
-        let (created, body) = row.map_err(|e| Error::sqlite("list the notes in", db.path(), e))?;
+        let (created, body) =
+            row.map_err(|failure| Error::sqlite("list the notes in", db.path(), failure))?;
         writeln!(out, "{created}  {body}")?;
     }
     db.check()?;
@@ -76,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let strict = db.read_strict()?;
     let count: i64 = strict
         .query_row("SELECT count(*) FROM note", [], |row| row.get(0))
-        .map_err(|e| Error::sqlite("count the notes in", db.path(), e))?;
+        .map_err(|failure| Error::sqlite("count the notes in", db.path(), failure))?;
     writeln!(
         out,
         "strict read: {count} notes, no file created or changed"

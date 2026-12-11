@@ -1,11 +1,12 @@
 //! Reading one pipe on its own thread, within a cap.
 
-use super::{Cap, Captured, Overflow};
 use std::io::{self, ErrorKind, Read};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
+
+use super::{Cap, Captured, Overflow};
 
 /// How much one read takes from the pipe.
 const CHUNK: usize = 8192;
@@ -34,21 +35,21 @@ impl Reader {
             .spawn(move || {
                 let mut buf = [0u8; CHUNK];
                 loop {
-                    let n = match pipe.read(&mut buf) {
+                    let count = match pipe.read(&mut buf) {
                         Ok(0) => {
                             lock(&shared).complete = true;
                             break;
                         }
-                        Ok(n) => n,
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Ok(count) => count,
+                        Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                         // Output may be missing: `complete` stays false.
                         Err(_) => break,
                     };
                     let mut out = lock(&shared);
                     let room = cap.limit().saturating_sub(out.bytes.len());
                     out.bytes
-                        .extend_from_slice(buf.get(..n.min(room)).unwrap_or_default());
-                    if n > room {
+                        .extend_from_slice(buf.get(..count.min(room)).unwrap_or_default());
+                    if count > room {
                         out.truncated = true;
                         if cap.overflow() == Overflow::Kill {
                             out.complete = true;

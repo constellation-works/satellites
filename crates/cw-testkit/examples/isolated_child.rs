@@ -7,13 +7,13 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "example: builds a raw root and runs the child by hand, to show what the isolated child builder configures"
+    reason = "example: builds a raw root and runs the child by hand, to show what the isolated \
+        child builder configures"
 )]
 
+use cw_testkit::{Goldens, TempRoot};
 use std::io::Write as _;
 use std::process::ExitCode;
-
-use cw_testkit::{Goldens, TempRoot};
 
 fn main() -> ExitCode {
     match run() {

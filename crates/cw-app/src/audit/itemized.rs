@@ -1,6 +1,10 @@
 //! An itemized command's audit: zero or many started and outcome pairs,
 //! admitted inside the command's transaction.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use time::OffsetDateTime;
+
 use super::instruction::{Instruction, InstructionNotes};
 use super::line::{Phase, Record, Status};
 use super::log::AuditLog;
@@ -8,9 +12,6 @@ use super::meta::AuditMeta;
 use super::pending::{fresh_id, start_error};
 use crate::error::Error;
 use crate::exec::Origin;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
-use time::OffsetDateTime;
 
 /// One record an itemized command wrote or refused: the id of the record it
 /// is aimed at, and what became of it.
@@ -50,15 +51,6 @@ impl Item {
         }
     }
 
-    /// Name the instruction's resolved session and message IDs on both of
-    /// this item's lines. Supply only resolved IDs. A missing ID stays absent
-    /// and an invalid ID uses the same placeholder as the target.
-    #[must_use]
-    pub fn on_instruction(mut self, session: Option<String>, message: Option<String>) -> Self {
-        self.instruction = Instruction { session, message };
-        self
-    }
-
     /// The id of the record the item names, when it names one.
     #[must_use]
     pub fn subject(&self) -> Option<&str> {
@@ -69,6 +61,15 @@ impl Item {
     #[must_use]
     pub fn refusal(&self) -> Option<&'static str> {
         self.refusal
+    }
+
+    /// Name the instruction's resolved session and message IDs on both of
+    /// this item's lines. Supply only resolved IDs. A missing ID stays absent
+    /// and an invalid ID uses the same placeholder as the target.
+    #[must_use]
+    pub fn on_instruction(mut self, session: Option<String>, message: Option<String>) -> Self {
+        self.instruction = Instruction { session, message };
+        self
     }
 }
 
@@ -85,14 +86,6 @@ impl Item {
 #[derive(Clone, Copy, Debug)]
 pub struct AuditHandle<'a> {
     mode: Mode<'a>,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Mode<'a> {
-    Detached,
-    NotItemized,
-    Single(&'a InstructionNotes),
-    Itemized(&'a Live),
 }
 
 impl<'a> AuditHandle<'a> {
@@ -181,6 +174,14 @@ impl<'a> AuditHandle<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Mode<'a> {
+    Detached,
+    NotItemized,
+    Single(&'a InstructionNotes),
+    Itemized(&'a Live),
+}
+
 /// The items one command admitted. The kit keeps the batch and settles it
 /// after the reply; hold the value only to call [`Batch::committed`].
 #[derive(Debug)]
@@ -219,31 +220,6 @@ pub(crate) struct Live {
     ran_ms: Option<u64>,
 }
 
-#[derive(Debug)]
-enum Slot {
-    /// Nothing admitted yet.
-    Empty,
-    /// The started append failed: the log is left alone from here.
-    StartFailed,
-    Admitted(Admitted),
-}
-
-#[derive(Debug)]
-struct Admitted {
-    items: Vec<Entry>,
-    /// The outcome lines were written (or their write failed) already.
-    written: bool,
-    /// The failure of an early write, for settle to return.
-    held: Option<Error>,
-}
-
-#[derive(Debug)]
-struct Entry {
-    id: String,
-    record: Record,
-    refusal: Option<&'static str>,
-}
-
 impl Live {
     pub(crate) fn new(
         log: AuditLog,
@@ -264,6 +240,18 @@ impl Live {
             failure: None,
             ran_ms: None,
         }
+    }
+
+    /// How many items were admitted.
+    pub(crate) fn admitted(&self) -> usize {
+        match &*self.slot() {
+            Slot::Admitted(admitted) => admitted.items.len(),
+            Slot::Empty | Slot::StartFailed => 0,
+        }
+    }
+
+    pub(crate) fn command(&self) -> &'static str {
+        self.command
     }
 
     fn slot(&self) -> MutexGuard<'_, Slot> {
@@ -400,18 +388,6 @@ impl Live {
         self.ran_ms = Some(self.elapsed_ms());
     }
 
-    /// How many items were admitted.
-    pub(crate) fn admitted(&self) -> usize {
-        match &*self.slot() {
-            Slot::Admitted(admitted) => admitted.items.len(),
-            Slot::Empty | Slot::StartFailed => 0,
-        }
-    }
-
-    pub(crate) fn command(&self) -> &'static str {
-        self.command
-    }
-
     /// Write whatever outcome is still owed: the admitted items' lines, or
     /// one standalone failure line when the command failed with nothing
     /// admitted. A failed admit and an already written batch owe nothing; an
@@ -439,6 +415,31 @@ impl Live {
             Slot::Admitted(admitted) => self.write_items(&admitted, self.failure, duration),
         }
     }
+}
+
+#[derive(Debug)]
+enum Slot {
+    /// Nothing admitted yet.
+    Empty,
+    /// The started append failed: the log is left alone from here.
+    StartFailed,
+    Admitted(Admitted),
+}
+
+#[derive(Debug)]
+struct Admitted {
+    items: Vec<Entry>,
+    /// The outcome lines were written (or their write failed) already.
+    written: bool,
+    /// The failure of an early write, for settle to return.
+    held: Option<Error>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    id: String,
+    record: Record,
+    refusal: Option<&'static str>,
 }
 
 /// A programming error in how an app uses the handle.

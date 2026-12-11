@@ -4,8 +4,11 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "migration fixture: stages raw database files at older schema versions and reads and writes what a migration leaves, to check it on disk"
+    reason = "migration fixture: stages raw database files at older schema versions and reads and \
+        writes what a migration leaves, to check it on disk"
 )]
+
+mod child;
 
 use cw_base::Kind;
 use cw_sqlite::rusqlite::Transaction;
@@ -13,10 +16,6 @@ use cw_sqlite::{Db, Error, Step};
 use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-mod child;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Each step records itself, so a step applied twice shows as two rows.
 const STEPS: &[Step] = &[
@@ -26,6 +25,71 @@ const STEPS: &[Step] = &[
     Step::sql("INSERT INTO applied VALUES (2);"),
     Step::sql("INSERT INTO applied VALUES (3);"),
 ];
+
+/// Set on a child this file starts: the database it opens.
+const DB_ENV: &str = "CW_SQLITE_TEST_DB";
+
+/// Set on a racing child: the directory the parent and the children
+/// coordinate through.
+const RACE_ENV: &str = "CW_SQLITE_TEST_RACE_DIR";
+
+/// What a child prints once it is ready to be told to go.
+const READY: &str = "cw-sqlite-test-child-ready";
+
+/// The race's steps: the same as [`STEPS`], but the first holds its write
+/// lock until the parent says to go on, so the other child reaches the
+/// version check while the step is uncommitted and re-reads it after.
+const RACE_STEPS: &[Step] = &[Step::function(hold_step_one), STEPS[1], STEPS[2]];
+
+/// A newer build's steps: [`STEPS`], whose third step holds the write lock
+/// until stdin closes.
+const NEWER_STEPS: &[Step] = &[STEPS[0], STEPS[1], Step::function(hold_step_three)];
+
+const ENDS_ITS_TRANSACTION: &[Step] = &[
+    STEPS[0],
+    Step::sql("INSERT INTO applied VALUES (2); COMMIT;"),
+];
+
+const FAILING: &[Step] = &[STEPS[0], Step::function(fail_after_a_change)];
+
+const FOREIGN_KEYS: &[Step] = &[Step::sql(
+    "CREATE TABLE seen (foreign_keys INTEGER NOT NULL) STRICT;
+     INSERT INTO seen SELECT foreign_keys FROM pragma_foreign_keys;",
+)
+.foreign_keys_off()];
+
+/// Multi-step migration with an outside-transaction WAL truncate barrier:
+/// V1 inserts a secret, V2 deletes it, V3 truncates `-wal` before advancing,
+/// V4 records a post-barrier row.
+const BARRIER_SECRET: &str = "forgotten-checkpoint-secret-9876543210";
+
+const BARRIER_STEPS: &[Step] = &[
+    Step::sql(
+        "CREATE TABLE applied (step INTEGER NOT NULL) STRICT;
+         CREATE TABLE secrets (body TEXT NOT NULL) STRICT;
+         INSERT INTO applied VALUES (1);
+         INSERT INTO secrets VALUES ('forgotten-checkpoint-secret-9876543210');",
+    ),
+    Step::sql(
+        "DELETE FROM secrets;
+         INSERT INTO applied VALUES (2);",
+    ),
+    Step::sql("INSERT INTO applied VALUES (3);").checkpoint_truncate_before(),
+    Step::sql("INSERT INTO applied VALUES (4);"),
+];
+
+/// Racing across a WAL truncate barrier: step 3 records which process ran it
+/// and pauses inside its write transaction until `proceed` appears, so the
+/// second process meets the lock at the barrier or write lock and must not
+/// run step 3 a second time.
+const BARRIER_RACE_STEPS: &[Step] = &[
+    BARRIER_STEPS[0],
+    BARRIER_STEPS[1],
+    Step::function(hold_barrier_step_three).checkpoint_truncate_before(),
+    BARRIER_STEPS[3],
+];
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn version_and_steps(db: &Db) -> Result<(u32, Vec<i64>), Box<dyn std::error::Error>> {
     let reader = db.read()?;
@@ -67,24 +131,11 @@ fn an_older_database_runs_only_the_later_steps() -> TestResult {
     Ok(())
 }
 
-/// Set on a child this file starts: the database it opens.
-const DB_ENV: &str = "CW_SQLITE_TEST_DB";
-/// Set on a racing child: the directory the parent and the children
-/// coordinate through.
-const RACE_ENV: &str = "CW_SQLITE_TEST_RACE_DIR";
-/// What a child prints once it is ready to be told to go.
-const READY: &str = "cw-sqlite-test-child-ready";
-
-/// The race's steps: the same as [`STEPS`], but the first holds its write
-/// lock until the parent says to go on, so the other child reaches the
-/// version check while the step is uncommitted and re-reads it after.
-const RACE_STEPS: &[Step] = &[Step::function(hold_step_one), STEPS[1], STEPS[2]];
-
 /// Step 1 for a racing child: apply it, record which process ran it, and
 /// wait for the parent's `proceed` file before committing.
 fn hold_step_one(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> {
-    let failed = |e: Box<dyn std::error::Error + Send + Sync>| {
-        cw_sqlite::rusqlite::Error::ToSqlConversionFailure(e)
+    let failed = |failure: Box<dyn std::error::Error + Send + Sync>| {
+        cw_sqlite::rusqlite::Error::ToSqlConversionFailure(failure)
     };
     tx.execute_batch(
         "CREATE TABLE applied (step INTEGER NOT NULL) STRICT; INSERT INTO applied VALUES (1);",
@@ -94,8 +145,8 @@ fn hold_step_one(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> {
     };
     let dir = Path::new(&dir);
     let marker = dir.join(format!("step-one-{}", std::process::id()));
-    std::fs::write(marker, b"").map_err(|e| failed(e.into()))?;
-    wait_for_file(&dir.join("proceed")).map_err(|e| failed(e.into()))
+    std::fs::write(marker, b"").map_err(|failure| failed(failure.into()))?;
+    wait_for_file(&dir.join("proceed")).map_err(|failure| failed(failure.into()))
 }
 
 /// Wait until `path` exists, failing at a deadline.
@@ -178,12 +229,9 @@ fn two_processes_opening_a_new_database_apply_each_step_once() -> TestResult {
     Ok(())
 }
 
-/// A newer build's steps: [`STEPS`], whose third step holds the write lock
-/// until stdin closes.
-const NEWER_STEPS: &[Step] = &[STEPS[0], STEPS[1], Step::function(hold_step_three)];
-
 fn hold_step_three(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> {
-    let failed = |e: std::io::Error| cw_sqlite::rusqlite::Error::ToSqlConversionFailure(e.into());
+    let failed =
+        |error: std::io::Error| cw_sqlite::rusqlite::Error::ToSqlConversionFailure(error.into());
     let mut out = std::io::stdout().lock();
     writeln!(out, "{READY}")
         .and_then(|()| out.flush())
@@ -241,11 +289,6 @@ fn a_write_is_refused_when_a_newer_build_migrates_while_it_waits() -> TestResult
     Ok(())
 }
 
-const ENDS_ITS_TRANSACTION: &[Step] = &[
-    STEPS[0],
-    Step::sql("INSERT INTO applied VALUES (2); COMMIT;"),
-];
-
 #[test]
 fn a_step_that_ends_its_transaction_fails_and_the_version_stays() -> TestResult {
     let root = tempfile::tempdir()?;
@@ -264,8 +307,6 @@ fn fail_after_a_change(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> 
     tx.execute_batch("CREATE TABLE half (v INTEGER) STRICT; INSERT INTO applied VALUES (2);")?;
     tx.execute_batch("THIS IS NOT SQL")
 }
-
-const FAILING: &[Step] = &[STEPS[0], Step::function(fail_after_a_change)];
 
 fn schema(db: &Db) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let reader = db.read()?;
@@ -288,12 +329,6 @@ fn a_failing_step_leaves_the_version_and_the_schema_as_they_were() -> TestResult
     assert_eq!((version_and_steps(&db)?, schema(&db)?), before);
     Ok(())
 }
-
-const FOREIGN_KEYS: &[Step] = &[Step::sql(
-    "CREATE TABLE seen (foreign_keys INTEGER NOT NULL) STRICT;
-     INSERT INTO seen SELECT foreign_keys FROM pragma_foreign_keys;",
-)
-.foreign_keys_off()];
 
 #[test]
 fn a_step_can_run_with_foreign_keys_off_and_they_are_on_again_after() -> TestResult {
@@ -344,27 +379,10 @@ fn a_database_newer_than_the_steps_is_refused_and_left_unchanged() -> TestResult
     Ok(())
 }
 
-/// Multi-step migration with an outside-transaction WAL truncate barrier:
-/// V1 inserts a secret, V2 deletes it, V3 truncates `-wal` before advancing,
-/// V4 records a post-barrier row.
-const BARRIER_SECRET: &str = "forgotten-checkpoint-secret-9876543210";
-const BARRIER_STEPS: &[Step] = &[
-    Step::sql(
-        "CREATE TABLE applied (step INTEGER NOT NULL) STRICT;
-         CREATE TABLE secrets (body TEXT NOT NULL) STRICT;
-         INSERT INTO applied VALUES (1);
-         INSERT INTO secrets VALUES ('forgotten-checkpoint-secret-9876543210');",
-    ),
-    Step::sql(
-        "DELETE FROM secrets;
-         INSERT INTO applied VALUES (2);",
-    ),
-    Step::sql("INSERT INTO applied VALUES (3);").checkpoint_truncate_before(),
-    Step::sql("INSERT INTO applied VALUES (4);"),
-];
-
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[test]
@@ -486,7 +504,8 @@ fn migration_wal_truncate_barrier_blocked_by_reader_fails_locked_and_leaves_vers
 }
 
 #[test]
-#[ignore = "run only as the child of migration_wal_truncate_barrier_blocked_by_writer_fails_locked_and_leaves_version"]
+#[ignore = "run only as the child of \
+    migration_wal_truncate_barrier_blocked_by_writer_fails_locked_and_leaves_version"]
 fn child_holds_write_at_v2_until_stdin_closes() -> TestResult {
     let Some(path) = std::env::var_os(DB_ENV) else {
         return Ok(());
@@ -548,20 +567,9 @@ fn migration_wal_truncate_barrier_blocked_by_writer_fails_locked_and_leaves_vers
     Ok(())
 }
 
-/// Racing across a WAL truncate barrier: step 3 records which process ran it
-/// and pauses inside its write transaction until `proceed` appears, so the
-/// second process meets the lock at the barrier or write lock and must not
-/// run step 3 a second time.
-const BARRIER_RACE_STEPS: &[Step] = &[
-    BARRIER_STEPS[0],
-    BARRIER_STEPS[1],
-    Step::function(hold_barrier_step_three).checkpoint_truncate_before(),
-    BARRIER_STEPS[3],
-];
-
 fn hold_barrier_step_three(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> {
-    let failed = |e: Box<dyn std::error::Error + Send + Sync>| {
-        cw_sqlite::rusqlite::Error::ToSqlConversionFailure(e)
+    let failed = |failure: Box<dyn std::error::Error + Send + Sync>| {
+        cw_sqlite::rusqlite::Error::ToSqlConversionFailure(failure)
     };
     tx.execute_batch("INSERT INTO applied VALUES (3);")?;
     let Some(dir) = std::env::var_os(RACE_ENV) else {
@@ -569,12 +577,13 @@ fn hold_barrier_step_three(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<
     };
     let dir = Path::new(&dir);
     let marker = dir.join(format!("step-three-{}", std::process::id()));
-    std::fs::write(marker, b"").map_err(|e| failed(e.into()))?;
-    wait_for_file(&dir.join("proceed")).map_err(|e| failed(e.into()))
+    std::fs::write(marker, b"").map_err(|failure| failed(failure.into()))?;
+    wait_for_file(&dir.join("proceed")).map_err(|failure| failed(failure.into()))
 }
 
 #[test]
-#[ignore = "run only as a child of two_processes_racing_across_wal_truncate_barrier_apply_step_once"]
+#[ignore = "run only as a child of \
+    two_processes_racing_across_wal_truncate_barrier_apply_step_once"]
 fn child_races_across_barrier() -> TestResult {
     let (Some(path), Some(dir)) = (std::env::var_os(DB_ENV), std::env::var_os(RACE_ENV)) else {
         return Ok(());

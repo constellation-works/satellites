@@ -3,7 +3,8 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "exec fixture: reads and creates the raw files a command leaves, to check their bytes on disk"
+    reason = "exec fixture: reads and creates the raw files a command leaves, to check their bytes \
+        on disk"
 )]
 
 use cw_app::{
@@ -12,10 +13,11 @@ use cw_app::{
 use cw_base::{Clock, Error, Kind};
 use cw_fs::Cap;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 const SECRET_ARG: &str = "argument-value-never-logged";
+
 const SECRET_MESSAGE: &str = "error-message-never-logged";
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug, thiserror::Error)]
 enum NotesError {
@@ -66,24 +68,6 @@ impl App for Notes {
     }
 }
 
-/// A private data directory in a fresh scratch directory (the scratch
-/// directory itself is open to other users, which the audit log refuses).
-fn data_dir() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
-    let scratch = tempfile::tempdir()?;
-    let root = scratch.path().join("data");
-    Ok((scratch, root))
-}
-
-fn origin() -> Origin {
-    Origin::new(Surface::MCP, Some("agent-7".to_owned()))
-}
-
-fn pinned() -> Result<Clock, cw_base::TimestampError> {
-    Ok(Clock::fixed(cw_base::time::parse_rfc3339(
-        "2026-11-24T09:30:00Z",
-    )?))
-}
-
 struct WriteNote;
 
 impl App for WriteNote {
@@ -109,6 +93,24 @@ impl App for WriteNote {
     fn target(_: &usize) -> Option<String> {
         None
     }
+}
+
+/// A private data directory in a fresh scratch directory (the scratch
+/// directory itself is open to other users, which the audit log refuses).
+fn data_dir() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("data");
+    Ok((scratch, root))
+}
+
+fn origin() -> Origin {
+    Origin::new(Surface::MCP, Some("agent-7".to_owned()))
+}
+
+fn pinned() -> Result<Clock, cw_base::TimestampError> {
+    Ok(Clock::fixed(cw_base::time::parse_rfc3339(
+        "2026-11-24T09:30:00Z",
+    )?))
 }
 
 #[test]
@@ -434,7 +436,11 @@ fn a_torn_last_line_does_not_swallow_the_next_record() -> TestResult {
     let (_scratch, root) = data_dir()?;
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
-    let whole = r#"{"format":3,"at":"2026-01-01T00:00:00Z","surface":"cli","actor":null,"command":"note add","status":"success","target":"n-1","error_code":null,"duration_ms":1}"#;
+    let whole = concat!(
+        r#"{"format":3,"at":"2026-01-01T00:00:00Z","surface":"cli","actor":null,"#,
+        r#""command":"note add","status":"success","target":"n-1","error_code":null,"#,
+        r#""duration_ms":1}"#,
+    );
     // A crash during the second append left part of its line.
     cw_fs::append(
         &log.path(),

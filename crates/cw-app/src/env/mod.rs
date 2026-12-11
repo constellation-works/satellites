@@ -13,7 +13,8 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "env is the composition root environment reader: capture reads the process environment once, in main, and the rest of the crate takes that snapshot"
+    reason = "env is the composition root environment reader: capture reads the process \
+        environment once, in main, and the rest of the crate takes that snapshot"
 )]
 
 mod app;
@@ -21,17 +22,17 @@ mod kit;
 mod table;
 mod var;
 
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::path::Path;
+
 pub use app::AppEnv;
 pub use kit::{
     CLICOLOR_FORCE, COLUMNS, FORMAT, HOME, KIT_VARS, LOG, NO_COLOR, ROOT, TERM, USER, USERNAME,
 };
 pub use table::table;
 pub use var::{EnvVar, VarName};
-
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
-use std::fmt;
-use std::path::Path;
 
 /// A snapshot of the process environment.
 ///
@@ -104,19 +105,19 @@ impl Env {
         self.global(&TERM)
     }
 
+    /// The variables of the program named `name`: its root, format and log
+    /// variables, and its data directory.
+    #[must_use]
+    pub fn app<'a>(&'a self, name: &'a str) -> AppEnv<'a> {
+        AppEnv::new(self, name)
+    }
+
     /// The value of the declared global variable `var`.
     fn global(&self, var: &EnvVar) -> Option<&OsStr> {
         match var.name() {
             VarName::Global(name) => self.var(name),
             VarName::App(_) => None,
         }
-    }
-
-    /// The variables of the program named `name`: its root, format and log
-    /// variables, and its data directory.
-    #[must_use]
-    pub fn app<'a>(&'a self, name: &'a str) -> AppEnv<'a> {
-        AppEnv::new(self, name)
     }
 }
 

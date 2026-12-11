@@ -2,7 +2,7 @@
 //! changes it and is audited; `tally_show` only reads it. Both run through
 //! the same chokepoint a command line would call, `cw_app::exec`.
 //!
-//! Run with `cargo run -p cw-mcp --example two_tools`, then write JSON-RPC
+//! Run with `cargo run -p cw-mcp --example tool_pair`, then write JSON-RPC
 //! lines to its standard input, or point an MCP client at the command. It
 //! audits to a temporary directory, removed on exit, and returns when its
 //! input closes.
@@ -61,8 +61,8 @@ impl App for Tally {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match command {
             Command::Add(0) => Err(TallyError::Zero),
-            Command::Add(n) => {
-                *tally = tally.saturating_add(n);
+            Command::Add(amount) => {
+                *tally = tally.saturating_add(amount);
                 Ok(*tally)
             }
             Command::Show => Ok(*tally),
@@ -78,7 +78,7 @@ impl App for Tally {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct AddInput {
     /// How much to add; zero is refused.
-    n: u64,
+    amount: u64,
 }
 
 /// `tally_show` takes no input.
@@ -115,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "tally_add",
             "Add a number to the tally.",
             Access::Mutating,
-            |runtime, origin, input| run(runtime, origin, Command::Add(input.n)),
+            |runtime, origin, input| run(runtime, origin, Command::Add(input.amount)),
         ),
         Tool::new::<ShowInput>(
             "tally_show",

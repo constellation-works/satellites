@@ -2,20 +2,22 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "supervise is the bounded runner: it spawns the child in its own process group under a deadline with capped capture, and no other module spawns"
+    reason = "supervise is the bounded runner: it spawns the child in its own process group under \
+        a deadline with capped capture, and no other module spawns"
 )]
 
-use super::group::{Group, POLL_MAX, POLL_MIN};
-use super::reader::Reader;
-use super::{Captured, End, Outcome, Output, Overflow, Run};
-use crate::signal::{self, Hold};
-use crate::{Error, StopSignal};
 use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use super::group::{Group, POLL_MAX, POLL_MIN};
+use super::reader::Reader;
+use super::{Captured, End, Outcome, Output, Overflow, Run};
+use crate::signal::{self, Hold};
+use crate::{Error, StopSignal};
 
 /// The longest deadline or grace a run honours: about ten years. A longer
 /// one, up to `Duration::MAX`, is treated as this.

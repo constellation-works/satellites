@@ -1,6 +1,6 @@
 [adopt]
 canon = "https://github.com/constellation-works/constellation.git"
-standards = ["STD-02", "STD-03", "STD-04", "STD-05"]
+standards = ["STD-02", "STD-03", "STD-04", "STD-05", "STD-12"]
 
 [[adopt.deviation]]
 rule = "STD-05@1 §R1"

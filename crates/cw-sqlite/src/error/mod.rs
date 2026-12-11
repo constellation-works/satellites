@@ -175,20 +175,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// How this failure is classified. Exhaustive, so a new variant decides.
-    #[must_use]
-    pub fn kind(&self) -> Kind {
-        match self {
-            Self::File(e) => e.kind(),
-            Self::Missing { .. } => Kind::NotFound,
-            Self::WalUnavailable { .. } => Kind::Refused,
-            Self::Locked { .. } => Kind::Busy,
-            Self::Corrupt { .. } | Self::CheckFailed { .. } => Kind::Corrupt,
-            Self::Incompatible { .. } | Self::Unsettled { .. } => Kind::Incompatible,
-            Self::NotWal { .. } | Self::Migration { .. } | Self::Sqlite { .. } => Kind::Io,
-        }
-    }
-
     /// Classify a `rusqlite` error from `action` on the database at `path`:
     /// busy or locked is [`Error::Locked`], not-a-database or corrupt is
     /// [`Error::Corrupt`], anything else [`Error::Sqlite`].
@@ -225,7 +211,24 @@ impl Error {
             }
         }
     }
+
+    /// How this failure is classified. Exhaustive, so a new variant decides.
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::File(error) => error.kind(),
+            Self::Missing { .. } => Kind::NotFound,
+            Self::WalUnavailable { .. } => Kind::Refused,
+            Self::Locked { .. } => Kind::Busy,
+            Self::Corrupt { .. } | Self::CheckFailed { .. } => Kind::Corrupt,
+            Self::Incompatible { .. } | Self::Unsettled { .. } => Kind::Incompatible,
+            Self::NotWal { .. } | Self::Migration { .. } | Self::Sqlite { .. } => Kind::Io,
+        }
+    }
 }
+
+/// `Result` with this crate's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The names of the missing files, or what a reader says when both exist.
 fn wal_files(missing: &[PathBuf]) -> String {
@@ -241,26 +244,26 @@ fn wal_files(missing: &[PathBuf]) -> String {
 }
 
 /// Another connection holds the database.
-pub(crate) fn is_busy(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
     matches!(
-        e.sqlite_error_code(),
+        error.sqlite_error_code(),
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
     )
 }
 
 /// The file is not a database or is damaged.
-fn is_corrupt(e: &rusqlite::Error) -> bool {
+fn is_corrupt(error: &rusqlite::Error) -> bool {
     matches!(
-        e.sqlite_error_code(),
+        error.sqlite_error_code(),
         Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
     )
 }
 
 /// SQLite could not open or recover the WAL read-only: the `-wal` or `-shm`
 /// file is missing or unreadable and the directory is not writable.
-pub(crate) fn is_wal_unreadable(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_wal_unreadable(error: &rusqlite::Error) -> bool {
     matches!(
-        e.sqlite_error_code(),
+        error.sqlite_error_code(),
         Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
     )
 }
@@ -318,6 +321,3 @@ pub(crate) fn unknown_wal_version(version: u32) -> rusqlite::Error {
         )),
     )
 }
-
-/// `Result` with this crate's [`Error`].
-pub type Result<T, E = Error> = std::result::Result<T, E>;

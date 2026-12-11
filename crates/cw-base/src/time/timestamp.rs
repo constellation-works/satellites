@@ -1,8 +1,9 @@
 //! The one timestamp format: RFC 3339, in UTC.
 
-use crate::error::Kind;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
+
+use crate::error::Kind;
 
 /// Why a timestamp could not be written or read.
 ///

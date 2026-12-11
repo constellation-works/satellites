@@ -73,7 +73,7 @@ database or a sidecar is still refused.
 ## Example
 
 ```sh
-cargo run -p cw-sqlite --example notes
+cargo run -p cw-sqlite --example note
 ```
 
 ## License

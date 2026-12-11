@@ -10,17 +10,6 @@ pub struct Cap {
     overflow: Overflow,
 }
 
-/// What a run does once a stream passes its [`Cap`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Overflow {
-    /// Keep reading and discarding, and mark the stream truncated. The child
-    /// runs on to its exit or its deadline.
-    Truncate,
-    /// Stop the whole group at once; the run ends with
-    /// [`End::OutputLimit`](crate::End::OutputLimit).
-    Kill,
-}
-
 impl Cap {
     /// Keep the first `limit` bytes; read and discard the rest, so the child
     /// never blocks on a full pipe.
@@ -52,4 +41,15 @@ impl Cap {
     pub const fn overflow(self) -> Overflow {
         self.overflow
     }
+}
+
+/// What a run does once a stream passes its [`Cap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflow {
+    /// Keep reading and discarding, and mark the stream truncated. The child
+    /// runs on to its exit or its deadline.
+    Truncate,
+    /// Stop the whole group at once; the run ends with
+    /// [`End::OutputLimit`](crate::End::OutputLimit).
+    Kill,
 }

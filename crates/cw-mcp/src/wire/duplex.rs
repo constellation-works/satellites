@@ -1,8 +1,5 @@
 //! A client end of an in-memory connection to a server, for wire tests.
 
-use super::serve::{run, runtime, serve};
-use crate::error::Result;
-use crate::server::Server;
 use std::io;
 use std::sync::mpsc;
 use std::thread;
@@ -10,6 +7,10 @@ use std::time::Duration;
 use tokio::io::{
     AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf,
 };
+
+use super::serve::{run, runtime, serve};
+use crate::error::Result;
+use crate::server::Server;
 
 /// How many bytes the in-memory stream buffers in each direction.
 const BUFFER: usize = 1 << 20;

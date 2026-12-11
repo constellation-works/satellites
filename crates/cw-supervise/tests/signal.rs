@@ -3,7 +3,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the fixture starts the isolated supervisor helper and reads its readiness and result files"
+    reason = "the fixture starts the isolated supervisor helper and reads its readiness and result \
+        files"
 )]
 
 #[path = "../src/signal/action.rs"]
@@ -24,13 +25,81 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
 use support::{Reaper, TestResult, sh};
 
 const CASE: &str = "CW_SUPERVISE_SIGNAL_TEST";
+
 const WAIT: Duration = Duration::from_secs(5);
+
 const DEADLINE: Duration = Duration::from_secs(20);
+
 const SIGNALS: [Signal; 3] = [Signal::INT, Signal::TERM, Signal::HUP];
+
 static CAUGHT: AtomicBool = AtomicBool::new(false);
+
+/// The test harness is its own explicit helper. The outer test never
+/// changes a process-wide disposition or waits on the processes under Run.
+struct Helper {
+    child: Child,
+    root: std::path::PathBuf,
+}
+
+impl Helper {
+    fn start(case: &str, root: &Path) -> io::Result<Self> {
+        Command::new(env::current_exe()?)
+            .args(["--exact", "signal_helper", "--ignored", "--nocapture"])
+            .env_clear()
+            .env("HOME", root)
+            .env(CASE, case)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(|child| Self {
+                child,
+                root: root.to_owned(),
+            })
+    }
+
+    fn signal(&self, signal: Signal) -> io::Result<()> {
+        kill_process(Pid::from_child(&self.child), signal).map_err(Into::into)
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        poll_for(DEADLINE, || self.child.try_wait())
+    }
+
+    fn wait_for(&mut self, name: &str) -> io::Result<()> {
+        let path = self.root.join(name);
+        self.until_ready(|| Ok(path.try_exists()?.then_some(())))
+    }
+
+    fn read_pid(&mut self, path: &Path) -> io::Result<Pid> {
+        self.until_ready(|| probe_pid(path))
+    }
+
+    fn until_ready<T>(
+        &mut self,
+        mut ready: impl FnMut() -> io::Result<Option<T>>,
+    ) -> io::Result<T> {
+        poll(|| match self.child.try_wait()? {
+            Some(status) => Err(io::Error::other(format!(
+                "helper exited before readiness: {status}"
+            ))),
+            None => ready(),
+        })
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = poll(|| self.child.try_wait());
+        }
+    }
+}
 
 #[test]
 fn default_stop_signals_sweep_the_group_then_end_the_helper() -> TestResult {
@@ -405,68 +474,5 @@ fn poll_for<T>(
             ));
         }
         thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// The test harness is its own explicit helper. The outer test never
-/// changes a process-wide disposition or waits on the processes under Run.
-struct Helper {
-    child: Child,
-    root: std::path::PathBuf,
-}
-
-impl Helper {
-    fn start(case: &str, root: &Path) -> io::Result<Self> {
-        Command::new(env::current_exe()?)
-            .args(["--exact", "signal_helper", "--ignored", "--nocapture"])
-            .env_clear()
-            .env("HOME", root)
-            .env(CASE, case)
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .process_group(0)
-            .spawn()
-            .map(|child| Self {
-                child,
-                root: root.to_owned(),
-            })
-    }
-
-    fn wait(&mut self) -> io::Result<ExitStatus> {
-        poll_for(DEADLINE, || self.child.try_wait())
-    }
-
-    fn signal(&self, signal: Signal) -> io::Result<()> {
-        kill_process(Pid::from_child(&self.child), signal).map_err(Into::into)
-    }
-
-    fn wait_for(&mut self, name: &str) -> io::Result<()> {
-        let path = self.root.join(name);
-        self.until_ready(|| Ok(path.try_exists()?.then_some(())))
-    }
-
-    fn read_pid(&mut self, path: &Path) -> io::Result<Pid> {
-        self.until_ready(|| probe_pid(path))
-    }
-
-    fn until_ready<T>(
-        &mut self,
-        mut ready: impl FnMut() -> io::Result<Option<T>>,
-    ) -> io::Result<T> {
-        poll(|| match self.child.try_wait()? {
-            Some(status) => Err(io::Error::other(format!(
-                "helper exited before readiness: {status}"
-            ))),
-            None => ready(),
-        })
-    }
-}
-
-impl Drop for Helper {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = poll(|| self.child.try_wait());
-        }
     }
 }

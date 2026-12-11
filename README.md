@@ -25,7 +25,7 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 ## Development
 
-`make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run and the guard scripts) on Linux and macOS.
+`make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks) on Linux and macOS.
 `make ci-fast` is the pre-handoff gate and does not compile.
 
 ## License

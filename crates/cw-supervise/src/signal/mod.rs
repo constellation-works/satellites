@@ -2,11 +2,12 @@
 
 mod action;
 
-use crate::StopSignal;
 use rustix::process::{Signal, getpid, kill_process};
 use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+use crate::StopSignal;
 
 const HELD: [(Signal, StopSignal); 3] = [
     (Signal::INT, StopSignal::Interrupt),
@@ -77,11 +78,6 @@ impl Hold {
         Ok(Self { active: true })
     }
 
-    /// End the run's hold and report a signal that arrived during cleanup.
-    pub(super) fn finish(mut self) -> Option<StopSignal> {
-        self.release()
-    }
-
     fn release(&mut self) -> Option<StopSignal> {
         if !std::mem::take(&mut self.active) {
             return None;
@@ -93,6 +89,11 @@ impl Hold {
         } else {
             pending()
         }
+    }
+
+    /// End the run's hold and report a signal that arrived during cleanup.
+    pub(super) fn finish(mut self) -> Option<StopSignal> {
+        self.release()
     }
 }
 

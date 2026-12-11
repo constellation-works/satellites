@@ -117,21 +117,20 @@
 //!   the schema first and so fails on a read-only directory.
 
 mod deadline;
-mod files;
+mod file;
 mod pragma;
 mod preflight;
 mod reader;
 mod wal;
 mod writer;
 
-pub use reader::Reader;
-pub use writer::Writer;
-
 pub(crate) use deadline::Deadline;
-pub(crate) use files::{create_if_missing, inspect, resolve};
+pub(crate) use file::{create_if_missing, inspect, resolve};
 pub(crate) use pragma::{get as get_pragma, set as set_pragma};
 pub(crate) use preflight::preflight;
+pub use reader::Reader;
 pub(crate) use reader::{open as open_reader, open_strict as open_strict_reader};
+pub use writer::Writer;
 pub(crate) use writer::{
     CheckpointAttempt, checkpoint_truncate, open as open_writer,
     open_existing as open_existing_writer, open_handle as open_writer_handle,

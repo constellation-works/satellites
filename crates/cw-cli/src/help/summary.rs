@@ -1,8 +1,9 @@
 //! Short summaries, checked.
 
-use super::groups::summary;
-use crate::error::{Error, Result};
 use clap::Command;
+
+use super::group::summary;
+use crate::error::{Error, Result};
 
 /// The longest a one-line summary may be, in characters, so a grouped root
 /// help keeps one line per command on an 80-column terminal.

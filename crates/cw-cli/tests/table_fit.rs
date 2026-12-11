@@ -27,8 +27,8 @@ fn at(table: &Table, width: usize) -> Result<(String, String), Box<dyn std::erro
     emit(table, Probe::terminal(Some(width)), None)
 }
 
-fn letters(n: usize) -> String {
-    ('a'..='z').cycle().take(n).collect()
+fn letters(count: usize) -> String {
+    ('a'..='z').cycle().take(count).collect()
 }
 
 /// `text` cut to `width` columns the way a table cuts it.
@@ -384,21 +384,25 @@ fn sweep_tables() -> Vec<Table> {
 
 #[test]
 fn no_line_is_ever_wider_than_the_terminal() -> TestResult {
-    for (n, table) in sweep_tables().iter().enumerate() {
+    for (number, table) in sweep_tables().iter().enumerate() {
         for width in 1..=200 {
             let (out, err) = at(table, width)?;
             for line in out.lines() {
                 assert!(
                     line.width() <= width,
-                    "table {n} at {width}: {line:?} is {} wide",
+                    "table {number} at {width}: {line:?} is {} wide",
                     line.width()
                 );
             }
-            assert_eq!(out.lines().count(), table.len() + 1, "table {n} at {width}");
+            assert_eq!(
+                out.lines().count(),
+                table.len() + 1,
+                "table {number} at {width}"
+            );
             if let Some(names) = err.strip_prefix("left out to fit the terminal: ") {
                 assert!(!names.trim_end().is_empty());
             } else {
-                assert_eq!(err, "", "table {n} at {width}");
+                assert_eq!(err, "", "table {number} at {width}");
             }
         }
     }
@@ -474,8 +478,8 @@ fn wrap_fits_every_line_and_indents_the_later_ones() {
         wrapped,
         "the quick brown fox\n      jumps over the lazy\n      dog and keeps\n      running"
     );
-    for (n, line) in wrapped.lines().enumerate() {
-        let text = if n == 0 {
+    for (number, line) in wrapped.lines().enumerate() {
+        let text = if number == 0 {
             line
         } else {
             line.strip_prefix("      ")
@@ -531,14 +535,14 @@ fn wrap_counts_an_emoji_presentation_sequence_as_one_two_column_unit() {
         let wrapped = wrap(&text, Some(width), indent);
         let pad = " ".repeat(indent);
         let mut body = String::new();
-        for (n, line) in wrapped.split('\n').enumerate() {
-            let line = if n == 0 {
+        for (number, line) in wrapped.split('\n').enumerate() {
+            let line = if number == 0 {
                 line
             } else {
                 line.strip_prefix(pad.as_str()).expect("indent")
             };
             assert!(shown(line) <= room, "{width}/{indent}: {line:?}");
-            if n + 1 < wrapped.split('\n').count() {
+            if number + 1 < wrapped.split('\n').count() {
                 assert_eq!(shown(line), room / 2 * 2, "{width}/{indent}: {line:?}");
             }
             body.push_str(line);

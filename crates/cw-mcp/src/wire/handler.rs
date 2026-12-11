@@ -1,8 +1,5 @@
 //! The protocol handler: `initialize`, `tools/list` and `tools/call`.
 
-use crate::error::Error;
-use crate::payload;
-use crate::server::Shared;
 use cw_app::{Origin, Surface};
 use cw_base::Kind;
 use rmcp::model::{
@@ -15,6 +12,13 @@ use rmcp::{ErrorData, ServerHandler};
 use serde_json::Value;
 use std::any::Any;
 use std::sync::Arc;
+
+use crate::error::Error;
+use crate::payload;
+use crate::server::Shared;
+
+/// The request methods this server answers beyond the handshake.
+const SERVED_METHODS: [&str; 2] = ["tools/list", "tools/call"];
 
 /// One connection's handler over the shared server.
 pub(crate) struct Handler<S> {
@@ -137,9 +141,6 @@ impl<S: Send + Sync + 'static> ServerHandler for Handler<S> {
         Ok(CallToolResponse::Complete(result))
     }
 }
-
-/// The request methods this server answers beyond the handshake.
-const SERVED_METHODS: [&str; 2] = ["tools/list", "tools/call"];
 
 /// The text a panic carried, when it carried text.
 fn panic_message(panic: &(dyn Any + Send)) -> String {

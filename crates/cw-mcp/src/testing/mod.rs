@@ -19,7 +19,8 @@
 //!     Ok(json!({ "pong": true }))
 //! })];
 //! let root = tempfile::tempdir()?;
-//! let server = Server::new(ServerInfo::new("demo", "0.1.0", "demo_internal"), Runtime::new(root.path(), ()), tools)?;
+//! let info = ServerInfo::new("demo", "0.1.0", "demo_internal");
+//! let server = Server::new(info, Runtime::new(root.path(), ()), tools)?;
 //! let mut harness = Harness::start(server)?;
 //! harness.initialize("demo-client")?;
 //! let reply = harness.request(&json!({
@@ -31,13 +32,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use crate::error::Result;
-use crate::server::Server;
-use crate::wire::DuplexClient;
 use serde_json::{Value, json};
 use std::fmt;
 use std::io;
 use std::time::Duration;
+
+use crate::error::Result;
+use crate::server::Server;
+use crate::wire::DuplexClient;
 
 /// How long a harness waits for any one line, by default.
 const DEADLINE: Duration = Duration::from_secs(10);

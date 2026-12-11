@@ -23,11 +23,11 @@ impl InstructionNotes {
         self.lock().message = Some(id);
     }
 
-    pub(crate) fn into_inner(self) -> Instruction {
-        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn lock(&self) -> MutexGuard<'_, Instruction> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn into_inner(self) -> Instruction {
+        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 }

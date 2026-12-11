@@ -7,12 +7,16 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "strict fixture: copies and chmods raw database and sidecar files, and opens one directly, to check what a strict read leaves alone"
+    reason = "strict fixture: copies and chmods raw database and sidecar files, and opens one \
+        directly, to check what a strict read leaves alone"
 )]
 #![expect(
     clippy::disallowed_types,
-    reason = "strict fixture: opens a raw database file directly, to check the bytes a strict read leaves alone"
+    reason = "strict fixture: opens a raw database file directly, to check the bytes a strict read \
+        leaves alone"
 )]
+
+mod child;
 
 use cw_base::Kind;
 use cw_sqlite::rusqlite::ErrorCode;
@@ -23,16 +27,21 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
-mod child;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-type Boxed = Box<dyn std::error::Error>;
-
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;")];
 
-fn insert(db: &Db, v: i64) -> Result<(), Boxed> {
+/// Set on a child this file starts: the database it opens.
+const DB_ENV: &str = "CW_SQLITE_STRICT_DB";
+
+/// What the child prints once its writer has committed a row.
+const READY: &str = "cw-sqlite-strict-child-ready";
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+type Boxed = Box<dyn std::error::Error>;
+
+fn insert(db: &Db, value: i64) -> Result<(), Boxed> {
     db.write(|tx| {
-        tx.execute("INSERT INTO t VALUES (?1)", [v])?;
+        tx.execute("INSERT INTO t VALUES (?1)", [value])?;
         Ok(())
     })
 }
@@ -66,10 +75,10 @@ fn snapshot(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>, SystemTime)>> {
 /// Commit `v` and close every connection with the rows still in the `-wal`:
 /// the state a database is in when its last connection dies, or closes
 /// without a checkpoint. Both `-wal` and `-shm` stay.
-fn commit_and_leave_wal(db: &Db, v: i64) -> TestResult {
+fn commit_and_leave_wal(db: &Db, value: i64) -> TestResult {
     let conn = db.open_writer()?.into_connection();
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    conn.execute("INSERT INTO t VALUES (?1)", [v])?;
+    conn.execute("INSERT INTO t VALUES (?1)", [value])?;
     drop(conn);
     Ok(())
 }
@@ -160,7 +169,10 @@ fn a_strict_read_with_a_missing_wal_or_shm_is_refused_and_creates_nothing() -> T
             return Err(format!("{missing:?}: {err:?}").into());
         };
         assert_eq!(path, db.path());
-        let expected: Vec<PathBuf> = missing.iter().map(|s| sidecar(&db, s)).collect();
+        let expected: Vec<PathBuf> = missing
+            .iter()
+            .map(|sidecar_name| sidecar(&db, sidecar_name))
+            .collect();
         assert_eq!(gone, &expected);
         assert!(source.is_none());
         assert_eq!(err.kind(), Kind::Refused);
@@ -338,17 +350,13 @@ fn a_writer_before_a_strict_reader_in_the_same_process_keeps_the_index_writable(
     Ok(())
 }
 
-/// Set on a child this file starts: the database it opens.
-const DB_ENV: &str = "CW_SQLITE_STRICT_DB";
-/// What the child prints once its writer has committed a row.
-const READY: &str = "cw-sqlite-strict-child-ready";
-
 /// Not a test: the body of the child process
 /// [`a_strict_read_beside_a_live_writer_in_another_process_changes_no_file`]
 /// starts. It opens a writer, commits a row, says so, and holds the writer
 /// until its stdin closes.
 #[test]
-#[ignore = "run only as a child of a_strict_read_beside_a_live_writer_in_another_process_changes_no_file"]
+#[ignore = "run only as a child of \
+    a_strict_read_beside_a_live_writer_in_another_process_changes_no_file"]
 fn child_holds_a_writer() -> TestResult {
     use std::io::Write as _;
     let Some(path) = std::env::var_os(DB_ENV) else {

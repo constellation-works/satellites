@@ -5,9 +5,10 @@
     reason = "dir list is the directory adapter, the one place that lists a directory"
 )]
 
+use std::path::Path;
+
 use crate::error::{Error, Result};
 use crate::inspect::inspect_dir;
-use std::path::Path;
 
 /// The names in `dir`, sorted. A directory that does not exist yet lists as
 /// empty, and listing never creates it.
@@ -25,8 +26,8 @@ pub fn list(dir: &Path) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|e| Error::io("list", dir, e))? {
-        let entry = entry.map_err(|e| Error::io("list", dir, e))?;
+    for entry in std::fs::read_dir(dir).map_err(|error| Error::io("list", dir, error))? {
+        let entry = entry.map_err(|error| Error::io("list", dir, error))?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };

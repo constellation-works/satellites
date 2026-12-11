@@ -1,8 +1,9 @@
 //! The database file and its WAL-mode companions.
 
-use crate::error::{Error, Result};
 use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result};
 
 /// The `suffix` file (`-wal`, `-shm`) beside the database at `path`.
 pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -25,7 +26,8 @@ pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 /// because a reader hands SQLite a `file:` URI, which is text.
 #[expect(
     clippy::disallowed_methods,
-    reason = "resolve canonicalizes the database directory so the path SQLite opens names the real file"
+    reason = "resolve canonicalizes the database directory so the path SQLite opens names the real \
+        file"
 )]
 pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
     if path.to_str().is_none() {
@@ -44,7 +46,7 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
         Ok(real) if real.to_str().is_none() => Err(not_utf8(path)),
         Ok(real) => Ok(real.join(name)),
         // No directory, so no database: the caller's inspect says so.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_path_buf()),
         Err(source) => Err(Error::File(cw_fs::Error::Io {
             action: "resolve the directory of",
             path: path.to_path_buf(),
@@ -87,7 +89,7 @@ pub(crate) fn create_if_missing(path: &Path) -> Result<()> {
         Err(cw_fs::Error::Io { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {
             inspect(path).map(|_| ())
         }
-        Err(e) => Err(e.into()),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -96,13 +98,14 @@ pub(crate) fn create_if_missing(path: &Path) -> Result<()> {
 /// by name, without opening it.
 #[expect(
     clippy::disallowed_methods,
-    reason = "looks at the -wal by name, without opening it, to see whether it holds committed pages"
+    reason = "looks at the -wal by name, without opening it, to see whether it holds committed \
+        pages"
 )]
 pub(crate) fn wal_has_content(path: &Path) -> Result<bool> {
     let wal = sidecar(path, "-wal");
     match std::fs::symlink_metadata(&wal) {
         Ok(meta) => Ok(meta.len() > 0),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(Error::File(cw_fs::Error::Io {
             action: "inspect",
             path: wal,
@@ -119,7 +122,8 @@ pub(crate) fn wal_has_content(path: &Path) -> Result<bool> {
 /// which can spell the directory differently.
 #[expect(
     clippy::disallowed_methods,
-    reason = "looks at the -wal and -shm by name, without opening them, so a strict read can refuse to create them"
+    reason = "looks at the -wal and -shm by name, without opening them, so a strict read can \
+        refuse to create them"
 )]
 pub(crate) fn missing_sidecars(path: &Path) -> Result<Vec<&'static str>> {
     let mut missing = Vec::new();
@@ -127,7 +131,7 @@ pub(crate) fn missing_sidecars(path: &Path) -> Result<Vec<&'static str>> {
         let file = sidecar(path, suffix);
         match std::fs::symlink_metadata(&file) {
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(suffix),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(suffix),
             Err(source) => {
                 return Err(Error::File(cw_fs::Error::Io {
                     action: "inspect",
@@ -189,8 +193,10 @@ fn writable(dir: &Path) -> io::Result<bool> {
         rustix::fs::AtFlags::EACCESS,
     ) {
         Ok(()) => Ok(true),
-        Err(e) if e == rustix::io::Errno::ACCESS || e == rustix::io::Errno::ROFS => Ok(false),
-        Err(e) => Err(e.into()),
+        Err(error) if error == rustix::io::Errno::ACCESS || error == rustix::io::Errno::ROFS => {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
     }
 }
 

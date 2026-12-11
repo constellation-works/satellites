@@ -7,13 +7,14 @@
 
 mod entry;
 
-pub use entry::EntryKind;
-
-use crate::lock::Holder;
 use cw_base::Kind;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::lock::Holder;
+
+pub use entry::EntryKind;
 
 /// Why a file operation failed or was refused.
 ///
@@ -115,6 +116,14 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn io(action: &'static str, path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Self::Io {
+            action,
+            path: path.into(),
+            source,
+        }
+    }
+
     /// How this failure is classified. Exhaustive, so a new variant decides.
     #[must_use]
     pub fn kind(&self) -> Kind {
@@ -129,15 +138,10 @@ impl Error {
             Self::Reentrant { .. } => Kind::Internal,
         }
     }
-
-    pub(crate) fn io(action: &'static str, path: impl Into<PathBuf>, source: io::Error) -> Self {
-        Self::Io {
-            action,
-            path: path.into(),
-            source,
-        }
-    }
 }
+
+/// `Result` with this crate's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The `chmod` that makes `path` owner-only, safe to paste into a shell:
 /// `--` comes first and ends the options, so a name starting with `-` is
@@ -154,6 +158,3 @@ fn chmod_remedy(fix: &str, path: &Path) -> String {
         ),
     }
 }
-
-/// `Result` with this crate's [`Error`].
-pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -4,7 +4,8 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "open fixture: creates and changes the raw database files and modes that open must inspect and refuse"
+    reason = "open fixture: creates and changes the raw database files and modes that open must \
+        inspect and refuse"
 )]
 
 use cw_base::Kind;
@@ -12,9 +13,9 @@ use cw_sqlite::{Db, Error, Step};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER) STRICT;")];
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn db_in(root: &Path) -> Db {
     Db::new(root.join("store.db"), MIGRATIONS)
@@ -97,7 +98,10 @@ fn a_group_or_other_permission_bit_is_refused() -> TestResult {
             "{suffix} {bits:o}: {err:?}"
         );
         assert_eq!(err.kind(), Kind::Refused);
-        assert_eq!(db.read().err().map(|e| e.kind()), Some(Kind::Refused));
+        assert_eq!(
+            db.read().err().map(|error| error.kind()),
+            Some(Kind::Refused)
+        );
     }
     Ok(())
 }
