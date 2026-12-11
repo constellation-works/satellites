@@ -26,19 +26,20 @@ mod style;
 mod table;
 mod wrap;
 
-pub use escape::escape;
-pub(crate) use escape::escape_json;
-pub use style::{Color, Role};
-pub use table::{Align, Cell, Column, Table};
-pub use wrap::wrap;
+use serde::Serialize;
+use std::borrow::Cow;
+use std::io::{self, Write};
 
 use crate::error::{Error, Result};
 use crate::terminal::{Mode, Terminal};
 use escape::escape_text;
 use latch::Latch;
-use serde::Serialize;
-use std::borrow::Cow;
-use std::io::{self, Write};
+
+pub use escape::escape;
+pub(crate) use escape::escape_json;
+pub use style::{Color, Role};
+pub use table::{Align, Cell, Column, Table};
+pub use wrap::wrap;
 
 /// Where a command's output goes, and how it is rendered there.
 ///
@@ -50,34 +51,6 @@ pub struct Sink<O: Write = io::Stdout, E: Write = io::Stderr> {
     out: Latch<O>,
     pub(crate) err: E,
     pretty: bool,
-}
-
-/// One part of a detail view, optionally painted with a semantic role.
-///
-/// Line breaks and tabs retain their layout; other control characters are
-/// escaped before painting, just as in [`Sink::emit_text`].
-#[derive(Clone, Debug)]
-pub struct TextSpan {
-    text: String,
-    role: Role,
-}
-
-impl TextSpan {
-    /// A plain span of text.
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            role: Role::Neutral,
-        }
-    }
-
-    /// Paint this span with `role` when stdout colour is enabled.
-    #[must_use]
-    pub fn role(mut self, role: Role) -> Self {
-        self.role = role;
-        self
-    }
 }
 
 impl Sink {
@@ -101,21 +74,35 @@ impl<O: Write, E: Write> Sink<O, E> {
         }
     }
 
-    /// Write the JSON form indented, as `serde_json::to_string_pretty` writes
-    /// it, with one line break after it. Without this call the JSON form is
-    /// compact, on one line. Only [`Mode::Json`] output changes: tables and
-    /// plain lines are the same either way, and the latch and error handling
-    /// are too.
-    #[must_use]
-    pub fn pretty_json(mut self) -> Self {
-        self.pretty = true;
-        self
-    }
-
     /// The decision this sink renders by.
     #[must_use]
     pub fn terminal(&self) -> &Terminal {
         &self.terminal
+    }
+
+    /// Whether stdout has stopped reaching a reader: a command with nothing
+    /// left to do but write may stop early.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.out.is_closed()
+    }
+
+    /// `payload` as one JSON document and a line break: compact, or indented
+    /// when [`Sink::pretty_json`] asked for it.
+    fn json<T: Serialize + ?Sized>(&self, payload: &T) -> Result<String> {
+        let mut text = if self.pretty {
+            serde_json::to_string_pretty(payload)
+        } else {
+            serde_json::to_string(payload)
+        }
+        .map_err(Error::Encode)?;
+        // The encoder leaves DEL and the C1 controls raw; every control
+        // character is escaped, as in the other modes.
+        if let Cow::Owned(escaped) = escape_json(&text) {
+            text = escaped;
+        }
+        text.push('\n');
+        Ok(text)
     }
 
     /// Write `payload`: as JSON in [`Mode::Json`], else as the table `human`
@@ -249,13 +236,6 @@ impl<O: Write, E: Write> Sink<O, E> {
         }
     }
 
-    /// Whether stdout has stopped reaching a reader: a command with nothing
-    /// left to do but write may stop early.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.out.is_closed()
-    }
-
     /// Flush stdout once the command is done. A closed reader is success.
     ///
     /// # Errors
@@ -277,12 +257,6 @@ impl<O: Write, E: Write> Sink<O, E> {
         }
     }
 
-    /// The two writers, for a test to read back.
-    #[must_use]
-    pub fn into_parts(self) -> (O, E) {
-        (self.out.into_inner(), self.err)
-    }
-
     fn write_out(&mut self, text: &str) {
         // The latch returns no error but `Interrupted`, which `write_all`
         // retries, and keeps any failure for `finish`. Anything else that
@@ -292,21 +266,48 @@ impl<O: Write, E: Write> Sink<O, E> {
         }
     }
 
-    /// `payload` as one JSON document and a line break: compact, or indented
-    /// when [`Sink::pretty_json`] asked for it.
-    fn json<T: Serialize + ?Sized>(&self, payload: &T) -> Result<String> {
-        let mut text = if self.pretty {
-            serde_json::to_string_pretty(payload)
-        } else {
-            serde_json::to_string(payload)
+    /// Write the JSON form indented, as `serde_json::to_string_pretty` writes
+    /// it, with one line break after it. Without this call the JSON form is
+    /// compact, on one line. Only [`Mode::Json`] output changes: tables and
+    /// plain lines are the same either way, and the latch and error handling
+    /// are too.
+    #[must_use]
+    pub fn pretty_json(mut self) -> Self {
+        self.pretty = true;
+        self
+    }
+
+    /// The two writers, for a test to read back.
+    #[must_use]
+    pub fn into_parts(self) -> (O, E) {
+        (self.out.into_inner(), self.err)
+    }
+}
+
+/// One part of a detail view, optionally painted with a semantic role.
+///
+/// Line breaks and tabs retain their layout; other control characters are
+/// escaped before painting, just as in [`Sink::emit_text`].
+#[derive(Clone, Debug)]
+pub struct TextSpan {
+    text: String,
+    role: Role,
+}
+
+impl TextSpan {
+    /// A plain span of text.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            role: Role::Neutral,
         }
-        .map_err(Error::Encode)?;
-        // The encoder leaves DEL and the C1 controls raw; every control
-        // character is escaped, as in the other modes.
-        if let Cow::Owned(escaped) = escape_json(&text) {
-            text = escaped;
-        }
-        text.push('\n');
-        Ok(text)
+    }
+
+    /// Paint this span with `role` when stdout colour is enabled.
+    #[must_use]
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
     }
 }

@@ -42,10 +42,10 @@
 
 mod kind;
 
-pub use kind::Kind;
-
 use std::error::Error as StdError;
 use std::fmt;
+
+pub use kind::Kind;
 
 /// A failure of any unit: the unit's typed error, its [`Kind`] and its
 /// stable code.

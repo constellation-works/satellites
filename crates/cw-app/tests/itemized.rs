@@ -3,7 +3,8 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "itemized fixture: reads the raw log bytes to check them on disk, and makes the log path a directory to refuse the append"
+    reason = "itemized fixture: reads the raw log bytes to check them on disk, and makes the log \
+        path a directory to refuse the append"
 )]
 
 use cw_app::testing::exec_admitting;
@@ -137,8 +138,9 @@ fn n_items_write_n_started_lines_then_n_outcomes_after_the_reply() -> TestResult
     assert!(ids.iter().all(|id| id.len() == 32));
     let read = runtime.audit_log().read(Cap::bytes(1 << 16))?;
     assert!(
-        read.iter()
-            .all(|record| record.as_ref().is_ok_and(|r| r.status == Status::Unknown)),
+        read.iter().all(|record| record
+            .as_ref()
+            .is_ok_and(|parsed| parsed.status == Status::Unknown)),
         "{read:?}"
     );
 
@@ -375,9 +377,9 @@ fn committed_writes_the_outcomes_at_once_and_settle_adds_none() -> TestResult {
                 .read(Cap::bytes(1 << 16))
                 .map_err(|_| Failed("read"))?;
             assert!(
-                inside
-                    .iter()
-                    .all(|record| record.as_ref().is_ok_and(|r| r.status != Status::Unknown)),
+                inside.iter().all(|record| record
+                    .as_ref()
+                    .is_ok_and(|parsed| parsed.status != Status::Unknown)),
                 "the outcomes are written when committed returns"
             );
             if fail_after {

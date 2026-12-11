@@ -8,6 +8,7 @@ mod support;
 
 use cw_supervise::{Cap, Captured, End, Outcome, Run};
 use std::time::{Duration, Instant};
+
 use support::{TestResult, sh};
 
 /// The deadline for runs that should end long before it.
@@ -17,11 +18,11 @@ const DEADLINE: Duration = Duration::from_secs(20);
 const LARGE: usize = 1 << 20;
 
 fn exited_ok(outcome: &Outcome) -> bool {
-    matches!(outcome.end, End::Exited(s) if s.success())
+    matches!(outcome.end, End::Exited(status) if status.success())
 }
 
 fn prefix(captured: &Captured, len: usize, byte: u8) -> bool {
-    captured.bytes.len() == len && captured.bytes.iter().all(|&b| b == byte)
+    captured.bytes.len() == len && captured.bytes.iter().all(|&candidate| candidate == byte)
 }
 
 #[test]

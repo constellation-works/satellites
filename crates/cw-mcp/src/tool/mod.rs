@@ -4,9 +4,9 @@
 //! the schema a client reads and the parse a call goes through cannot drift
 //! apart.
 
-mod access;
+mod access_mode;
 mod definition;
 mod schema;
 
-pub use access::Access;
+pub use access_mode::Access;
 pub use definition::Tool;

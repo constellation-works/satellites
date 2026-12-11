@@ -22,12 +22,16 @@
 #![cfg(unix)]
 #![expect(
     clippy::disallowed_methods,
-    reason = "preflight fixture: copies, edits, removes and chmods raw database and sidecar files, and reads the child's environment, to build each state the call answers for"
+    reason = "preflight fixture: copies, edits, removes and chmods raw database and sidecar files, \
+        and reads the child's environment, to build each state the call answers for"
 )]
 #![expect(
     clippy::disallowed_types,
-    reason = "preflight fixture: opens a raw -wal and main file directly, to append, cut and edit the frames each case needs"
+    reason = "preflight fixture: opens a raw -wal and main file directly, to append, cut and edit \
+        the frames each case needs"
 )]
+
+mod child;
 
 use cw_base::Kind;
 use cw_sqlite::rusqlite::config::DbConfig;
@@ -38,21 +42,44 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-mod child;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-type Boxed = Box<dyn std::error::Error>;
-
 const STEP_1: Step = Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;");
+
 const STEP_2: Step = Step::sql("CREATE TABLE u (v INTEGER NOT NULL) STRICT;");
+
 const STEP_3: Step = Step::sql("CREATE TABLE w (v INTEGER NOT NULL) STRICT;");
+
 /// An older build: version 1.
 const OLDER: &[Step] = &[STEP_1];
+
 /// The build under test: version 2 is its last step.
 const THIS: &[Step] = &[STEP_1, STEP_2];
+
 /// A newer build: version 3.
 const NEWER: &[Step] = &[STEP_1, STEP_2, STEP_3];
+
 const SUPPORTED: u32 = 2;
+
+// --- The log, as the tests read and write it themselves --------------------
+
+const WAL_HEADER: usize = 32;
+
+const FRAME_HEADER: usize = 24;
+
+/// Set on a child this file starts: the database it opens.
+const DB_ENV: &str = "CW_SQLITE_PREFLIGHT_DB";
+
+/// Set on a child this file starts: `1` to open with power-safe overwrite.
+const PSOW_ENV: &str = "CW_SQLITE_PREFLIGHT_PSOW";
+
+/// What a child prints once it holds the database.
+const READY: &str = "cw-sqlite-preflight-child-ready";
+
+/// How many times the cycling child opens, commits and closes.
+const CYCLES: u32 = 100;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+type Boxed = Box<dyn std::error::Error>;
 
 /// What a preflight answered, in the terms the tests compare.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,69 +95,8 @@ enum Outcome {
     Other(String),
 }
 
-fn outcome(result: Result<(), Error>) -> Outcome {
-    match result {
-        Ok(()) => Outcome::Ok,
-        Err(Error::Incompatible {
-            found, supported, ..
-        }) => {
-            assert_eq!(supported, SUPPORTED);
-            Outcome::Incompatible(found)
-        }
-        Err(Error::Unsettled {
-            low,
-            high,
-            supported,
-            ..
-        }) => {
-            assert_eq!(supported, SUPPORTED);
-            Outcome::Unsettled { low, high }
-        }
-        Err(Error::Corrupt { .. }) => Outcome::Corrupt,
-        Err(Error::NotWal { .. }) => Outcome::NotWal,
-        Err(Error::WalUnavailable { .. }) => Outcome::WalUnavailable,
-        Err(Error::File(_)) => Outcome::File,
-        Err(Error::Locked { .. }) => Outcome::Locked,
-        Err(e) => Outcome::Other(format!("{e:?}")),
-    }
-}
-
-/// The build under test on `path`.
-fn this(path: &Path) -> Db {
-    Db::new(path, THIS)
-}
-
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 /// One entry of a directory: its name, size, bytes and modification time.
 type Entry = (String, u64, Vec<u8>, SystemTime);
-
-/// Every entry in `dir`, sorted by name.
-fn snapshot(dir: &Path) -> std::io::Result<Vec<Entry>> {
-    let mut entries = std::fs::read_dir(dir)?
-        .map(|entry| {
-            let entry = entry?;
-            let meta = entry.metadata()?;
-            Ok((
-                entry.file_name().to_string_lossy().into_owned(),
-                meta.len(),
-                std::fs::read(entry.path())?,
-                meta.modified()?,
-            ))
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort();
-    Ok(entries)
-}
-
-/// Every name in `dir`, sorted.
-fn names(dir: &Path) -> std::io::Result<Vec<String>> {
-    Ok(snapshot(dir)?.into_iter().map(|entry| entry.0).collect())
-}
 
 /// The write bits of `dir` and every file in it taken away until dropped;
 /// every other bit is kept, so a mode the call refuses stays refused.
@@ -160,47 +126,6 @@ impl Drop for ReadOnly {
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode));
         }
     }
-}
-
-fn mode(path: &Path) -> std::io::Result<u32> {
-    Ok(std::fs::symlink_metadata(path)?.permissions().mode() & 0o7777)
-}
-
-/// Call the preflight on `db`, writable and then read-only, and check that
-/// both give `expected` and that nothing in its directory changed.
-fn check(db: &Db, expected: &Outcome) -> TestResult {
-    let dir = db.path().parent().ok_or("no directory")?;
-    let before = snapshot(dir)?;
-    assert_eq!(&outcome(db.preflight()), expected, "writable");
-    assert_eq!(snapshot(dir)?, before, "the call changed a file");
-
-    let read_only = ReadOnly::new(dir)?;
-    let got = outcome(db.preflight());
-    let after = snapshot(dir);
-    drop(read_only);
-    assert_eq!(&got, expected, "read-only");
-    assert_eq!(after?, before, "the read-only call changed a file");
-    Ok(())
-}
-
-/// A plain connection, as another tool or a newer build has one: WAL,
-/// `synchronous = FULL` (so a commit is synced and, without power-safe
-/// overwrite, padded), no automatic checkpoint and none on close, so its
-/// commits stay in the log. `psow` false opens it with `psow=0`.
-fn plain(path: &Path, psow: bool) -> Result<Connection, Boxed> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_URI;
-    let conn = if psow {
-        Connection::open_with_flags(path, flags)?
-    } else {
-        Connection::open_with_flags(format!("file:{}?psow=0", path.display()), flags)?
-    };
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-    assert_eq!(mode, "wal");
-    conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 0;")?;
-    Ok(conn)
 }
 
 /// A database at version 1 whose committed rows are in its log, held open by
@@ -248,6 +173,116 @@ impl Store {
     }
 }
 
+/// One frame of the log: its offset, page number and commit size.
+#[derive(Debug, Clone, Copy)]
+struct FrameAt {
+    at: usize,
+    page: u32,
+    commit: u32,
+}
+
+fn outcome(result: Result<(), Error>) -> Outcome {
+    match result {
+        Ok(()) => Outcome::Ok,
+        Err(Error::Incompatible {
+            found, supported, ..
+        }) => {
+            assert_eq!(supported, SUPPORTED);
+            Outcome::Incompatible(found)
+        }
+        Err(Error::Unsettled {
+            low,
+            high,
+            supported,
+            ..
+        }) => {
+            assert_eq!(supported, SUPPORTED);
+            Outcome::Unsettled { low, high }
+        }
+        Err(Error::Corrupt { .. }) => Outcome::Corrupt,
+        Err(Error::NotWal { .. }) => Outcome::NotWal,
+        Err(Error::WalUnavailable { .. }) => Outcome::WalUnavailable,
+        Err(Error::File(_)) => Outcome::File,
+        Err(Error::Locked { .. }) => Outcome::Locked,
+        Err(error) => Outcome::Other(format!("{error:?}")),
+    }
+}
+
+/// The build under test on `path`.
+fn this(path: &Path) -> Db {
+    Db::new(path, THIS)
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Every entry in `dir`, sorted by name.
+fn snapshot(dir: &Path) -> std::io::Result<Vec<Entry>> {
+    let mut entries = std::fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            Ok((
+                entry.file_name().to_string_lossy().into_owned(),
+                meta.len(),
+                std::fs::read(entry.path())?,
+                meta.modified()?,
+            ))
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort();
+    Ok(entries)
+}
+
+/// Every name in `dir`, sorted.
+fn names(dir: &Path) -> std::io::Result<Vec<String>> {
+    Ok(snapshot(dir)?.into_iter().map(|entry| entry.0).collect())
+}
+
+fn mode(path: &Path) -> std::io::Result<u32> {
+    Ok(std::fs::symlink_metadata(path)?.permissions().mode() & 0o7777)
+}
+
+/// Call the preflight on `db`, writable and then read-only, and check that
+/// both give `expected` and that nothing in its directory changed.
+fn check(db: &Db, expected: &Outcome) -> TestResult {
+    let dir = db.path().parent().ok_or("no directory")?;
+    let before = snapshot(dir)?;
+    assert_eq!(&outcome(db.preflight()), expected, "writable");
+    assert_eq!(snapshot(dir)?, before, "the call changed a file");
+
+    let read_only = ReadOnly::new(dir)?;
+    let got = outcome(db.preflight());
+    let after = snapshot(dir);
+    drop(read_only);
+    assert_eq!(&got, expected, "read-only");
+    assert_eq!(after?, before, "the read-only call changed a file");
+    Ok(())
+}
+
+/// A plain connection, as another tool or a newer build has one: WAL,
+/// `synchronous = FULL` (so a commit is synced and, without power-safe
+/// overwrite, padded), no automatic checkpoint and none on close, so its
+/// commits stay in the log. `psow` false opens it with `psow=0`.
+fn plain(path: &Path, psow: bool) -> Result<Connection, Boxed> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let conn = if psow {
+        Connection::open_with_flags(path, flags)?
+    } else {
+        Connection::open_with_flags(format!("file:{}?psow=0", path.display()), flags)?
+    };
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    assert_eq!(mode, "wal");
+    conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 0;")?;
+    Ok(conn)
+}
+
 /// The version a real SQLite reader of `path` sees now, through a build that
 /// knows every version here.
 fn readers_see(path: &Path) -> Result<u32, Boxed> {
@@ -284,11 +319,6 @@ fn unseen_commit(path: &Path, psow: bool, version: u32) -> Result<usize, Boxed> 
     Ok(gained.len() / frame_len(&grown))
 }
 
-// --- The log, as the tests read and write it themselves --------------------
-
-const WAL_HEADER: usize = 32;
-const FRAME_HEADER: usize = 24;
-
 fn be(bytes: &[u8], at: usize) -> u32 {
     let mut word = [0; 4];
     word.copy_from_slice(&bytes[at..at + 4]);
@@ -318,14 +348,6 @@ fn checksum(big_endian: bool, data: &[u8], (mut s0, mut s1): (u32, u32)) -> (u32
         s1 = s1.wrapping_add(word(4)).wrapping_add(s0);
     }
     (s0, s1)
-}
-
-/// One frame of the log: its offset, page number and commit size.
-#[derive(Debug, Clone, Copy)]
-struct FrameAt {
-    at: usize,
-    page: u32,
-    commit: u32,
 }
 
 /// The frames of `wal` whose salts and checksums chain from its header, and
@@ -525,7 +547,12 @@ fn real_commits_after_a_visible_newer_version_are_not_taken_for_repeats() -> Tes
     holder.execute("INSERT INTO t VALUES (3)", [])?;
     let wal = std::fs::read(store.wal())?;
     let (frames, _) = chain(&wal);
-    let last: Vec<u32> = frames.iter().rev().take(4).map(|f| f.page).collect();
+    let last: Vec<u32> = frames
+        .iter()
+        .rev()
+        .take(4)
+        .map(|frame| frame.page)
+        .collect();
     assert_eq!(
         last,
         [2, 2, 2, 2],
@@ -628,8 +655,8 @@ fn frames_of_an_earlier_run_of_the_log_are_not_read() -> TestResult {
     this(&path).write(|_| Ok::<_, Error>(()))?;
     this(&path).checkpoint_truncate()?;
     let conn = plain(&path, true)?;
-    for v in 0..20 {
-        conn.execute("INSERT INTO t VALUES (?1)", [v])?;
+    for value in 0..20 {
+        conn.execute("INSERT INTO t VALUES (?1)", [value])?;
     }
     conn.execute_batch("PRAGMA user_version = 3;")?;
     let (busy, log, done): (i64, i64, i64) =
@@ -646,10 +673,10 @@ fn frames_of_an_earlier_run_of_the_log_are_not_read() -> TestResult {
 
     let wal = std::fs::read(sidecar(&path, "-wal"))?;
     let (frames, _) = chain(&wal);
-    assert!(!frames.is_empty() && frames.iter().all(|f| f.page != 1));
+    assert!(!frames.is_empty() && frames.iter().all(|frame| frame.page != 1));
     let len = frame_len(&wal);
-    let stale_newer = (frames.len()..(wal.len() - WAL_HEADER) / len).any(|i| {
-        let at = WAL_HEADER + i * len;
+    let stale_newer = (frames.len()..(wal.len() - WAL_HEADER) / len).any(|index| {
+        let at = WAL_HEADER + index * len;
         be(&wal, at) == 1
             && be(&wal, at + FRAME_HEADER + 60) == 3
             && wal[at + 8..at + 16] != wal[16..24]
@@ -849,7 +876,7 @@ fn a_writer_of_this_process_keeps_its_index_and_its_next_write() -> TestResult {
     db.write(|tx| {
         tx.execute("INSERT INTO t VALUES (3)", [])
             .map(|_| ())
-            .map_err(|e| Error::sqlite("insert into", &path, e))
+            .map_err(|error| Error::sqlite("insert into", &path, error))
     })?;
     let count: i64 = db
         .read()?
@@ -857,15 +884,6 @@ fn a_writer_of_this_process_keeps_its_index_and_its_next_write() -> TestResult {
     assert_eq!(count, 3);
     Ok(())
 }
-
-/// Set on a child this file starts: the database it opens.
-const DB_ENV: &str = "CW_SQLITE_PREFLIGHT_DB";
-/// Set on a child this file starts: `1` to open with power-safe overwrite.
-const PSOW_ENV: &str = "CW_SQLITE_PREFLIGHT_PSOW";
-/// What a child prints once it holds the database.
-const READY: &str = "cw-sqlite-preflight-child-ready";
-/// How many times the cycling child opens, commits and closes.
-const CYCLES: u32 = 100;
 
 /// Not a test: the body of the child process
 /// [`an_unseen_newer_commit_that_recovery_accepts_was_refused`] starts. It
@@ -878,7 +896,7 @@ fn child_holds_the_store() -> TestResult {
     let Some(path) = std::env::var_os(DB_ENV) else {
         return Ok(());
     };
-    let psow = std::env::var_os(PSOW_ENV).is_none_or(|v| v == "1");
+    let psow = std::env::var_os(PSOW_ENV).is_none_or(|value| value == "1");
     let conn = plain(Path::new(&path), psow)?;
     conn.execute("INSERT INTO t VALUES (7)", [])?;
     let mut out = std::io::stdout().lock();
@@ -895,7 +913,8 @@ fn child_holds_the_store() -> TestResult {
 /// starts. [`CYCLES`] times, it opens a default connection, which keeps no
 /// log file, commits a row and closes, removing the `-wal` and the `-shm`.
 #[test]
-#[ignore = "run only as a child of a_tool_that_removes_both_sidecars_while_the_call_runs_never_unsettles_it"]
+#[ignore = "run only as a child of \
+    a_tool_that_removes_both_sidecars_while_the_call_runs_never_unsettles_it"]
 fn child_opens_commits_and_closes() -> TestResult {
     use std::io::Write as _;
     let Some(path) = std::env::var_os(DB_ENV) else {
@@ -905,9 +924,9 @@ fn child_opens_commits_and_closes() -> TestResult {
     writeln!(out, "{READY}")?;
     out.flush()?;
     drop(out);
-    for v in 0..CYCLES {
+    for value in 0..CYCLES {
         let conn = Connection::open(Path::new(&path))?;
-        conn.execute("INSERT INTO t VALUES (?1)", [v])?;
+        conn.execute("INSERT INTO t VALUES (?1)", [value])?;
         drop(conn);
         std::thread::sleep(Duration::from_millis(2));
     }

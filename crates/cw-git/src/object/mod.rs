@@ -1,8 +1,9 @@
 //! Full object ids and typed readers for commits, trees and blob batches.
 
+use std::fmt;
+
 use crate::run::Execution;
 use crate::{Call, Error, Git, Rev};
-use std::fmt;
 
 // Default cap on Git's `ls-tree` output for `Git::entries`.
 const DEFAULT_LISTING_CAP: u64 = 1 << 20;
@@ -15,15 +16,15 @@ const BATCH_OVERHEAD: usize = 64 + 2 + 4 + 20 + 2;
 pub struct ObjectId(String);
 
 impl ObjectId {
+    fn parse(id: &str) -> Option<Self> {
+        (matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| Self(id.to_ascii_lowercase()))
+    }
+
     /// Borrow the full hexadecimal id.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    fn parse(id: &str) -> Option<Self> {
-        (matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then(|| Self(id.to_ascii_lowercase()))
     }
 }
 
@@ -252,30 +253,6 @@ struct Record<'a> {
     size: &'a str,
 }
 
-fn split_record(record: &[u8]) -> Result<Record<'_>, Error> {
-    let unreadable = || Error::Unreadable { call: "ls-tree" };
-    let (meta, name) = split_byte(record, b'\t').ok_or_else(unreadable)?;
-    let mut fields = std::str::from_utf8(meta)
-        .map_err(|_| unreadable())?
-        .split_ascii_whitespace();
-    let (Some(mode), Some(object_type), Some(id), Some(size), None) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    ) else {
-        return Err(unreadable());
-    };
-    Ok(Record {
-        name,
-        mode,
-        object_type,
-        id,
-        size,
-    })
-}
-
 impl Record<'_> {
     fn entry_named(&self, name: &[u8]) -> Result<Entry, Error> {
         let unreadable = || Error::Unreadable { call: "ls-tree" };
@@ -307,6 +284,30 @@ impl Record<'_> {
             size,
         })
     }
+}
+
+fn split_record(record: &[u8]) -> Result<Record<'_>, Error> {
+    let unreadable = || Error::Unreadable { call: "ls-tree" };
+    let (meta, name) = split_byte(record, b'\t').ok_or_else(unreadable)?;
+    let mut fields = std::str::from_utf8(meta)
+        .map_err(|_| unreadable())?
+        .split_ascii_whitespace();
+    let (Some(mode), Some(object_type), Some(id), Some(size), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return Err(unreadable());
+    };
+    Ok(Record {
+        name,
+        mode,
+        object_type,
+        id,
+        size,
+    })
 }
 
 fn listing_entry(record: &[u8], prefix: &str, dir: &str) -> Result<Entry, Error> {

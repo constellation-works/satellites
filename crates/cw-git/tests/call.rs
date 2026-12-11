@@ -318,9 +318,10 @@ fn timeout_applies_per_call_and_the_child_is_reaped() -> TestResult {
     .grace(Duration::from_millis(10));
     let deadline = Duration::from_secs(1);
     let error = git.run(&Call::new("status").deadline(deadline));
-    assert!(
-        matches!(error, Err(Error::TimedOut { call: "status", deadline: actual }) if actual == deadline)
-    );
+    assert!(matches!(
+        error,
+        Err(Error::TimedOut { call: "status", deadline: actual }) if actual == deadline
+    ));
 
     let pid = fs::read_to_string(pid)?;
     let mut ps = Command::new("/bin/ps");

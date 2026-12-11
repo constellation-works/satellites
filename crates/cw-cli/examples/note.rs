@@ -5,12 +5,12 @@
 //! Try:
 //!
 //! ```text
-//! cargo run -p cw-cli --example notes -- --help
-//! cargo run -p cw-cli --example notes -- list
-//! cargo run -p cw-cli --example notes -- list | cat
-//! cargo run -p cw-cli --example notes -- list --format json
-//! cargo run -p cw-cli --example notes -- show n9
-//! NOTES_FORMAT=json cargo run -p cw-cli --example notes -- show n9
+//! cargo run -p cw-cli --example note -- --help
+//! cargo run -p cw-cli --example note -- list
+//! cargo run -p cw-cli --example note -- list | cat
+//! cargo run -p cw-cli --example note -- list --format json
+//! cargo run -p cw-cli --example note -- show n9
+//! NOTES_FORMAT=json cargo run -p cw-cli --example note -- show n9
 //! ```
 
 use clap::{Arg, ArgMatches, Command, value_parser};
@@ -23,14 +23,6 @@ use std::io::Write;
 use std::process::ExitCode;
 
 const APP: &str = "notes";
-
-#[derive(Serialize)]
-struct Note {
-    id: &'static str,
-    title: &'static str,
-    pinned: bool,
-    words: u32,
-}
 
 const NOTES: &[Note] = &[
     Note {
@@ -46,6 +38,19 @@ const NOTES: &[Note] = &[
         words: 7,
     },
 ];
+
+const GROUPS: &[Group<'_>] = &[Group {
+    heading: "Notes",
+    commands: &["list", "show"],
+}];
+
+#[derive(Serialize)]
+struct Note {
+    id: &'static str,
+    title: &'static str,
+    pinned: bool,
+    words: u32,
+}
 
 /// The program's own typed error, translated once with its own codes.
 #[derive(Debug, thiserror::Error)]
@@ -87,11 +92,6 @@ pub fn cli() -> Command {
             ),
         )
 }
-
-const GROUPS: &[Group<'_>] = &[Group {
-    heading: "Notes",
-    commands: &["list", "show"],
-}];
 
 fn main() -> ExitCode {
     let env = Env::capture();

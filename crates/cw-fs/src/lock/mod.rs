@@ -43,21 +43,23 @@
 
 #![expect(
     clippy::disallowed_types,
-    reason = "the lock adapter: Lock owns the File that the OS advisory lock is taken on, and that file is never deleted"
+    reason = "the lock adapter: Lock owns the File that the OS advisory lock is taken on, and that \
+        file is never deleted"
 )]
 
 mod held;
 mod holder;
 
-pub use holder::Holder;
-
-use crate::error::{Error, Result};
-use crate::file::{Access, open_regular};
-use crate::inspect::check_owner_and_mode;
 use std::fs::{File, TryLockError};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use crate::error::{Error, Result};
+use crate::file::{Access, open_regular};
+use crate::inspect::check_owner_and_mode;
+
+pub use holder::Holder;
 
 /// The first pause between attempts while the lock is held elsewhere.
 const FIRST_POLL: Duration = Duration::from_millis(1);
@@ -107,7 +109,9 @@ impl Lock {
     /// times out meanwhile may or may not name this holder.
     pub fn acquire(path: &Path, label: &str, wait: Duration) -> Result<Self> {
         let file = open_regular(path, Access::Lock, "open lock file")?;
-        let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+        let meta = file
+            .metadata()
+            .map_err(|error| Error::io("inspect", path, error))?;
         check_owner_and_mode(path, &meta, "600")?;
         check_single_link(&file, path)?;
         let key = held::Key::of(&file, path)?;
@@ -123,7 +127,7 @@ impl Lock {
         // Fail open: the record is diagnostic, and the lock is already held.
         let holder_error = holder::record(&file, label)
             .err()
-            .map(|e| Error::io("record the holder of", path, e));
+            .map(|error| Error::io("record the holder of", path, error));
         held::insert(key.clone());
         Ok(Self {
             file,
@@ -159,6 +163,7 @@ impl Lock {
 // only by shared reference, so a panic caught mid-use cannot leave it, or the
 // lock, in a broken state that code after the `catch_unwind` could observe.
 impl std::panic::UnwindSafe for Lock {}
+
 impl std::panic::RefUnwindSafe for Lock {}
 
 impl Drop for Lock {
@@ -185,7 +190,7 @@ fn take(file: &File, path: &Path, wait: Duration) -> Result<()> {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(e)) => return Err(Error::io("lock", path, e)),
+            Err(TryLockError::Error(error)) => return Err(Error::io("lock", path, error)),
         }
         let Some(left) = remaining(started, wait) else {
             return Err(timed_out(file, path, started));
@@ -218,7 +223,9 @@ fn timed_out(file: &File, path: &Path, started: Instant) -> Error {
 #[cfg(unix)]
 fn check_single_link(file: &File, path: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
-    let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+    let meta = file
+        .metadata()
+        .map_err(|failure| Error::io("inspect", path, failure))?;
     match meta.nlink() {
         1 => Ok(()),
         links => Err(Error::NotRegular {

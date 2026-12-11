@@ -2,15 +2,16 @@
 //! over standard input and output.
 
 mod info;
-mod tools;
+mod tool_list;
 
-pub use info::ServerInfo;
-pub use tools::Server;
-pub(crate) use tools::Shared;
+use cw_app::Runtime;
 
 use crate::error::Result;
 use crate::tool::Tool;
-use cw_app::Runtime;
+
+pub use info::ServerInfo;
+pub use tool_list::Server;
+pub(crate) use tool_list::Shared;
 
 /// Serve `tools` over standard input and output until the client closes its
 /// input, then return.

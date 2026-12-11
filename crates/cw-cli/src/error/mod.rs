@@ -13,10 +13,10 @@
 mod exit;
 mod render;
 
-pub use exit::{Exit, exit_code};
-
 use cw_base::Kind;
 use std::io;
+
+pub use exit::{Exit, exit_code};
 
 /// Why writing output failed.
 ///
@@ -32,7 +32,11 @@ pub enum Error {
     Encode(#[source] serde_json::Error),
     /// A command's one-line summary is empty or over the limit: the check
     /// a program's test runs ([`crate::help::check_summaries`]).
-    #[error("{} command summaries are empty or over {limit} characters: {}", .violations.len(), .violations.join("; "))]
+    #[error(
+        "{} command summaries are empty or over {limit} characters: {}",
+        .violations.len(),
+        .violations.join("; ")
+    )]
     Summaries {
         /// The limit the summaries were held to.
         limit: usize,

@@ -9,27 +9,24 @@
     reason = "the lock adapter: the held lock keeps the File that the OS advisory lock is taken on"
 )]
 
-use crate::error::{Error, Result};
 use std::cell::RefCell;
 use std::fs::File;
 use std::path::Path;
 
+use crate::error::{Error, Result};
+
 /// Which lock file a lock is on, however the caller spelled its path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Key(Identity);
-
-/// On Unix the file itself (device and inode); elsewhere its absolute path.
-#[cfg(unix)]
-type Identity = (u64, u64);
-#[cfg(not(unix))]
-type Identity = std::path::PathBuf;
 
 impl Key {
     /// The key of the open lock file at `path`.
     #[cfg(unix)]
     pub(super) fn of(file: &File, path: &Path) -> Result<Self> {
         use std::os::unix::fs::MetadataExt as _;
-        let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+        let meta = file
+            .metadata()
+            .map_err(|error| Error::io("inspect", path, error))?;
         Ok(Self((meta.dev(), meta.ino())))
     }
 
@@ -41,6 +38,13 @@ impl Key {
             .map_err(|e| Error::io("resolve", path, e))
     }
 }
+
+/// On Unix the file itself (device and inode); elsewhere its absolute path.
+#[cfg(unix)]
+type Identity = (u64, u64);
+
+#[cfg(not(unix))]
+type Identity = std::path::PathBuf;
 
 thread_local! {
     static HELD: RefCell<Vec<Key>> = const { RefCell::new(Vec::new()) };
@@ -60,7 +64,7 @@ pub(super) fn insert(key: Key) {
 pub(super) fn remove(key: &Key) {
     HELD.with(|held| {
         let mut held = held.borrow_mut();
-        if let Some(at) = held.iter().position(|k| k == key) {
+        if let Some(at) = held.iter().position(|held_key| held_key == key) {
             held.swap_remove(at);
         }
     });

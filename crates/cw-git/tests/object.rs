@@ -79,7 +79,7 @@ fn entries_and_blobs_come_from_the_commit() -> TestResult {
     let docs = git.entries(&id, "docs")?;
     let listed: Vec<_> = docs
         .iter()
-        .map(|e| (e.path.as_slice(), e.kind, e.size))
+        .map(|error| (error.path.as_slice(), error.kind, error.size))
         .collect();
     assert_eq!(
         listed,
@@ -240,12 +240,14 @@ fn missing_objects_are_identified_in_listings_and_batches() -> TestResult {
     let object = git.entries(&id, "docs2")?.remove(0).object;
     let (dir, file) = object.as_str().split_at(2);
     fs::remove_file(repo.root().join(format!(".git/objects/{dir}/{file}")))?;
-    assert!(
-        matches!(git.entries(&id, "docs2"), Err(Error::ObjectMissing { object: missing }) if missing == object)
-    );
-    assert!(
-        matches!(git.blobs(std::slice::from_ref(&object), 0), Err(Error::ObjectMissing { object: missing }) if missing == object)
-    );
+    assert!(matches!(
+        git.entries(&id, "docs2"),
+        Err(Error::ObjectMissing { object: missing }) if missing == object
+    ));
+    assert!(matches!(
+        git.blobs(std::slice::from_ref(&object), 0),
+        Err(Error::ObjectMissing { object: missing }) if missing == object
+    ));
     Ok(())
 }
 
@@ -393,12 +395,14 @@ fn entry_reports_a_missing_link_blob() -> TestResult {
     let link = git.entry(&id, "docs/link")?.ok_or("missing entry")?;
     let (dir, file) = link.object.as_str().split_at(2);
     fs::remove_file(repo.root().join(format!(".git/objects/{dir}/{file}")))?;
-    assert!(
-        matches!(git.entry(&id, "docs/link"), Err(Error::ObjectMissing { object }) if object == link.object)
-    );
-    assert!(
-        matches!(git.entries(&id, "docs"), Err(Error::ObjectMissing { object }) if object == link.object)
-    );
+    assert!(matches!(
+        git.entry(&id, "docs/link"),
+        Err(Error::ObjectMissing { object }) if object == link.object
+    ));
+    assert!(matches!(
+        git.entries(&id, "docs"),
+        Err(Error::ObjectMissing { object }) if object == link.object
+    ));
     Ok(())
 }
 

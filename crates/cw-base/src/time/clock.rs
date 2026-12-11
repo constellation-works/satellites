@@ -1,7 +1,8 @@
 //! A source of the current time that a test can pin.
 
-use super::timestamp::{TimestampError, format_rfc3339};
 use time::OffsetDateTime;
+
+use super::timestamp::{TimestampError, format_rfc3339};
 
 /// Where the current time comes from.
 ///
@@ -10,12 +11,6 @@ use time::OffsetDateTime;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
     source: Source,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Source {
-    System,
-    Fixed(OffsetDateTime),
 }
 
 impl Clock {
@@ -53,4 +48,10 @@ impl Clock {
     pub fn now_rfc3339(&self) -> Result<String, TimestampError> {
         format_rfc3339(self.now())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    System,
+    Fixed(OffsetDateTime),
 }

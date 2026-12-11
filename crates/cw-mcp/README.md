@@ -110,5 +110,5 @@ and handing a session over to a new process: each is one program's own.
 
 ## Example
 
-`cargo run -p cw-mcp --example two_tools` serves `tally_add` and `tally_show` over one
+`cargo run -p cw-mcp --example tool_pair` serves `tally_add` and `tally_show` over one
 in-memory tally, both through `cw_app::exec`.

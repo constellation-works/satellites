@@ -1,13 +1,14 @@
 //! The log file: appended under its own lock, read within a cap.
 
-use super::line::{DecodedLine, Phase, Record, Status, TailScope, decode, encode, newest_format};
-use crate::error::Error;
-use crate::error::Result;
 use cw_fs::{Cap, Lock};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use super::line::{DecodedLine, Phase, Record, Status, TailScope, decode, encode, newest_format};
+use crate::error::Error;
+use crate::error::Result;
 
 /// The audit log's name under the data directory.
 pub const FILE: &str = "audit.jsonl";
@@ -106,7 +107,7 @@ impl AuditLog {
             // A torn last line (a crash or short write mid-append) is closed,
             // so this record starts a line of its own instead of being
             // joined to it.
-            if tail.last().is_some_and(|&b| b != b'\n') {
+            if tail.last().is_some_and(|&byte| byte != b'\n') {
                 bytes.push(b'\n');
             }
         }
@@ -139,13 +140,13 @@ impl AuditLog {
             return Ok(Vec::new());
         }
         let bytes = cw_fs::read(&path, cap)?;
-        let whole = match bytes.iter().rposition(|&b| b == b'\n') {
+        let whole = match bytes.iter().rposition(|&byte| byte == b'\n') {
             Some(end) => &bytes[..=end],
             None => &[][..],
         };
         let mut records = Vec::new();
         let mut starts = HashMap::new();
-        for (index, line) in whole.split(|&b| b == b'\n').enumerate() {
+        for (index, line) in whole.split(|&byte| byte == b'\n').enumerate() {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }

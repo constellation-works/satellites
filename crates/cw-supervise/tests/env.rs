@@ -14,13 +14,14 @@ use cw_supervise::{End, Run};
 use std::ffi::OsString;
 use std::process::Command;
 use std::time::Duration;
+
 use support::TestResult;
 
 /// What `/usr/bin/env` prints when run with `command`'s environment, as
 /// sorted lines.
 fn child_env(command: Command) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let outcome = Run::new(command, Duration::from_secs(10)).run()?;
-    if !matches!(outcome.end, End::Exited(s) if s.success()) {
+    if !matches!(outcome.end, End::Exited(status) if status.success()) {
         return Err(format!("env failed: {outcome:?}").into());
     }
     let mut lines: Vec<String> = String::from_utf8(outcome.stdout.bytes)?

@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// How many times any tool function ran.
-pub type Calls = Arc<AtomicUsize>;
-
 /// The code a panicked tool is reported with.
 pub const PANIC_CODE: &str = "fixture_panicked";
+
+/// How many times any tool function ran.
+pub type Calls = Arc<AtomicUsize>;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct EchoInput {

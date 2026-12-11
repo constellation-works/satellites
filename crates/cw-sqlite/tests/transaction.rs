@@ -7,19 +7,17 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "transaction fixture: reads the variable that names the database a held-write child uses, the one fact the child needs"
+    reason = "transaction fixture: reads the variable that names the database a held-write child \
+        uses, the one fact the child needs"
 )]
+
+mod child;
 
 use cw_base::Kind;
 use cw_sqlite::{Db, Error, Step};
 use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-mod child;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-type Boxed = Box<dyn std::error::Error>;
 
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;")];
 
@@ -33,6 +31,10 @@ const READY: &str = "cw-sqlite-test-child-holds-a-write";
 /// How long the second writer waits for a lock that will not be released.
 const SHORT_WAIT: Duration = Duration::from_millis(300);
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+type Boxed = Box<dyn std::error::Error>;
+
 fn values(db: &Db) -> Result<Vec<i64>, Boxed> {
     let reader = db.read()?;
     let mut statement = reader.prepare("SELECT v FROM t ORDER BY v")?;
@@ -42,9 +44,9 @@ fn values(db: &Db) -> Result<Vec<i64>, Boxed> {
     Ok(rows)
 }
 
-fn insert(db: &Db, v: i64) -> Result<(), Boxed> {
+fn insert(db: &Db, value: i64) -> Result<(), Boxed> {
     db.write(|tx| {
-        tx.execute("INSERT INTO t VALUES (?1)", [v])?;
+        tx.execute("INSERT INTO t VALUES (?1)", [value])?;
         Ok(())
     })
 }

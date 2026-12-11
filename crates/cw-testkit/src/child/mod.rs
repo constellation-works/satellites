@@ -10,6 +10,7 @@ use crate::root::PATH_SEPARATOR;
 /// on a child's `PATH`, so a test can still run `sh`, `env` or `git`.
 #[cfg(unix)]
 const SYSTEM_PATH: &[&str] = &["/usr/bin", "/bin"];
+
 #[cfg(not(unix))]
 const SYSTEM_PATH: &[&str] = &[];
 

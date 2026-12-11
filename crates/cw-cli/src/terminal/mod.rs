@@ -19,11 +19,11 @@
 mod format;
 mod probe;
 
-pub use format::{Format, Mode};
-pub use probe::Probe;
-
 use cw_app::Env;
 use cw_app::env::{CLICOLOR_FORCE, COLUMNS};
+
+pub use format::{Format, Mode};
+pub use probe::Probe;
 
 /// The decision, made once per invocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

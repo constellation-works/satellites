@@ -20,20 +20,26 @@
 //! page number is zero or whose checksum does not continue the chain, and
 //! counts only transactions whose commit frame it reached.
 
-use super::deadline::Deadline;
 use std::io::{self, Read};
+
+use super::deadline::Deadline;
 
 /// The log header's size in bytes.
 pub(crate) const HEADER_LEN: usize = 32;
+
 /// A frame header's size in bytes.
 const FRAME_HEADER_LEN: usize = 24;
+
 /// The magic number, less its low bit, which says the checksum byte order.
 const MAGIC: u32 = 0x377f_0682;
+
 /// The one log format version SQLite writes and reads.
 const FORMAT_VERSION: u32 = 3_007_000;
+
 /// Where `user_version` sits in the first page: the database header's bytes
 /// 60 to 63, big-endian.
 const USER_VERSION_AT: usize = 60;
+
 /// How many frames the walk reads between looks at the deadline.
 const FRAMES_PER_DEADLINE_LOOK: u32 = 1024;
 
@@ -60,6 +66,19 @@ pub(crate) struct Chain {
     salts: [u8; 8],
     /// The header's checksum, where the frames' running checksum starts.
     checksum: (u32, u32),
+}
+
+/// The versions the committed copies of the first page in one run of the log
+/// record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Versions {
+    /// The last committed first-page version before the log's final
+    /// transaction: the version every reader of this log sees at least.
+    pub(crate) before_final: Option<u32>,
+    /// The last committed first-page version in the whole log, the final
+    /// transaction's included: the most a reader can see, now or after a
+    /// recovery.
+    pub(crate) last: Option<u32>,
 }
 
 /// Parse the log header `bytes` (all that could be read of the first
@@ -91,19 +110,6 @@ pub(crate) fn header(bytes: &[u8]) -> Header {
         salts,
         checksum,
     })
-}
-
-/// The versions the committed copies of the first page in one run of the log
-/// record.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Versions {
-    /// The last committed first-page version before the log's final
-    /// transaction: the version every reader of this log sees at least.
-    pub(crate) before_final: Option<u32>,
-    /// The last committed first-page version in the whole log, the final
-    /// transaction's included: the most a reader can see, now or after a
-    /// recovery.
-    pub(crate) last: Option<u32>,
 }
 
 /// Walk the frames after a valid header, from `log` positioned just past it.
@@ -191,8 +197,8 @@ pub(crate) fn walk(
 fn read_whole(log: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
     match log.read_exact(buf) {
         Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(e),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -227,8 +233,9 @@ fn checksum(big_endian: bool, data: &[u8], start: (u32, u32)) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::Duration;
+
+    use super::*;
 
     const PAGE: usize = 512;
 

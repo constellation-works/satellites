@@ -25,27 +25,100 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "the preflight looks at the database, its -journal and its -wal by name, without opening them, so it can tell whether they changed while it read"
+    reason = "the preflight looks at the database, its -journal and its -wal by name, without \
+        opening them, so it can tell whether they changed while it read"
 )]
 #![expect(
     clippy::disallowed_types,
-    reason = "the preflight opens the -wal itself, read-only and without following a link, to walk its frames; SQLite holds no lock on that file, so closing the descriptor drops none"
+    reason = "the preflight opens the -wal itself, read-only and without following a link, to walk \
+        its frames; SQLite holds no lock on that file, so closing the descriptor drops none"
 )]
 
-use super::deadline::Deadline;
-use super::files::sidecar;
-use super::reader::main_file_version;
-use super::wal::{self, HEADER_LEN, Header, Versions};
-use super::{inspect, resolve};
-use crate::error::{Error, Result, preflight_busy, unknown_wal_version};
-use crate::migration::Step;
 use std::fs::{File, Metadata};
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 use std::time::SystemTime;
 
+use super::deadline::Deadline;
+use super::file::sidecar;
+use super::reader::main_file_version;
+use super::wal::{self, HEADER_LEN, Header, Versions};
+use super::{inspect, resolve};
+use crate::error::{Error, Result, preflight_busy, unknown_wal_version};
+use crate::migration::Step;
+
 /// How many bytes the walk reads from the log at a time: its fixed buffer.
 const READ_BUFFER: usize = 64 * 1024;
+
+/// What one bracketed read showed.
+enum Seen {
+    /// The two looks agreed: the call's answer.
+    Settled(Result<()>),
+    /// The files changed while they were read: look again.
+    Changed,
+}
+
+/// What a walk of the log found.
+enum Walked {
+    /// The versions its committed frames record (none for no log).
+    Frames(Versions),
+    /// The log is in a format version this build does not know.
+    UnknownVersion(u32),
+    /// The deadline passed before the walk finished.
+    OutOfTime,
+}
+
+/// One look at the files beside the database. Two that agree bracket a read
+/// that saw one state of them.
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    /// Whether a `-journal` is there.
+    journal: bool,
+    /// The main file.
+    main: Option<Stamp>,
+    /// The `-wal`: its identity and the header bytes it starts with.
+    wal: Option<(FileId, Vec<u8>)>,
+    /// The format version of a `-wal` whose valid header this build does
+    /// not know.
+    unknown_version: Option<u32>,
+}
+
+/// A file's identity, size and modification time.
+#[derive(Debug, PartialEq, Eq)]
+struct Stamp {
+    id: FileId,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+/// The open `-wal` of a look, positioned past its header, with the chain its
+/// header starts (`None` when it holds no frames).
+type OpenLog = (Option<wal::Chain>, File);
+
+/// What names one file: device and inode on Unix, its creation time where there is no inode.
+#[cfg(unix)]
+type FileKey = (u64, u64);
+
+/// What names one file: device and inode on Unix, its creation time where there is no inode.
+#[cfg(not(unix))]
+type FileKey = Option<SystemTime>;
+
+/// Which file a name led to.
+#[derive(Debug, PartialEq, Eq)]
+struct FileId(FileKey);
+
+impl FileId {
+    #[cfg(unix)]
+    fn of(meta: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self((meta.dev(), meta.ino()))
+    }
+
+    #[cfg(not(unix))]
+    fn of(meta: &Metadata) -> Self {
+        Self(meta.created().ok())
+    }
+}
 
 /// [`crate::Db::preflight`] for the database at `path` with `migrations`.
 pub(crate) fn preflight(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<()> {
@@ -61,14 +134,6 @@ pub(crate) fn preflight(path: &Path, migrations: &[Step], deadline: Deadline) ->
         }
         attempt = attempt.saturating_add(1);
     }
-}
-
-/// What one bracketed read showed.
-enum Seen {
-    /// The two looks agreed: the call's answer.
-    Settled(Result<()>),
-    /// The files changed while they were read: look again.
-    Changed,
 }
 
 /// One bracketed read of the database at `real`, the resolved `path`.
@@ -114,7 +179,7 @@ fn once(path: &Path, real: &Path, supported: u32, deadline: Deadline) -> Result<
     };
     let main = match main {
         Ok(version) => version,
-        Err(e) => return Ok(Seen::Settled(Err(e))),
+        Err(error) => return Ok(Seen::Settled(Err(error))),
     };
     let versions = match walked {
         Walked::Frames(versions) => versions,
@@ -158,16 +223,6 @@ fn decide(path: &Path, main: u32, versions: Versions, supported: u32) -> Result<
     Ok(())
 }
 
-/// What a walk of the log found.
-enum Walked {
-    /// The versions its committed frames record (none for no log).
-    Frames(Versions),
-    /// The log is in a format version this build does not know.
-    UnknownVersion(u32),
-    /// The deadline passed before the walk finished.
-    OutOfTime,
-}
-
 /// Walk the log `file`, positioned past its header, whose header said
 /// `chain`.
 fn walk(real: &Path, chain: Option<wal::Chain>, file: File, deadline: Deadline) -> Result<Walked> {
@@ -193,33 +248,6 @@ fn locked(path: &Path) -> Error {
         source: preflight_busy(),
     }
 }
-
-/// One look at the files beside the database. Two that agree bracket a read
-/// that saw one state of them.
-#[derive(Debug, PartialEq, Eq)]
-struct Look {
-    /// Whether a `-journal` is there.
-    journal: bool,
-    /// The main file.
-    main: Option<Stamp>,
-    /// The `-wal`: its identity and the header bytes it starts with.
-    wal: Option<(FileId, Vec<u8>)>,
-    /// The format version of a `-wal` whose valid header this build does
-    /// not know.
-    unknown_version: Option<u32>,
-}
-
-/// A file's identity, size and modification time.
-#[derive(Debug, PartialEq, Eq)]
-struct Stamp {
-    id: FileId,
-    len: u64,
-    modified: Option<SystemTime>,
-}
-
-/// The open `-wal` of a look, positioned past its header, with the chain its
-/// header starts (`None` when it holds no frames).
-type OpenLog = (Option<wal::Chain>, File);
 
 /// Look at the files beside the database at `real`, and keep the `-wal` open
 /// for the walk.
@@ -279,7 +307,7 @@ fn read_header(file: &mut File) -> io::Result<Vec<u8>> {
 fn stat(path: &Path) -> Result<Option<Metadata>> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::File(cw_fs::Error::Io {
             action: "inspect",
             path: path.to_path_buf(),
@@ -300,8 +328,8 @@ fn open_log(path: &Path) -> Result<Option<(File, FileId)>> {
     };
     let file = match open_read_only(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_error(e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
     };
     let meta = file.metadata().map_err(io_error)?;
     if !meta.is_file() {
@@ -329,29 +357,4 @@ fn open_read_only(path: &Path) -> io::Result<File> {
 #[cfg(not(unix))]
 fn open_read_only(path: &Path) -> io::Result<File> {
     File::open(path)
-}
-
-/// Which file a name led to: device and inode on Unix.
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-struct FileId(u64, u64);
-
-#[cfg(unix)]
-impl FileId {
-    fn of(meta: &Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-        Self(meta.dev(), meta.ino())
-    }
-}
-
-/// Which file a name led to: its creation time where there is no inode.
-#[cfg(not(unix))]
-#[derive(Debug, PartialEq, Eq)]
-struct FileId(Option<SystemTime>);
-
-#[cfg(not(unix))]
-impl FileId {
-    fn of(meta: &Metadata) -> Self {
-        Self(meta.created().ok())
-    }
 }

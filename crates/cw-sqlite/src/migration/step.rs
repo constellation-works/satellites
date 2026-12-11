@@ -36,15 +36,6 @@ pub struct Step {
     checkpoint_truncate_before: bool,
 }
 
-/// What a step runs.
-#[derive(Clone, Copy)]
-pub(crate) enum Body {
-    /// A batch of SQL statements.
-    Sql(&'static str),
-    /// A function over the step's transaction.
-    Function(fn(&Transaction<'_>) -> rusqlite::Result<()>),
-}
-
 impl Step {
     /// A step that runs `sql`, one or more statements, as a batch.
     #[must_use]
@@ -67,6 +58,26 @@ impl Step {
         }
     }
 
+    /// Whether this step runs with `foreign_keys` off.
+    #[must_use]
+    pub const fn runs_with_foreign_keys_off(&self) -> bool {
+        self.foreign_keys_off
+    }
+
+    /// Whether this step runs a WAL `TRUNCATE` checkpoint barrier before its
+    /// transaction begins.
+    #[must_use]
+    pub const fn runs_checkpoint_truncate_before(&self) -> bool {
+        self.checkpoint_truncate_before
+    }
+
+    pub(crate) fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        match self.body {
+            Body::Sql(sql) => tx.execute_batch(sql),
+            Body::Function(apply) => apply(tx),
+        }
+    }
+
     /// Run this step with `foreign_keys` off, for a step that rebuilds a
     /// table others reference. SQLite ignores the pragma inside a
     /// transaction, so it is turned off before the step's transaction begins
@@ -78,12 +89,6 @@ impl Step {
             foreign_keys_off: true,
             ..self
         }
-    }
-
-    /// Whether this step runs with `foreign_keys` off.
-    #[must_use]
-    pub const fn runs_with_foreign_keys_off(&self) -> bool {
-        self.foreign_keys_off
     }
 
     /// Run `PRAGMA wal_checkpoint(TRUNCATE)` outside any transaction before
@@ -100,20 +105,6 @@ impl Step {
         Self {
             checkpoint_truncate_before: true,
             ..self
-        }
-    }
-
-    /// Whether this step runs a WAL `TRUNCATE` checkpoint barrier before its
-    /// transaction begins.
-    #[must_use]
-    pub const fn runs_checkpoint_truncate_before(&self) -> bool {
-        self.checkpoint_truncate_before
-    }
-
-    pub(crate) fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
-        match self.body {
-            Body::Sql(sql) => tx.execute_batch(sql),
-            Body::Function(apply) => apply(tx),
         }
     }
 }
@@ -133,4 +124,13 @@ impl fmt::Debug for Step {
             )
             .finish()
     }
+}
+
+/// What a step runs.
+#[derive(Clone, Copy)]
+pub(crate) enum Body {
+    /// A batch of SQL statements.
+    Sql(&'static str),
+    /// A function over the step's transaction.
+    Function(fn(&Transaction<'_>) -> rusqlite::Result<()>),
 }

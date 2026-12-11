@@ -21,17 +21,12 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "env Allow apply reads this process environment to build a child environment; a caller holding a snapshot uses apply_from"
+    reason = "env Allow apply reads this process environment to build a child environment; a \
+        caller holding a snapshot uses apply_from"
 )]
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
-
-/// Clear `command`'s environment, then copy each variable in `names` that is
-/// set in this process. A name that is not set is skipped.
-pub fn allow(command: &mut Command, names: &[&str]) {
-    Allow::names(names).apply(command);
-}
 
 /// Which variables a child may have: named ones, and those with a prefix to
 /// pass, never those with a prefix to deny.
@@ -53,23 +48,13 @@ impl Allow {
         S: AsRef<OsStr>,
     {
         Self {
-            names: names.into_iter().map(|n| n.as_ref().to_owned()).collect(),
+            names: names
+                .into_iter()
+                .map(|name| name.as_ref().to_owned())
+                .collect(),
             pass: Vec::new(),
             deny: Vec::new(),
         }
-    }
-
-    /// Also pass every variable whose name starts with `prefix`.
-    pub fn prefix(mut self, prefix: impl AsRef<OsStr>) -> Self {
-        self.pass.push(prefix.as_ref().to_owned());
-        self
-    }
-
-    /// Never pass a variable whose name starts with `prefix`, even a named
-    /// one: a tool's own override variables stay out of its children.
-    pub fn deny_prefix(mut self, prefix: impl AsRef<OsStr>) -> Self {
-        self.deny.push(prefix.as_ref().to_owned());
-        self
     }
 
     /// Clear `command`'s environment and copy the allowed variables from
@@ -100,6 +85,25 @@ impl Allow {
         if self.deny.iter().any(starts) {
             return false;
         }
-        self.names.iter().any(|n| n == name) || self.pass.iter().any(starts)
+        self.names.iter().any(|listed| listed == name) || self.pass.iter().any(starts)
     }
+
+    /// Also pass every variable whose name starts with `prefix`.
+    pub fn prefix(mut self, prefix: impl AsRef<OsStr>) -> Self {
+        self.pass.push(prefix.as_ref().to_owned());
+        self
+    }
+
+    /// Never pass a variable whose name starts with `prefix`, even a named
+    /// one: a tool's own override variables stay out of its children.
+    pub fn deny_prefix(mut self, prefix: impl AsRef<OsStr>) -> Self {
+        self.deny.push(prefix.as_ref().to_owned());
+        self
+    }
+}
+
+/// Clear `command`'s environment, then copy each variable in `names` that is
+/// set in this process. A name that is not set is skipped.
+pub fn allow(command: &mut Command, names: &[&str]) {
+    Allow::names(names).apply(command);
 }

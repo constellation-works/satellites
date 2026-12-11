@@ -1,33 +1,18 @@
 //! A server built from a checked tool list.
 
-use super::info::ServerInfo;
-use crate::error::{Error, Result};
-use crate::tool::Tool;
 use cw_app::Runtime;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use super::info::ServerInfo;
+use crate::error::{Error, Result};
+use crate::tool::Tool;
+
 /// A server ready to serve: its [`ServerInfo`], the program's [`Runtime`]
 /// and a tool list checked once, when it is built.
 pub struct Server<S> {
     pub(crate) shared: Arc<Shared<S>>,
-}
-
-/// What every connection's handler reads.
-pub(crate) struct Shared<S> {
-    pub(crate) info: ServerInfo,
-    pub(crate) runtime: Runtime<S>,
-    /// The tools in the order they were given, which `tools/list` keeps.
-    pub(crate) tools: Vec<Tool<S>>,
-    index: BTreeMap<String, usize>,
-}
-
-impl<S> Shared<S> {
-    /// The tool a call names.
-    pub(crate) fn tool(&self, name: &str) -> Option<&Tool<S>> {
-        self.index.get(name).and_then(|&at| self.tools.get(at))
-    }
 }
 
 impl<S: Send + Sync + 'static> Server<S> {
@@ -101,5 +86,21 @@ impl<S> fmt::Debug for Server<S> {
             .field("info", &self.shared.info)
             .field("tools", &self.shared.tools)
             .finish_non_exhaustive()
+    }
+}
+
+/// What every connection's handler reads.
+pub(crate) struct Shared<S> {
+    pub(crate) info: ServerInfo,
+    pub(crate) runtime: Runtime<S>,
+    /// The tools in the order they were given, which `tools/list` keeps.
+    pub(crate) tools: Vec<Tool<S>>,
+    index: BTreeMap<String, usize>,
+}
+
+impl<S> Shared<S> {
+    /// The tool a call names.
+    pub(crate) fn tool(&self, name: &str) -> Option<&Tool<S>> {
+        self.index.get(name).and_then(|&at| self.tools.get(at))
     }
 }

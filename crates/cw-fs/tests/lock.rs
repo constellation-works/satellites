@@ -5,20 +5,65 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "lock fixture: holds the lock from a live child process and stages raw lock files and modes across processes"
+    reason = "lock fixture: holds the lock from a live child process and stages raw lock files and \
+        modes across processes"
 )]
 #![expect(
     clippy::disallowed_types,
-    reason = "lock fixture: creates a raw file with OpenOptions to stage the state the lock must handle"
+    reason = "lock fixture: creates a raw file with OpenOptions to stage the state the lock must \
+        handle"
 )]
+
+#[cfg(unix)]
+mod unix {
+    use cw_fs::{EntryKind, Error, Lock};
+    use std::time::Duration;
+
+    use super::TestResult;
+
+    #[test]
+    fn a_lock_file_that_is_a_symlink_is_refused() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("precious");
+        std::fs::write(&target, b"keep")?;
+        let path = dir.path().join(".lock");
+        std::os::unix::fs::symlink(&target, &path)?;
+        let err = Lock::acquire(&path, "t", Duration::ZERO)
+            .err()
+            .ok_or("a linked lock was taken")?;
+        assert!(matches!(err, Error::Symlink { .. }), "got {err:?}");
+        assert_eq!(std::fs::read(&target)?, b"keep");
+        Ok(())
+    }
+
+    #[test]
+    fn a_lock_file_with_a_second_hard_link_is_refused() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(".lock");
+        drop(Lock::acquire(&path, "t", Duration::ZERO)?);
+        std::fs::hard_link(&path, dir.path().join("alias"))?;
+        let err = Lock::acquire(&path, "t", Duration::ZERO)
+            .err()
+            .ok_or("a hard-linked lock was taken")?;
+        assert!(
+            matches!(
+                err,
+                Error::NotRegular {
+                    found: EntryKind::HardLinked { links: 2 },
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        Ok(())
+    }
+}
 
 use cw_fs::{Error, Holder, Lock, Result as FsResult};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Set on a child this file starts, naming the lock file it is to hold.
 const HOLD_ENV: &str = "CW_FS_TEST_HOLD_LOCK";
@@ -39,6 +84,30 @@ const _: () = {
     unwind_safe::<Lock>();
 };
 
+/// How long the parent waits for the child to take the lock, or to exit.
+const CHILD_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Set on the child [`a_lock_whose_holder_record_cannot_be_written_is_still_acquired`]
+/// starts, which runs with no room to write any file.
+#[cfg(unix)]
+const NO_ROOM_ENV: &str = "CW_FS_TEST_NO_ROOM_FOR_THE_RECORD";
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A child process holding a lock. Dropping it, on any path out of a test
+/// (a panic included), kills the child and reaps it.
+struct HeldByChild {
+    child: Child,
+}
+
+impl Drop for HeldByChild {
+    fn drop(&mut self) {
+        // Both fail harmlessly when the child was already reaped.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Not a test: the body of the child process [`hold_in_child`] starts. It
 /// takes the lock, says so on stdout, and holds it until stdin closes.
 #[test]
@@ -54,23 +123,6 @@ fn child_holds_the_lock_until_stdin_closes() -> TestResult {
     let mut line = String::new();
     while std::io::stdin().read_line(&mut line)? > 0 {}
     Ok(())
-}
-
-/// How long the parent waits for the child to take the lock, or to exit.
-const CHILD_DEADLINE: Duration = Duration::from_secs(10);
-
-/// A child process holding a lock. Dropping it, on any path out of a test
-/// (a panic included), kills the child and reaps it.
-struct HeldByChild {
-    child: Child,
-}
-
-impl Drop for HeldByChild {
-    fn drop(&mut self) {
-        // Both fail harmlessly when the child was already reaped.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// A child process holding the lock at `path`, once it says so within
@@ -225,7 +277,10 @@ fn a_second_thread_of_the_same_process_waits() -> TestResult {
     let (result, waited) = result;
     let err = result.err().ok_or("the second thread took a held lock")?;
     assert!(
-        matches!(&err, Error::Locked { holder: Some(h), .. } if h.label == "first thread"),
+        matches!(
+            &err,
+            Error::Locked { holder: Some(recorded), .. } if recorded.label == "first thread"
+        ),
         "got {err:?}"
     );
     assert!(waited >= SHORT_WAIT, "gave up after {waited:?}");
@@ -348,17 +403,13 @@ fn a_record_without_a_start_time_is_not_named_on_linux() -> TestResult {
     Ok(())
 }
 
-/// Set on the child [`a_lock_whose_holder_record_cannot_be_written_is_still_acquired`]
-/// starts, which runs with no room to write any file.
-#[cfg(unix)]
-const NO_ROOM_ENV: &str = "CW_FS_TEST_NO_ROOM_FOR_THE_RECORD";
-
 /// Not a test: the body of that child. Every file write fails there (the
 /// file-size limit is 0 and `SIGXFSZ` is ignored), so the lock is taken but
 /// its holder record cannot be written.
 #[cfg(unix)]
 #[test]
-#[ignore = "run only as the child of a_lock_whose_holder_record_cannot_be_written_is_still_acquired"]
+#[ignore = "run only as the child of \
+    a_lock_whose_holder_record_cannot_be_written_is_still_acquired"]
 fn child_acquires_with_no_room_for_the_record() -> TestResult {
     if std::env::var_os(NO_ROOM_ENV).is_none() {
         return Ok(());
@@ -412,48 +463,4 @@ fn a_lock_whose_holder_record_cannot_be_written_is_still_acquired() -> TestResul
     // The filter matched and the child's assertions ran.
     assert!(out.contains("1 passed"), "the child ran no test: {out}");
     Ok(())
-}
-
-#[cfg(unix)]
-mod unix {
-    use super::TestResult;
-    use cw_fs::{EntryKind, Error, Lock};
-    use std::time::Duration;
-
-    #[test]
-    fn a_lock_file_that_is_a_symlink_is_refused() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let target = dir.path().join("precious");
-        std::fs::write(&target, b"keep")?;
-        let path = dir.path().join(".lock");
-        std::os::unix::fs::symlink(&target, &path)?;
-        let err = Lock::acquire(&path, "t", Duration::ZERO)
-            .err()
-            .ok_or("a linked lock was taken")?;
-        assert!(matches!(err, Error::Symlink { .. }), "got {err:?}");
-        assert_eq!(std::fs::read(&target)?, b"keep");
-        Ok(())
-    }
-
-    #[test]
-    fn a_lock_file_with_a_second_hard_link_is_refused() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join(".lock");
-        drop(Lock::acquire(&path, "t", Duration::ZERO)?);
-        std::fs::hard_link(&path, dir.path().join("alias"))?;
-        let err = Lock::acquire(&path, "t", Duration::ZERO)
-            .err()
-            .ok_or("a hard-linked lock was taken")?;
-        assert!(
-            matches!(
-                err,
-                Error::NotRegular {
-                    found: EntryKind::HardLinked { links: 2 },
-                    ..
-                }
-            ),
-            "got {err:?}"
-        );
-        Ok(())
-    }
 }

@@ -1,9 +1,10 @@
 //! The sealed and operator environments for Git children.
 
-use crate::call::PathMode;
 use cw_supervise::env::Allow;
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
+
+use crate::call::PathMode;
 
 // Git's rev-parse --local-env-vars list, plus the ref namespace.
 const REPOSITORY_VARS: [&str; 16] = [

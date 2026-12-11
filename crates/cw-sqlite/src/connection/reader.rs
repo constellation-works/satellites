@@ -1,15 +1,16 @@
 //! Opening a read-only connection.
 
-use super::deadline::Deadline;
-use super::files::{directory_writable, is_empty_file, missing_sidecars, sidecar, wal_has_content};
-use super::{get_pragma, inspect, resolve, set_pragma};
-use crate::error::{Error, Result, is_wal_unreadable};
-use crate::migration;
-use crate::migration::Step;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use std::ops::Deref;
 use std::path::Path;
+
+use super::deadline::Deadline;
+use super::file::{directory_writable, is_empty_file, missing_sidecars, sidecar, wal_has_content};
+use super::{get_pragma, inspect, resolve, set_pragma};
+use crate::error::{Error, Result, is_wal_unreadable};
+use crate::migration;
+use crate::migration::Step;
 
 /// A read-only, `query_only` connection, from [`crate::Db::read`] or the
 /// strict [`crate::Db::read_strict`]. It dereferences to the [`Connection`].
@@ -70,6 +71,34 @@ impl Deref for Reader {
     }
 }
 
+/// How a reader opens the database.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    /// Read-only, with the `-shm` index opened read-only too.
+    ReadOnlyIndex,
+    /// Read-only, with the `-shm` index shared, so SQLite may create it.
+    SharedIndex,
+    /// The main file alone, `immutable=1`.
+    Immutable,
+}
+
+/// Why one attempt to open a reader failed.
+enum Attempt {
+    /// SQLite could not open or recover the WAL read-only.
+    WalUnreadable(rusqlite::Error),
+    /// Anything else.
+    Failed(Error),
+}
+
+impl Attempt {
+    fn into_error(self, path: &Path) -> Error {
+        match self {
+            Self::WalUnreadable(error) => Error::sqlite("read", path, error),
+            Self::Failed(error) => error,
+        }
+    }
+}
+
 /// A [`Reader`] on the database at `path`, refused when it is missing, holds
 /// nothing yet, or a newer build migrated it.
 ///
@@ -115,12 +144,12 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
     let reader =
         open_as(path, &real, migrations, deadline, Open::ReadOnlyIndex).map_err(|attempt| {
             match attempt {
-                Attempt::WalUnreadable(e) => Error::WalUnavailable {
+                Attempt::WalUnreadable(error) => Error::WalUnavailable {
                     path: path.to_path_buf(),
                     missing: Vec::new(),
-                    source: Some(e),
+                    source: Some(error),
                 },
-                Attempt::Failed(e) => e,
+                Attempt::Failed(error) => error,
             }
         })?;
     refuse_if_empty(path, reader)
@@ -130,7 +159,8 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
 /// in its own snapshot.
 fn refuse_if_empty(path: &Path, reader: Reader) -> Result<Reader> {
     if reader.version == 0
-        && holds_nothing(&reader.conn).map_err(|e| Error::sqlite("read the schema of", path, e))?
+        && holds_nothing(&reader.conn)
+            .map_err(|error| Error::sqlite("read the schema of", path, error))?
     {
         return Err(Error::Missing {
             path: path.to_path_buf(),
@@ -190,41 +220,13 @@ pub(crate) fn open_resolved(
         };
     }
     match open(Open::ReadOnlyIndex) {
-        Err(Attempt::WalUnreadable(e)) => {
+        Err(Attempt::WalUnreadable(error)) => {
             if wal_has_content(real)? {
-                return Err(Error::sqlite("read the write-ahead log of", path, e));
+                return Err(Error::sqlite("read the write-ahead log of", path, error));
             }
             open(Open::Immutable).map_err(fail)
         }
         result => result.map_err(fail),
-    }
-}
-
-/// How a reader opens the database.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Open {
-    /// Read-only, with the `-shm` index opened read-only too.
-    ReadOnlyIndex,
-    /// Read-only, with the `-shm` index shared, so SQLite may create it.
-    SharedIndex,
-    /// The main file alone, `immutable=1`.
-    Immutable,
-}
-
-/// Why one attempt to open a reader failed.
-enum Attempt {
-    /// SQLite could not open or recover the WAL read-only.
-    WalUnreadable(rusqlite::Error),
-    /// Anything else.
-    Failed(Error),
-}
-
-impl Attempt {
-    fn into_error(self, path: &Path) -> Error {
-        match self {
-            Self::WalUnreadable(e) => Error::sqlite("read", path, e),
-            Self::Failed(e) => e,
-        }
     }
 }
 
@@ -240,11 +242,11 @@ fn open_as(
     // Only the main file alone has no fallback; see `open_resolved`.
     let may_fall_back = how != Open::Immutable;
     let sqlite = |action| {
-        move |e: rusqlite::Error| {
-            if may_fall_back && is_wal_unreadable(&e) {
-                Attempt::WalUnreadable(e)
+        move |error: rusqlite::Error| {
+            if may_fall_back && is_wal_unreadable(&error) {
+                Attempt::WalUnreadable(error)
             } else {
-                Attempt::Failed(Error::sqlite(action, path, e))
+                Attempt::Failed(Error::sqlite(action, path, error))
             }
         }
     };
@@ -292,7 +294,7 @@ fn open_as(
 /// The file is never opened outside SQLite: closing such a descriptor would
 /// drop the POSIX locks of every SQLite connection to it in this process.
 pub(crate) fn main_file_version(path: &Path, real: &Path) -> Result<u32> {
-    let sqlite = |action| move |e: rusqlite::Error| Error::sqlite(action, path, e);
+    let sqlite = |action| move |error: rusqlite::Error| Error::sqlite(action, path, error);
     let conn = Connection::open_with_flags(
         format!("file:{}?immutable=1", uri_path(real)),
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -310,12 +312,12 @@ fn uri_path(path: &Path) -> String {
     let mut out = String::new();
     // `resolve` refused a path that is not UTF-8, as given or resolved, so
     // nothing is lost here.
-    for c in path.to_string_lossy().chars() {
-        match c {
+    for character in path.to_string_lossy().chars() {
+        match character {
             '%' => out.push_str("%25"),
             '?' => out.push_str("%3f"),
             '#' => out.push_str("%23"),
-            _ => out.push(c),
+            _ => out.push(character),
         }
     }
     out

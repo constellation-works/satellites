@@ -1,19 +1,20 @@
 //! Instruction IDs on the audit's started and outcome lines.
 
+use cw_app::audit::{FORMAT, TARGET_MAX_LEN, TARGET_PLACEHOLDER};
 use cw_app::{
-    App, AuditLog, AuditMeta, Cap, Ctx, Item, Origin, Record, Runtime, Status, Surface,
-    audit::{FORMAT, TARGET_MAX_LEN, TARGET_PLACEHOLDER},
-    exec,
+    App, AuditLog, AuditMeta, Cap, Ctx, Item, Origin, Record, Runtime, Status, Surface, exec,
 };
 use cw_base::{Error, Kind};
 use serde_json::Value;
 use std::time::Duration;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 const CAP: Cap = Cap::bytes(1 << 16);
+
 const SESSION: &str = "session-7";
+
 const MESSAGE: &str = "message-42";
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 enum End {
     Success,
@@ -29,14 +30,6 @@ enum Command {
     },
     ReadOnly,
     Items(Vec<Item>),
-}
-
-fn single(session: Option<&str>, message: Option<&str>, end: End) -> Command {
-    Command::Single {
-        session: session.map(str::to_owned),
-        message: message.map(str::to_owned),
-        end,
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +89,14 @@ impl App for Instructed {
 
     fn target((): &()) -> Option<String> {
         Some("note-updated".to_owned())
+    }
+}
+
+fn single(session: Option<&str>, message: Option<&str>, end: End) -> Command {
+    Command::Single {
+        session: session.map(str::to_owned),
+        message: message.map(str::to_owned),
+        end,
     }
 }
 
@@ -302,8 +303,11 @@ fn a_format_five_record_upgrades_and_the_writer_guards_direct_appends() -> TestR
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(root);
-    cw_fs::append(&log.path(), br#"{"format":5,"phase":"standalone","at":"2026-01-01T00:00:00Z","command":"note update","status":"success","target":"note-1","self_reported_actor":"agent-7"}
-"#)?;
+    cw_fs::append(
+        &log.path(),
+        br#"{"format":5,"phase":"standalone","at":"2026-01-01T00:00:00Z","command":"note update","status":"success","target":"note-1","self_reported_actor":"agent-7"}
+"#,
+    )?;
     let [mut older] = records(&log)?
         .try_into()
         .map_err(|_| "expected one old record")?;

@@ -2,10 +2,41 @@
 #![allow(clippy::expect_used, reason = "tests assert fixture setup")]
 #![expect(
     clippy::disallowed_methods,
-    reason = "root fixture: inspects the temporary roots and raw modes the fixture makes, and reads the environment the root is built from"
+    reason = "root fixture: inspects the temporary roots and raw modes the fixture makes, and \
+        reads the environment the root is built from"
 )]
 
 use cw_testkit::TempRoot;
+
+/// Set on the child a regression test reruns itself in, to the fixture the
+/// parent arranged, which the child checks it received.
+#[cfg(unix)]
+const RERUN: &str = "CWTEST_ROOT_RERUN";
+
+/// The explicit argument a rerun child gets: an extra name filter that
+/// matches no test. A test takes its child branch only when it has both
+/// this argument and [`RERUN`], so a marker inherited from the developer's
+/// shell never skips the regression inputs.
+#[cfg(unix)]
+const CHILD_ARG: &str = "cwtest-root-rerun-child";
+
+/// How long a rerun child may take before the parent kills it and fails.
+#[cfg(unix)]
+const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A child process, killed and reaped when dropped, so a test that fails or
+/// times out never leaves it running.
+#[cfg(unix)]
+struct Reaped(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        // Already exited on the clean path: both calls then do nothing.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 #[test]
 fn temp_root_is_owner_only_and_gone_after_drop() {
@@ -46,18 +77,6 @@ fn close_reports_a_tree_it_cannot_remove() {
     assert!(matches!(err, cw_testkit::Error::Io { .. }), "{err:?}");
 }
 
-/// Set on the child a regression test reruns itself in, to the fixture the
-/// parent arranged, which the child checks it received.
-#[cfg(unix)]
-const RERUN: &str = "CWTEST_ROOT_RERUN";
-
-/// The explicit argument a rerun child gets: an extra name filter that
-/// matches no test. A test takes its child branch only when it has both
-/// this argument and [`RERUN`], so a marker inherited from the developer's
-/// shell never skips the regression inputs.
-#[cfg(unix)]
-const CHILD_ARG: &str = "cwtest-root-rerun-child";
-
 /// The fixture this process was rerun with, or `None` in the parent.
 #[cfg(unix)]
 fn rerun_fixture() -> Option<std::ffi::OsString> {
@@ -65,24 +84,6 @@ fn rerun_fixture() -> Option<std::ffi::OsString> {
         return None;
     }
     Some(std::env::var_os(RERUN).expect("a rerun child has its fixture marker"))
-}
-
-/// How long a rerun child may take before the parent kills it and fails.
-#[cfg(unix)]
-const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// A child process, killed and reaped when dropped, so a test that fails or
-/// times out never leaves it running.
-#[cfg(unix)]
-struct Reaped(std::process::Child);
-
-#[cfg(unix)]
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        // Already exited on the clean path: both calls then do nothing.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// Read all of `pipe` on a thread, so the child never blocks on a full pipe
@@ -307,7 +308,7 @@ fn a_temp_parent_others_could_replace_entries_in_is_refused() {
     let open = std::path::Path::new(open);
     let mode = std::fs::metadata(open).expect("stat").permissions().mode() & 0o7777;
     assert_eq!(mode, 0o777, "the open directory's mode");
-    let canonical = |p: &std::path::Path| p.canonicalize().expect("canonical path");
+    let canonical = |input: &std::path::Path| input.canonicalize().expect("canonical path");
     let parent = match case {
         "named" => std::env::temp_dir(),
         "empty" => {

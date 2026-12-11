@@ -2,16 +2,17 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "golden is the fixture adapter for golden files: it reads, writes and checks the files a test compares, and reads the update switch"
+    reason = "golden is the fixture adapter for golden files: it reads, writes and checks the \
+        files a test compares, and reads the update switch"
 )]
 
-mod timestamps;
+mod timestamp;
 
 use std::path::{Component, Path, PathBuf};
 
 use crate::Error;
 
-pub use timestamps::{TIMESTAMP_PLACEHOLDER, redact_timestamps};
+pub use timestamp::{TIMESTAMP_PLACEHOLDER, redact_timestamps};
 
 /// The variable that rewrites goldens instead of comparing: set it to `1`
 /// (`UPDATE_GOLDENS=1 cargo test`), then review the diff as a contract
@@ -48,7 +49,7 @@ impl Goldens {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            update: std::env::var_os(UPDATE_VAR).is_some_and(|v| v == "1"),
+            update: std::env::var_os(UPDATE_VAR).is_some_and(|value| value == "1"),
         }
     }
 

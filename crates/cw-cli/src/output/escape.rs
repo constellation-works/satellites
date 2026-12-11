@@ -34,33 +34,33 @@ pub(crate) fn escape_text(text: &str) -> Cow<'_, str> {
 /// reads back as the same character; every other byte is untouched. Borrows
 /// when there is nothing to escape.
 pub(crate) fn escape_json(json: &str) -> Cow<'_, str> {
-    let needs = |c: char| matches!(c, '\u{7f}'..='\u{9f}');
+    let needs = |character: char| matches!(character, '\u{7f}'..='\u{9f}');
     if !json.chars().any(needs) {
         return Cow::Borrowed(json);
     }
     let mut out = String::with_capacity(json.len() + 8);
-    for c in json.chars() {
-        if needs(c) {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
+    for character in json.chars() {
+        if needs(character) {
+            let _ = write!(out, "\\u{:04x}", u32::from(character));
         } else {
-            out.push(c);
+            out.push(character);
         }
     }
     Cow::Owned(out)
 }
 
 fn escape_except<'a>(value: &'a str, keep: &[char]) -> Cow<'a, str> {
-    let needs = |c: char| c.is_control() && !keep.contains(&c);
+    let needs = |character: char| character.is_control() && !keep.contains(&character);
     if !value.chars().any(needs) {
         return Cow::Borrowed(value);
     }
     let mut out = String::with_capacity(value.len() + 8);
-    for c in value.chars() {
-        if !needs(c) {
-            out.push(c);
+    for character in value.chars() {
+        if !needs(character) {
+            out.push(character);
             continue;
         }
-        match c {
+        match character {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),

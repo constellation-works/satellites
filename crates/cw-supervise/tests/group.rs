@@ -10,6 +10,7 @@ mod support;
 use cw_supervise::{End, Error, Run};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
 use support::{Reaper, TestResult, pids, sh};
 
 /// How long a killed descendant may take to be reaped by init.
@@ -23,7 +24,7 @@ fn the_child_leads_its_own_group_when_the_caller_set_nothing() -> TestResult {
     let outcome = Run::new(command, Duration::from_secs(10)).run()?;
 
     assert!(
-        matches!(outcome.end, End::Exited(s) if s.success()),
+        matches!(outcome.end, End::Exited(status) if status.success()),
         "{outcome:?}"
     );
     let ids = pids(&outcome.stdout.bytes);
@@ -82,7 +83,7 @@ fn a_background_grandchild_is_swept_after_a_clean_exit() -> TestResult {
     }
 
     assert!(
-        matches!(outcome.end, End::Exited(s) if s.success()),
+        matches!(outcome.end, End::Exited(status) if status.success()),
         "{outcome:?}"
     );
     let [grandchild] = ids.as_slice() else {
@@ -132,7 +133,7 @@ fn a_pipe_held_outside_the_group_is_incomplete_with_the_real_status() -> TestRes
     let elapsed = started.elapsed();
 
     assert!(
-        matches!(outcome.end, End::Exited(s) if s.code() == Some(3)),
+        matches!(outcome.end, End::Exited(status) if status.code() == Some(3)),
         "the real exit status is kept: {outcome:?}"
     );
     assert_eq!(outcome.stdout.bytes, b"before\n", "what was read is kept");

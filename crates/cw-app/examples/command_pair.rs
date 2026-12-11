@@ -1,7 +1,7 @@
 //! A two-command program run through the chokepoint: `tally add <n>`
 //! changes data and is audited; `tally show` only reads and is not.
 //!
-//! Run with `cargo run -p cw-app --example two_commands`. It works in a
+//! Run with `cargo run -p cw-app --example command_pair`. It works in a
 //! temporary directory and removes it on exit.
 
 use cw_app::env::{EnvVar, table};
@@ -62,8 +62,8 @@ impl App for Tally {
         let current = read_tally(&ctx.state().tally)?;
         match command {
             Command::Add(0) => Err(TallyError::Zero),
-            Command::Add(n) => {
-                let next = current.saturating_add(n);
+            Command::Add(amount) => {
+                let next = current.saturating_add(amount);
                 cw_fs::write_atomic(&ctx.state().tally, next.to_string().as_bytes())?;
                 Ok(next)
             }

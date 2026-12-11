@@ -10,11 +10,70 @@
 //! escapes it, through [`super::Sink::emit_text`] or
 //! [`super::Sink::emit_text_spans`].
 
-use super::escape::escape;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::escape::escape;
 
 /// The least room for text on a line at which [`wrap`] wraps at all.
 const MIN_ROOM: usize = 8;
+
+const ZWJ: char = '\u{200d}';
+
+/// The wrapped text so far, and the room left on its last line.
+struct Lines {
+    out: String,
+    pad: String,
+    room: usize,
+    /// Columns of text on the current line.
+    used: usize,
+}
+
+impl Lines {
+    fn next_line(&mut self) {
+        self.out.push('\n');
+        self.out.push_str(&self.pad);
+        self.used = 0;
+    }
+
+    /// One line of the text, which holds no line break.
+    fn push_line(&mut self, line: &str) {
+        for (space, word) in tokens(line) {
+            let space_width = str_width(space);
+            let word_width = str_width(word);
+            if self.used + space_width + word_width <= self.room {
+                self.push(space);
+                self.push(word);
+                self.used += space_width + word_width;
+                continue;
+            }
+            // Whitespace is dropped at a break, and at the start of a line
+            // with no room for it.
+            if self.used > 0 {
+                self.next_line();
+            }
+            if word_width <= self.room {
+                self.push(word);
+                self.used = word_width;
+                continue;
+            }
+            for unit in units(word) {
+                let unit_cells = unit_width(unit);
+                if self.used > 0 && self.used + unit_cells > self.room {
+                    self.next_line();
+                }
+                self.out.push_str(unit);
+                self.used += unit_cells;
+            }
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        self.out.extend(
+            text.chars()
+                .map(|character| if character == '\t' { ' ' } else { character }),
+        );
+    }
+}
 
 /// `text` wrapped to lines of `width` display columns, for a detail view.
 ///
@@ -63,8 +122,8 @@ pub fn wrap(text: &str, width: Option<usize>, indent: usize) -> String {
         room,
         used: 0,
     };
-    for (n, line) in text.split('\n').enumerate() {
-        if n > 0 {
+    for (number, line) in text.split('\n').enumerate() {
+        if number > 0 {
             lines.next_line();
         }
         lines.push_line(line);
@@ -72,64 +131,10 @@ pub fn wrap(text: &str, width: Option<usize>, indent: usize) -> String {
     lines.out
 }
 
-/// The wrapped text so far, and the room left on its last line.
-struct Lines {
-    out: String,
-    pad: String,
-    room: usize,
-    /// Columns of text on the current line.
-    used: usize,
-}
-
-impl Lines {
-    fn next_line(&mut self) {
-        self.out.push('\n');
-        self.out.push_str(&self.pad);
-        self.used = 0;
-    }
-
-    /// One line of the text, which holds no line break.
-    fn push_line(&mut self, line: &str) {
-        for (space, word) in tokens(line) {
-            let space_width = str_width(space);
-            let word_width = str_width(word);
-            if self.used + space_width + word_width <= self.room {
-                self.push(space);
-                self.push(word);
-                self.used += space_width + word_width;
-                continue;
-            }
-            // Whitespace is dropped at a break, and at the start of a line
-            // with no room for it.
-            if self.used > 0 {
-                self.next_line();
-            }
-            if word_width <= self.room {
-                self.push(word);
-                self.used = word_width;
-                continue;
-            }
-            for unit in units(word) {
-                let w = unit_width(unit);
-                if self.used > 0 && self.used + w > self.room {
-                    self.next_line();
-                }
-                self.out.push_str(unit);
-                self.used += w;
-            }
-        }
-    }
-
-    fn push(&mut self, text: &str) {
-        self.out
-            .extend(text.chars().map(|c| if c == '\t' { ' ' } else { c }));
-    }
-}
-
 /// Whether a line may break at `c`: a space or a tab. A no-break space does
 /// not count, and neither does any other character.
-fn breaks_at(c: char) -> bool {
-    c == ' ' || c == '\t'
+fn breaks_at(character: char) -> bool {
+    character == ' ' || character == '\t'
 }
 
 /// `line` as pairs of a whitespace run and the word after it. A line that
@@ -138,7 +143,9 @@ fn tokens(line: &str) -> Vec<(&str, &str)> {
     let mut pairs = Vec::new();
     let mut rest = line;
     while !rest.is_empty() {
-        let word_start = rest.find(|c| !breaks_at(c)).unwrap_or(rest.len());
+        let word_start = rest
+            .find(|character| !breaks_at(character))
+            .unwrap_or(rest.len());
         let after = &rest[word_start..];
         let word_len = after.find(breaks_at).unwrap_or(after.len());
         pairs.push((&rest[..word_start], &after[..word_len]));
@@ -161,13 +168,13 @@ fn units(text: &str) -> impl Iterator<Item = &str> {
         let (_, first) = chars.next()?;
         let mut end = first.len_utf8();
         let mut joined = false;
-        for (at, c) in chars {
-            let joins = joined && !c.is_control();
-            if !joins && !is_zero_width(c) {
+        for (at, character) in chars {
+            let joins = joined && !character.is_control();
+            if !joins && !is_zero_width(character) {
                 break;
             }
-            joined = c == ZWJ;
-            end = at + c.len_utf8();
+            joined = character == ZWJ;
+            end = at + character.len_utf8();
         }
         let (unit, tail) = rest.split_at(end);
         rest = tail;
@@ -175,12 +182,10 @@ fn units(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-const ZWJ: char = '\u{200d}';
-
 /// Whether `c` continues the character before it: not a control character,
 /// and no columns of its own.
-fn is_zero_width(c: char) -> bool {
-    !c.is_control() && c.width() == Some(0)
+fn is_zero_width(character: char) -> bool {
+    !character.is_control() && character.width() == Some(0)
 }
 
 /// The display columns of one unit from [`units`]: the unit as a whole, so
@@ -188,21 +193,21 @@ fn is_zero_width(c: char) -> bool {
 fn unit_width(unit: &str) -> usize {
     let mut chars = unit.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => char_width(c),
-        (Some(c), Some(_)) if c.is_control() => char_width(c),
+        (Some(character), None) => char_width(character),
+        (Some(character), Some(_)) if character.is_control() => char_width(character),
         _ => unit.width(),
     }
 }
 
 /// The display columns `c` takes as the sink writes it: a control character
 /// as its escape, a tab as the one space it is written as.
-fn char_width(c: char) -> usize {
-    if c == '\t' {
+fn char_width(character: char) -> usize {
+    if character == '\t' {
         1
-    } else if c.is_control() {
+    } else if character.is_control() {
         let mut buf = [0; 4];
-        escape(c.encode_utf8(&mut buf)).len()
+        escape(character.encode_utf8(&mut buf)).len()
     } else {
-        c.width().unwrap_or(0)
+        character.width().unwrap_or(0)
     }
 }

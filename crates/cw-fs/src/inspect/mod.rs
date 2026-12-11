@@ -12,23 +12,26 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "inspect is the metadata adapter: it stats a path without following a link, which is how a link is refused"
+    reason = "inspect is the metadata adapter: it stats a path without following a link, which is \
+        how a link is refused"
 )]
 
 mod owner;
 
-pub(crate) use owner::check_owner_and_mode;
+use std::io;
+use std::path::Path;
 
 use crate::error::{Error, Result};
 use crate::file::open_regular_judge as judge;
-use std::io;
-use std::path::Path;
+
+pub(crate) use owner::check_owner_and_mode;
 
 /// Check an existing private directory; `Ok(false)` when it does not exist.
 ///
 /// A symbolic link at `dir` is refused, not followed, even when it leads to
 /// a private directory or nowhere, and however `dir` is spelled (`link/`
-/// included): whoever can replace the link can point the data anywhere. A link in a component above `dir` is used as given.
+/// included): whoever can replace the link can point the data anywhere. A link in a component above
+/// `dir` is used as given.
 ///
 /// # Errors
 ///
@@ -41,8 +44,8 @@ pub fn inspect_dir(dir: &Path) -> Result<bool> {
     let entry: std::path::PathBuf = dir.components().collect();
     let meta = match std::fs::symlink_metadata(&entry) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(Error::io("inspect", dir, e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(Error::io("inspect", dir, error)),
     };
     if meta.file_type().is_symlink() {
         return Err(Error::Symlink {
@@ -70,8 +73,8 @@ pub fn inspect_dir(dir: &Path) -> Result<bool> {
 pub fn inspect_file(path: &Path) -> Result<bool> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(Error::io("inspect", path, e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(Error::io("inspect", path, error)),
     };
     judge(path, meta.file_type())?;
     check_owner_and_mode(path, &meta, "600").map(|()| true)

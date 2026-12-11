@@ -29,21 +29,31 @@ pub(super) struct Group {
     reaped_elsewhere: bool,
 }
 
-/// What the final sweep and reap found.
-pub(super) struct Reaped {
-    /// The leader's exit status; `None` when it was not reaped within
-    /// [`REAP_WAIT`] and is left unreaped.
-    pub(super) status: Option<io::Result<ExitStatus>>,
-    /// `SIGKILL` reached the group and the leader was reaped.
-    pub(super) swept: bool,
-}
-
 impl Group {
     pub(super) fn new(child: Child) -> Self {
         Self {
             child: Some(child),
             reaped_elsewhere: false,
         }
+    }
+
+    /// Give stopped group members a chance to act on the pending SIGTERM.
+    pub(super) fn polite_stop(&self) {
+        // A failure here is met by the SIGKILL and the reap that follow.
+        let _ = self.signal(Signal::TERM);
+        let _ = self.signal(Signal::CONT);
+    }
+
+    /// Signal the whole group, never after the reap: only while the leader
+    /// is held and not reaped elsewhere. Whether the signal was sent.
+    fn signal(&self, signal: Signal) -> Result<(), Errno> {
+        if self.reaped_elsewhere {
+            return Err(Errno::CHILD);
+        }
+        let Some(child) = &self.child else {
+            return Err(Errno::CHILD);
+        };
+        kill_process_group(Pid::from_child(child), signal)
     }
 
     /// The leader, while it is held.
@@ -94,25 +104,6 @@ impl Group {
         }
     }
 
-    /// Give stopped group members a chance to act on the pending SIGTERM.
-    pub(super) fn polite_stop(&self) {
-        // A failure here is met by the SIGKILL and the reap that follow.
-        let _ = self.signal(Signal::TERM);
-        let _ = self.signal(Signal::CONT);
-    }
-
-    /// Signal the whole group, never after the reap: only while the leader
-    /// is held and not reaped elsewhere. Whether the signal was sent.
-    fn signal(&self, signal: Signal) -> Result<(), Errno> {
-        if self.reaped_elsewhere {
-            return Err(Errno::CHILD);
-        }
-        let Some(child) = &self.child else {
-            return Err(Errno::CHILD);
-        };
-        kill_process_group(Pid::from_child(child), signal)
-    }
-
     /// Sweep the group with `SIGKILL`, and the leader by its id too (safe
     /// while it is unreaped), in case it left the group. Then reap the
     /// leader, waiting at most [`REAP_WAIT`]: a leader that is still alive
@@ -151,6 +142,21 @@ impl Group {
     }
 }
 
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = self.reap();
+    }
+}
+
+/// What the final sweep and reap found.
+pub(super) struct Reaped {
+    /// The leader's exit status; `None` when it was not reaped within
+    /// [`REAP_WAIT`] and is left unreaped.
+    pub(super) status: Option<io::Result<ExitStatus>>,
+    /// `SIGKILL` reached the group and the leader was reaped.
+    pub(super) swept: bool,
+}
+
 /// Whether the leader is stopped by a signal, by a stop wait that leaves it
 /// unreaped. Unlike an exit wait, it reports only a stop, never an exit.
 ///
@@ -162,11 +168,5 @@ fn leader_stopped(pid: Pid) -> Result<bool, Errno> {
         Ok(status) => Ok(status.is_some()),
         Err(Errno::CHILD) => Ok(false),
         Err(error) => Err(error),
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = self.reap();
     }
 }

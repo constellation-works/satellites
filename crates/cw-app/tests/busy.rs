@@ -7,7 +7,9 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "busy fixture: a live child holds the lock across processes, so the test spawns it directly and reads its hold variable; the bounded runner runs to completion and cannot hold one open"
+    reason = "busy fixture: a live child holds the lock across processes, so the test spawns it \
+        directly and reads its hold variable; the bounded runner runs to completion and cannot \
+        hold one open"
 )]
 
 use cw_app::{App, AuditMeta, Ctx, Origin, Runtime, Status, Surface, exec};
@@ -19,12 +21,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 /// How long the command waits for the program's lock.
 const STORE_WAIT: Duration = Duration::from_millis(100);
+
 /// How long the audit append may wait for the audit lock.
 const AUDIT_WAIT: Duration = Duration::from_secs(1);
+
 /// Both waits, with room for a slow runner: past this the audit line was
 /// held up by the program's lock.
 /// How long the child may take to say it holds the lock.
@@ -38,6 +40,8 @@ const HOLD_ENV: &str = "CW_APP_TEST_HOLD_LOCK";
 const READY: &str = "cw-app-test-child-holds-the-lock";
 
 const DEADLINE: Duration = Duration::from_secs(3);
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -71,6 +75,18 @@ impl App for Store {
     }
 }
 
+/// A child process, killed and reaped when dropped, so a failing test
+/// never leaves it holding the lock.
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        // Already exited on the clean path: both calls then do nothing.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Not a test: the body of the child process [`hold_in_child`] starts. It
 /// takes the program's lock, says so on stdout, and holds it until stdin
 /// closes.
@@ -87,18 +103,6 @@ fn child_holds_the_lock_until_stdin_closes() -> TestResult {
     let mut line = String::new();
     while std::io::stdin().read_line(&mut line)? > 0 {}
     Ok(())
-}
-
-/// A child process, killed and reaped when dropped, so a failing test
-/// never leaves it holding the lock.
-struct Reaped(Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        // Already exited on the clean path: both calls then do nothing.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// A child process holding the lock at `path`; it releases it and exits
@@ -127,7 +131,7 @@ fn hold_in_child(path: &Path) -> Result<Reaped, Box<dyn std::error::Error>> {
         let mut lines = BufReader::new(stdout).lines();
         let ready = lines
             .by_ref()
-            .any(|line| line.is_ok_and(|l| l.contains(READY)));
+            .any(|line| line.is_ok_and(|text| text.contains(READY)));
         let _ = ready_tx.send(ready);
         lines.for_each(drop);
     });
@@ -154,7 +158,7 @@ fn a_command_blocked_on_the_program_lock_still_records_its_failure() -> TestResu
     let (result, warning) = exec::<Store>(&runtime, &origin, ()).settle();
     let elapsed = started.elapsed();
 
-    assert_eq!(result.err().map(|e| e.kind()), Some(Kind::Busy));
+    assert_eq!(result.err().map(|error| error.kind()), Some(Kind::Busy));
     assert!(warning.is_none(), "audit line not written: {warning:?}");
     assert!(elapsed < DEADLINE, "took {elapsed:?}");
     let lines = runtime.audit_log().read(Cap::bytes(1 << 16))?;

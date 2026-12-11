@@ -28,12 +28,13 @@ mod reader;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod supervise;
 
-pub use cap::{Cap, Overflow};
-pub use outcome::{Captured, End, Outcome, StopSignal};
-
-use crate::Error;
 use std::process::Command;
 use std::time::Duration;
+
+use crate::Error;
+
+pub use cap::{Cap, Overflow};
+pub use outcome::{Captured, End, Outcome, StopSignal};
 
 /// The grace after `SIGTERM` when the caller sets none.
 const DEFAULT_GRACE: Duration = Duration::from_secs(1);
@@ -60,15 +61,6 @@ pub struct Run {
     grace: Duration,
 }
 
-/// Where the child's output goes.
-#[derive(Clone, Copy, Debug)]
-enum Output {
-    /// Each stream on its own pipe, each with its own cap.
-    Separate { stdout: Cap, stderr: Cap },
-    /// Both streams on one pipe, as one interleaved log.
-    Combined(Cap),
-}
-
 impl Run {
     /// A run of `command` that is stopped once `deadline` has passed since
     /// the child started.
@@ -86,6 +78,20 @@ impl Run {
                 stderr: DEFAULT_STDERR,
             },
             grace: DEFAULT_GRACE,
+        }
+    }
+
+    fn separate_stdout(&self) -> Cap {
+        match self.output {
+            Output::Separate { stdout, .. } => stdout,
+            Output::Combined(_) => DEFAULT_STDOUT,
+        }
+    }
+
+    fn separate_stderr(&self) -> Cap {
+        match self.output {
+            Output::Separate { stderr, .. } => stderr,
+            Output::Combined(_) => DEFAULT_STDERR,
         }
     }
 
@@ -157,18 +163,13 @@ impl Run {
             Err(Error::Unsupported)
         }
     }
+}
 
-    fn separate_stdout(&self) -> Cap {
-        match self.output {
-            Output::Separate { stdout, .. } => stdout,
-            Output::Combined(_) => DEFAULT_STDOUT,
-        }
-    }
-
-    fn separate_stderr(&self) -> Cap {
-        match self.output {
-            Output::Separate { stderr, .. } => stderr,
-            Output::Combined(_) => DEFAULT_STDERR,
-        }
-    }
+/// Where the child's output goes.
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    /// Each stream on its own pipe, each with its own cap.
+    Separate { stdout: Cap, stderr: Cap },
+    /// Both streams on one pipe, as one interleaved log.
+    Combined(Cap),
 }

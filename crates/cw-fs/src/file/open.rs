@@ -2,17 +2,20 @@
 
 #![expect(
     clippy::disallowed_types,
-    reason = "open is the file adapter: it inspects a path and opens the one regular file the helpers return"
+    reason = "open is the file adapter: it inspects a path and opens the one regular file the \
+        helpers return"
 )]
 #![expect(
     clippy::disallowed_methods,
-    reason = "open is the file adapter: it inspects a path with symlink_metadata before it opens anything"
+    reason = "open is the file adapter: it inspects a path with symlink_metadata before it opens \
+        anything"
 )]
 
-use crate::error::{EntryKind, Error, Result};
 use std::fs::{File, FileType};
 use std::io;
 use std::path::Path;
+
+use crate::error::{EntryKind, Error, Result};
 
 /// What a file is opened for.
 #[derive(Clone, Copy, Debug)]
@@ -43,18 +46,20 @@ pub(crate) enum Access {
 pub(crate) fn open_regular(path: &Path, access: Access, action: &'static str) -> Result<File> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => judge(path, meta.file_type())?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(Error::io("inspect", path, e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::io("inspect", path, error)),
     }
-    let file = open_flags(path, access).map_err(|e| {
+    let file = open_flags(path, access).map_err(|error| {
         // Report what is there now rather than the errno, when it is
         // something this call refuses.
         std::fs::symlink_metadata(path)
             .ok()
             .and_then(|meta| judge(path, meta.file_type()).err())
-            .unwrap_or_else(|| Error::io(action, path, e))
+            .unwrap_or_else(|| Error::io(action, path, error))
     })?;
-    let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| Error::io("inspect", path, error))?;
     judge(path, meta.file_type())?;
     Ok(file)
 }

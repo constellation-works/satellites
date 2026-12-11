@@ -1,11 +1,12 @@
 //! Reading the end of a file, never more than the caller allows.
 
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::path::Path;
+
 use super::open::{Access, open_regular};
 use super::read::Cap;
 use crate::error::{Error, Result};
 use crate::inspect::check_owner_and_mode;
-use std::io::{Read as _, Seek as _, SeekFrom};
-use std::path::Path;
 
 /// Read the last `cap` bytes of the regular file at `path`, or the whole
 /// file when it is shorter.
@@ -29,14 +30,16 @@ use std::path::Path;
 /// [`std::io::ErrorKind::NotFound`]) or cannot be read.
 pub fn read_tail(path: &Path, cap: Cap) -> Result<Vec<u8>> {
     let mut file = open_regular(path, Access::Read, "read")?;
-    let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| Error::io("inspect", path, error))?;
     check_owner_and_mode(path, &meta, "600")?;
     let start = meta.len().saturating_sub(cap.get());
     file.seek(SeekFrom::Start(start))
-        .map_err(|e| Error::io("read", path, e))?;
+        .map_err(|error| Error::io("read", path, error))?;
     let mut bytes = Vec::new();
     file.take(cap.get())
         .read_to_end(&mut bytes)
-        .map_err(|e| Error::io("read", path, e))?;
+        .map_err(|error| Error::io("read", path, error))?;
     Ok(bytes)
 }

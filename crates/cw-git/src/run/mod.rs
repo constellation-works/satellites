@@ -1,15 +1,17 @@
 //! One repository's Git commands and their supervised replies.
 
-use crate::call::PathMode;
-use crate::profile::Profile;
-use crate::{Call, Error};
 use cw_supervise::{Cap, Captured, End, Run};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use crate::call::PathMode;
+use crate::profile::Profile;
+use crate::{Call, Error};
+
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(60);
+
 const STDERR_CAP: usize = 64 << 10;
 
 /// A repository root and the policy for running Git there.
@@ -24,20 +26,6 @@ pub struct Git {
     ceiling: Option<PathBuf>,
     deadline: Duration,
     grace: Option<Duration>,
-}
-
-/// An accepted exit code and its complete standard output.
-#[derive(Debug)]
-pub struct Reply {
-    /// The exit code, among the call's accepted codes.
-    pub code: i32,
-    /// The full bytes of stdout.
-    pub stdout: Vec<u8>,
-}
-
-pub(crate) enum Execution {
-    Reply(Reply),
-    OutputLimit(Vec<u8>),
 }
 
 impl Git {
@@ -68,26 +56,6 @@ impl Git {
         }
     }
 
-    /// Stop discovery before Git checks this ancestor. The default is the
-    /// root's parent, which confines discovery to the root.
-    pub fn ceiling(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.ceiling = Some(dir.into());
-        self
-    }
-
-    /// Set the deadline for calls with no override. The default is 60 seconds.
-    pub fn deadline(mut self, deadline: Duration) -> Self {
-        self.deadline = deadline;
-        self
-    }
-
-    /// Set the wait between the polite and forced stops. The default is
-    /// [`cw_supervise::Run`]'s grace.
-    pub fn grace(mut self, grace: Duration) -> Self {
-        self.grace = Some(grace);
-        self
-    }
-
     /// Run a Git call under a deadline, with bounded capture and a process
     /// group sweep.
     ///
@@ -97,15 +65,6 @@ impl Git {
     /// timeout, stdout overflow or incomplete capture.
     pub fn run(&self, call: &Call) -> Result<Reply, Error> {
         self.run_command(call, self.command(call))
-    }
-
-    fn run_command(&self, call: &Call, command: Command) -> Result<Reply, Error> {
-        match self.execute(call, command)? {
-            Execution::Reply(reply) => Ok(reply),
-            Execution::OutputLimit(_) => Err(Error::OutputLimit {
-                call: call.subcommand,
-            }),
-        }
     }
 
     /// Build the child with the arguments and environment [`Git::run`] uses.
@@ -125,27 +84,6 @@ impl Git {
             command.arg("-C");
         }
         command
-    }
-
-    fn base_command(&self, paths: PathMode) -> (Command, bool) {
-        let mut command = Command::new("git");
-        command.arg("--no-pager").arg("-C").arg(&self.root);
-        command.stdin(Stdio::null());
-        self.profile.apply(&mut command, paths);
-
-        let ceiling = self
-            .ceiling
-            .as_deref()
-            .unwrap_or_else(|| self.root.parent().unwrap_or(&self.root));
-        command.env("GIT_CEILING_DIRECTORIES", ceiling);
-        let valid_location = self.root.is_absolute()
-            && ceiling.is_absolute()
-            && !ceiling.as_os_str().as_encoded_bytes().contains(&b':')
-            && match self.root.parent() {
-                Some(parent) => parent.starts_with(ceiling),
-                None => ceiling == Path::new("/"),
-            };
-        (command, valid_location)
     }
 
     pub(crate) fn execute(&self, call: &Call, command: Command) -> Result<Execution, Error> {
@@ -204,6 +142,70 @@ impl Git {
         }
         self.run_command(&Call::new("test-setup"), command)
     }
+
+    fn run_command(&self, call: &Call, command: Command) -> Result<Reply, Error> {
+        match self.execute(call, command)? {
+            Execution::Reply(reply) => Ok(reply),
+            Execution::OutputLimit(_) => Err(Error::OutputLimit {
+                call: call.subcommand,
+            }),
+        }
+    }
+
+    fn base_command(&self, paths: PathMode) -> (Command, bool) {
+        let mut command = Command::new("git");
+        command.arg("--no-pager").arg("-C").arg(&self.root);
+        command.stdin(Stdio::null());
+        self.profile.apply(&mut command, paths);
+
+        let ceiling = self
+            .ceiling
+            .as_deref()
+            .unwrap_or_else(|| self.root.parent().unwrap_or(&self.root));
+        command.env("GIT_CEILING_DIRECTORIES", ceiling);
+        let valid_location = self.root.is_absolute()
+            && ceiling.is_absolute()
+            && !ceiling.as_os_str().as_encoded_bytes().contains(&b':')
+            && match self.root.parent() {
+                Some(parent) => parent.starts_with(ceiling),
+                None => ceiling == Path::new("/"),
+            };
+        (command, valid_location)
+    }
+
+    /// Stop discovery before Git checks this ancestor. The default is the
+    /// root's parent, which confines discovery to the root.
+    pub fn ceiling(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.ceiling = Some(dir.into());
+        self
+    }
+
+    /// Set the deadline for calls with no override. The default is 60 seconds.
+    pub fn deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    /// Set the wait between the polite and forced stops. The default is
+    /// [`cw_supervise::Run`]'s grace.
+    pub fn grace(mut self, grace: Duration) -> Self {
+        self.grace = Some(grace);
+        self
+    }
+}
+
+/// An accepted exit code and its complete standard output.
+#[derive(Debug)]
+pub struct Reply {
+    /// The exit code, among the call's accepted codes.
+    pub code: i32,
+    /// The full bytes of stdout.
+    pub stdout: Vec<u8>,
+}
+
+pub(crate) enum Execution {
+    Reply(Reply),
+    OutputLimit(Vec<u8>),
 }
 
 fn is_subcommand(name: &OsStr) -> bool {

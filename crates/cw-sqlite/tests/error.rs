@@ -3,9 +3,9 @@
 use cw_base::Kind;
 use cw_sqlite::{Db, Error, Step};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;")];
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn a_file_that_is_not_a_database_is_corrupt() -> TestResult {
@@ -18,7 +18,10 @@ fn a_file_that_is_not_a_database_is_corrupt() -> TestResult {
         .ok_or("garbage was opened")?;
     assert!(matches!(err, Error::Corrupt { .. }), "{err:?}");
     assert_eq!(err.kind(), Kind::Corrupt);
-    assert_eq!(db.read().err().map(|e| e.kind()), Some(Kind::Corrupt));
+    assert_eq!(
+        db.read().err().map(|error| error.kind()),
+        Some(Kind::Corrupt)
+    );
     Ok(())
 }
 

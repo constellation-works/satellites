@@ -1,5 +1,9 @@
 //! The record of one command between its start and its outcome.
 
+use std::fmt;
+use std::time::{Duration, Instant};
+use time::OffsetDateTime;
+
 use super::instruction::Instruction;
 use super::itemized::Live;
 use super::line::{Phase, Record, Status};
@@ -7,9 +11,6 @@ use super::log::AuditLog;
 use super::meta::AuditMeta;
 use crate::error::{Error, Result};
 use crate::exec::Origin;
-use std::fmt;
-use std::time::{Duration, Instant};
-use time::OffsetDateTime;
 
 /// The outcome of an audited command, waiting to be written.
 ///
@@ -26,22 +27,6 @@ use time::OffsetDateTime;
 #[derive(Debug)]
 pub struct Pending {
     entry: Option<Owed>,
-}
-
-#[derive(Debug)]
-enum Owed {
-    Single(Box<Entry>),
-    Itemized(Box<Live>),
-}
-
-#[derive(Debug)]
-struct Entry {
-    log: AuditLog,
-    wait: Duration,
-    started: Instant,
-    command: &'static str,
-    outcome: Phase,
-    record: Record,
 }
 
 impl Pending {
@@ -98,6 +83,27 @@ impl Pending {
         })
     }
 
+    /// Whether a started audit line was written for the command. An itemized
+    /// command is audited once it admitted an item.
+    #[must_use]
+    pub fn is_audited(&self) -> bool {
+        match &self.entry {
+            Some(Owed::Single(_)) => true,
+            Some(Owed::Itemized(live)) => live.admitted() > 0,
+            None => false,
+        }
+    }
+
+    /// How many items an itemized command admitted: `0` for a command that
+    /// is not itemized or admitted nothing.
+    #[must_use]
+    pub fn admitted(&self) -> usize {
+        match &self.entry {
+            Some(Owed::Itemized(live)) => live.admitted(),
+            Some(Owed::Single(_)) | None => 0,
+        }
+    }
+
     /// Record how the command ended: on success the record it acted on, if
     /// it names one (otherwise the started line's subject stays); on failure
     /// the stable error code, with the subject kept beside it. Either outcome
@@ -126,27 +132,6 @@ impl Pending {
                 record.status = Status::Failure;
                 record.error_code = Some(code.to_owned());
             }
-        }
-    }
-
-    /// Whether a started audit line was written for the command. An itemized
-    /// command is audited once it admitted an item.
-    #[must_use]
-    pub fn is_audited(&self) -> bool {
-        match &self.entry {
-            Some(Owed::Single(_)) => true,
-            Some(Owed::Itemized(live)) => live.admitted() > 0,
-            None => false,
-        }
-    }
-
-    /// How many items an itemized command admitted: `0` for a command that
-    /// is not itemized or admitted nothing.
-    #[must_use]
-    pub fn admitted(&self) -> usize {
-        match &self.entry {
-            Some(Owed::Itemized(live)) => live.admitted(),
-            Some(Owed::Single(_)) | None => 0,
         }
     }
 
@@ -187,6 +172,22 @@ impl Drop for Pending {
     }
 }
 
+#[derive(Debug)]
+enum Owed {
+    Single(Box<Entry>),
+    Itemized(Box<Live>),
+}
+
+#[derive(Debug)]
+struct Entry {
+    log: AuditLog,
+    wait: Duration,
+    started: Instant,
+    command: &'static str,
+    outcome: Phase,
+    record: Record,
+}
+
 impl Entry {
     fn write_outcome(&self) -> Result<()> {
         if self.record.status == Status::Unknown {
@@ -195,18 +196,6 @@ impl Entry {
         self.log
             .append_phase(&self.record, &self.outcome, self.wait)
     }
-}
-
-/// A fresh 128-bit id, as 32 lowercase hex digits.
-pub(super) fn fresh_id() -> Result<String, cw_base::Error> {
-    let mut random = [0; 16];
-    getrandom::fill(&mut random)
-        .map_err(|error| cw_base::Error::new(cw_base::Kind::Internal, "audit_id_failed", error))?;
-    Ok(format!("{:032x}", u128::from_be_bytes(random)))
-}
-
-pub(super) fn start_error(error: Error) -> cw_base::Error {
-    cw_base::Error::new(error.kind(), "audit_start_failed", error)
 }
 
 /// An audit outcome that could not be written. A warning for the surface to
@@ -245,4 +234,16 @@ impl fmt::Display for AuditWarning {
             self.command, self.error
         )
     }
+}
+
+/// A fresh 128-bit id, as 32 lowercase hex digits.
+pub(super) fn fresh_id() -> Result<String, cw_base::Error> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random)
+        .map_err(|error| cw_base::Error::new(cw_base::Kind::Internal, "audit_id_failed", error))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(random)))
+}
+
+pub(super) fn start_error(error: Error) -> cw_base::Error {
+    cw_base::Error::new(error.kind(), "audit_start_failed", error)
 }

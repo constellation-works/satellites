@@ -7,8 +7,8 @@ pub const TIMESTAMP_PLACEHOLDER: &str = "<timestamp>";
 ///
 /// A timestamp is `YYYY-MM-DDTHH:MM:SS`, optionally followed by fractional
 /// seconds (`.` and one or more digits), then `Z` or an offset `+HH:MM` /
-/// `-HH:MM`. `T` and `Z` may be lowercase, as RFC 3339 allows. The shape is matched, not the calendar: `2026-99-99T…Z` is
-/// replaced too. Anything else is left as it is.
+/// `-HH:MM`. `T` and `Z` may be lowercase, as RFC 3339 allows. The shape is matched, not the
+/// calendar: `2026-99-99T…Z` is replaced too. Anything else is left as it is.
 ///
 /// ```
 /// use cw_testkit::redact_timestamps;
@@ -23,18 +23,18 @@ pub fn redact_timestamps(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        match timestamp_len(&bytes[i..]) {
+    let mut index = 0;
+    while index < bytes.len() {
+        match timestamp_len(&bytes[index..]) {
             Some(len) => {
                 // A timestamp is ASCII, so `i` and `i + len` are char
                 // boundaries and the slices below are valid.
-                out.push_str(&text[copied..i]);
+                out.push_str(&text[copied..index]);
                 out.push_str(TIMESTAMP_PLACEHOLDER);
-                i += len;
-                copied = i;
+                index += len;
+                copied = index;
             }
-            None => i += 1,
+            None => index += 1,
         }
     }
     out.push_str(&text[copied..]);
@@ -42,35 +42,35 @@ pub fn redact_timestamps(text: &str) -> String {
 }
 
 /// The length of the timestamp at the start of `s`, if one starts there.
-fn timestamp_len(s: &[u8]) -> Option<usize> {
+fn timestamp_len(bytes: &[u8]) -> Option<usize> {
     const BASE: &[u8] = b"dddd-dd-ddTdd:dd:dd";
     const OFFSET: &[u8] = b"dd:dd";
-    if !shape_at(s, BASE) {
+    if !shape_at(bytes, BASE) {
         return None;
     }
     let mut len = BASE.len();
-    if s.get(len) == Some(&b'.') {
-        let digits = s[len + 1..]
+    if bytes.get(len) == Some(&b'.') {
+        let digits = bytes[len + 1..]
             .iter()
-            .take_while(|b| b.is_ascii_digit())
+            .take_while(|byte| byte.is_ascii_digit())
             .count();
         if digits == 0 {
             return None;
         }
         len += 1 + digits;
     }
-    match s.get(len) {
+    match bytes.get(len) {
         Some(b'Z' | b'z') => Some(len + 1),
-        Some(b'+' | b'-') if shape_at(&s[len + 1..], OFFSET) => Some(len + 1 + OFFSET.len()),
+        Some(b'+' | b'-') if shape_at(&bytes[len + 1..], OFFSET) => Some(len + 1 + OFFSET.len()),
         _ => None,
     }
 }
 
 /// Whether `s` starts with `shape`, where `d` is any ASCII digit and every
 /// other byte stands for itself, letters in either case.
-fn shape_at(s: &[u8], shape: &[u8]) -> bool {
-    s.len() >= shape.len()
-        && shape.iter().zip(s).all(|(&want, &got)| match want {
+fn shape_at(bytes: &[u8], shape: &[u8]) -> bool {
+    bytes.len() >= shape.len()
+        && shape.iter().zip(bytes).all(|(&want, &got)| match want {
             b'd' => got.is_ascii_digit(),
             other => got.eq_ignore_ascii_case(&other),
         })

@@ -1,9 +1,10 @@
 //! Signal operations only for the isolated integration-test helper.
 
-use crate::action;
 use rustix::process::Signal;
 use std::io;
 use std::ptr;
+
+use crate::action;
 
 pub(super) fn set(signal: Signal, handler: libc::sighandler_t) -> io::Result<()> {
     let mut new = action::change(signal, None)?;

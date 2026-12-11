@@ -6,14 +6,17 @@
 )]
 #![expect(
     clippy::disallowed_methods,
-    reason = "golden fixture: writes and reads raw golden files and runs the helper child that updates them"
+    reason = "golden fixture: writes and reads raw golden files and runs the helper child that \
+        updates them"
 )]
 
 use cw_testkit::{Error, Goldens, TempRoot, UPDATE_VAR, redact_timestamps};
 
 /// Where [`update_helper`] writes, passed by [`update_variable_rewrites_the_file`].
 const HELPER_DIR: &str = "CWTEST_GOLDEN_DIR";
+
 const HELPER: &str = "update_helper";
+
 /// Set to `refused` when [`update_helper`] must see its update refused.
 const HELPER_EXPECT: &str = "CWTEST_GOLDEN_EXPECT";
 
@@ -138,7 +141,7 @@ fn update_helper() {
     };
     let goldens = Goldens::new(dir);
     assert!(goldens.is_updating());
-    if std::env::var_os(HELPER_EXPECT).is_some_and(|v| v == "refused") {
+    if std::env::var_os(HELPER_EXPECT).is_some_and(|value| value == "refused") {
         let err = goldens.check("out/list.txt", "fresh\n").unwrap_err();
         assert!(matches!(err, Error::GoldenSymlink { .. }), "{err:?}");
     } else {

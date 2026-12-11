@@ -2,7 +2,8 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "root is the fixture adapter for temporary roots: it creates, inspects and canonicalizes the directory a test owns, and reads the temporary directory"
+    reason = "root is the fixture adapter for temporary roots: it creates, inspects and \
+        canonicalizes the directory a test owns, and reads the temporary directory"
 )]
 
 use std::ffi::OsStr;
@@ -11,6 +12,9 @@ use std::process::Command;
 
 use crate::Error;
 use crate::child;
+
+/// What separates `PATH` entries.
+pub(crate) const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 
 /// A private temporary directory for one test, removed on drop.
 ///
@@ -168,6 +172,36 @@ impl TempRoot {
         self.path().join("elsewhere").join(name)
     }
 
+    /// A command for `program` with an isolated environment, run in the temp
+    /// root.
+    ///
+    /// The working directory is [`path`](Self::path), so a child starts
+    /// inside the fixture, not in the checkout the tests run from; the test
+    /// may set another with [`Command::current_dir`]. That alone does not
+    /// stop a child looking upward: the temp root sits under the system
+    /// temporary directory, which may itself be inside a repository. So
+    /// `GIT_CEILING_DIRECTORIES` is set to the temp root's parent, and git
+    /// run in the temp root or below never discovers a repository above it.
+    /// Two limits: a tool that searches upward for its own files by other
+    /// means is not bounded, and on Unix git splits the variable at `:`, so
+    /// if the temp root's parent has a `:` in its path the ceiling is lost
+    /// and git may discover an enclosing repository. The environment is cleared, then `HOME` is set
+    /// to [`home`](Self::home),
+    /// `<APP>_ROOT` to [`app_root`](Self::app_root), and `PATH` to
+    /// [`bin`](Self::bin) followed by the system's standard program
+    /// directories (`/usr/bin:/bin` on Unix), and `GIT_CEILING_DIRECTORIES`
+    /// as above. Nothing else is inherited: a
+    /// variable the test needs is set on the returned command with
+    /// [`Command::env`].
+    ///
+    /// `program` is resolved as [`Command::new`] resolves it; give an
+    /// absolute path (such as `env!("CARGO_BIN_EXE_<name>")`) to run the
+    /// exact binary cargo built.
+    #[must_use]
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        child::isolated(program.as_ref(), self)
+    }
+
     /// Remove the temp root and everything in it, returning what went wrong
     /// instead of ignoring it as drop does.
     ///
@@ -183,45 +217,13 @@ impl TempRoot {
             source,
         })
     }
-
-    /// A command for `program` with an isolated environment, run in the temp
-    /// root.
-    ///
-    /// The working directory is [`path`](Self::path), so a child starts
-    /// inside the fixture, not in the checkout the tests run from; the test
-    /// may set another with [`Command::current_dir`]. That alone does not
-    /// stop a child looking upward: the temp root sits under the system
-    /// temporary directory, which may itself be inside a repository. So
-    /// `GIT_CEILING_DIRECTORIES` is set to the temp root's parent, and git
-    /// run in the temp root or below never discovers a repository above it.
-    /// Two limits: a tool that searches upward for its own files by other
-    /// means is not bounded, and on Unix git splits the variable at `:`, so
-    /// if the temp root's parent has a `:` in its path the ceiling is lost
-    /// and git may discover an enclosing repository. The environment is cleared, then `HOME` is set to [`home`](Self::home),
-    /// `<APP>_ROOT` to [`app_root`](Self::app_root), and `PATH` to
-    /// [`bin`](Self::bin) followed by the system's standard program
-    /// directories (`/usr/bin:/bin` on Unix), and `GIT_CEILING_DIRECTORIES`
-    /// as above. Nothing else is inherited: a
-    /// variable the test needs is set on the returned command with
-    /// [`Command::env`].
-    ///
-    /// `program` is resolved as [`Command::new`] resolves it; give an
-    /// absolute path (such as `env!("CARGO_BIN_EXE_<name>")`) to run the
-    /// exact binary cargo built.
-    #[must_use]
-    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        child::isolated(program.as_ref(), self)
-    }
 }
-
-/// What separates `PATH` entries.
-pub(crate) const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 
 /// `[A-Z][A-Z0-9_]*`, not ending in `_`.
 fn valid_prefix(prefix: &str) -> bool {
     let mut bytes = prefix.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_uppercase())
-        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    bytes.next().is_some_and(|byte| byte.is_ascii_uppercase())
+        && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
         && !prefix.ends_with('_')
 }
 

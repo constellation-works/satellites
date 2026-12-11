@@ -24,86 +24,9 @@
 
 #![expect(
     clippy::disallowed_types,
-    reason = "the lock adapter: the holder record is written and read through the lock's own File, and Linux identity opens the owner's proc stat file"
+    reason = "the lock adapter: the holder record is written and read through the lock's own File, \
+        and Linux identity opens the owner's proc stat file"
 )]
-
-use cw_base::Clock;
-use std::fmt;
-use std::fs::File;
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
-
-/// The most bytes a record may take, for the writer and the reader alike.
-const RECORD_CAP: usize = 4096;
-
-/// Who holds a lock, as the holder recorded it.
-///
-/// A waiter names the holder only while the process that wrote the record
-/// is alive. On Linux that is checked against the process's start time, so
-/// an exited process, a zombie, a reused pid or a record without a start
-/// time is not named. Elsewhere on Unix only the pid's existence is checked:
-/// a zombie, or an unrelated process that reused the pid, may be named.
-/// Native Windows names no holder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Holder {
-    /// The holder's process id.
-    pub pid: u32,
-    /// When it took the lock, as an RFC 3339 timestamp in UTC.
-    pub time: String,
-    /// What it said it was doing, cut at a character boundary when the whole
-    /// record would not fit in 4096 bytes.
-    pub label: String,
-}
-
-impl fmt::Display for Holder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "pid {} ({}) since {}", self.pid, self.label, self.time)
-    }
-}
-
-/// A record as read back: the holder, and the start time of its process
-/// when the writer's platform records one.
-struct Record {
-    holder: Holder,
-    start: Option<u64>,
-}
-
-/// Replace the record in `file` with this process, now, and `label`.
-pub(super) fn record(file: &File, label: &str) -> io::Result<()> {
-    let pid = std::process::id();
-    let time = Clock::system().now_rfc3339().unwrap_or_default();
-    overwrite(
-        file,
-        encode(pid, identity::start_of(pid), &time, label).as_bytes(),
-    )
-}
-
-/// Clear the record on release.
-pub(super) fn clear(file: &File) -> io::Result<()> {
-    overwrite(file, b"")
-}
-
-/// The recorded holder, when there is a readable record and the process
-/// that wrote it is still alive, as far as this platform can tell (see the
-/// module docs). Nothing decides ownership from it.
-pub(super) fn read_live(file: &File) -> Option<Holder> {
-    let mut bytes = Vec::new();
-    let mut reader = file;
-    reader.seek(SeekFrom::Start(0)).ok()?;
-    reader
-        .take(u64::try_from(RECORD_CAP).ok()?)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let record = decode(std::str::from_utf8(&bytes).ok()?.trim())?;
-    identity::wrote_and_lives(record.holder.pid, record.start).then_some(record.holder)
-}
-
-fn overwrite(file: &File, bytes: &[u8]) -> io::Result<()> {
-    let mut writer = file;
-    writer.set_len(0)?;
-    writer.seek(SeekFrom::Start(0))?;
-    writer.write_all(bytes)?;
-    writer.sync_data()
-}
 
 #[cfg(target_os = "linux")]
 mod identity {
@@ -127,7 +50,7 @@ mod identity {
         // invalid UTF-8 included; the fields after the last `)` are plain
         // ASCII. State is field 3, start time field 22: the first and the
         // twentieth after the name.
-        let after = bytes.iter().rposition(|b| *b == b')')? + 1;
+        let after = bytes.iter().rposition(|byte| *byte == b')')? + 1;
         let rest = std::str::from_utf8(&bytes[after..]).ok()?;
         let mut fields = rest.split_whitespace();
         let state = fields.next()?.chars().next()?;
@@ -197,6 +120,86 @@ mod identity {
     }
 }
 
+use cw_base::Clock;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+
+/// The most bytes a record may take, for the writer and the reader alike.
+const RECORD_CAP: usize = 4096;
+
+/// Who holds a lock, as the holder recorded it.
+///
+/// A waiter names the holder only while the process that wrote the record
+/// is alive. On Linux that is checked against the process's start time, so
+/// an exited process, a zombie, a reused pid or a record without a start
+/// time is not named. Elsewhere on Unix only the pid's existence is checked:
+/// a zombie, or an unrelated process that reused the pid, may be named.
+/// Native Windows names no holder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    /// The holder's process id.
+    pub pid: u32,
+    /// When it took the lock, as an RFC 3339 timestamp in UTC.
+    pub time: String,
+    /// What it said it was doing, cut at a character boundary when the whole
+    /// record would not fit in 4096 bytes.
+    pub label: String,
+}
+
+impl fmt::Display for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "pid {} ({}) since {}", self.pid, self.label, self.time)
+    }
+}
+
+/// A record as read back: the holder, and the start time of its process
+/// when the writer's platform records one.
+struct Record {
+    holder: Holder,
+    start: Option<u64>,
+}
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// Replace the record in `file` with this process, now, and `label`.
+pub(super) fn record(file: &File, label: &str) -> io::Result<()> {
+    let pid = std::process::id();
+    let time = Clock::system().now_rfc3339().unwrap_or_default();
+    overwrite(
+        file,
+        encode(pid, identity::start_of(pid), &time, label).as_bytes(),
+    )
+}
+
+/// Clear the record on release.
+pub(super) fn clear(file: &File) -> io::Result<()> {
+    overwrite(file, b"")
+}
+
+/// The recorded holder, when there is a readable record and the process
+/// that wrote it is still alive, as far as this platform can tell (see the
+/// module docs). Nothing decides ownership from it.
+pub(super) fn read_live(file: &File) -> Option<Holder> {
+    let mut bytes = Vec::new();
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    reader
+        .take(u64::try_from(RECORD_CAP).ok()?)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let record = decode(std::str::from_utf8(&bytes).ok()?.trim())?;
+    identity::wrote_and_lives(record.holder.pid, record.start).then_some(record.holder)
+}
+
+fn overwrite(file: &File, bytes: &[u8]) -> io::Result<()> {
+    let mut writer = file;
+    writer.set_len(0)?;
+    writer.seek(SeekFrom::Start(0))?;
+    writer.write_all(bytes)?;
+    writer.sync_data()
+}
+
 /// `{"pid":1,"start":2,"time":"…","label":"…"}` and a newline, at most
 /// [`RECORD_CAP`] bytes: the label is cut at a character boundary to fit.
 fn encode(pid: u32, start: Option<u64>, time: &str, label: &str) -> String {
@@ -220,12 +223,12 @@ fn encode(pid: u32, start: Option<u64>, time: &str, label: &str) -> String {
 fn push_string(out: &mut String, text: &str, budget: usize) {
     out.push('"');
     let mut used = 0;
-    for c in text.chars() {
-        let escaped = match c {
+    for character in text.chars() {
+        let escaped = match character {
             '"' => String::from("\\\""),
             '\\' => String::from("\\\\"),
-            c if u32::from(c) < 0x20 => format!("\\u{:04x}", u32::from(c)),
-            c => c.to_string(),
+            character if u32::from(character) < 0x20 => format!("\\u{:04x}", u32::from(character)),
+            character => character.to_string(),
         };
         used += escaped.len();
         if used > budget {
@@ -273,13 +276,11 @@ fn decode(text: &str) -> Option<Record> {
 
 fn parse_number(chars: &mut Chars<'_>) -> Option<u64> {
     let mut digits = String::new();
-    while let Some(c) = chars.next_if(char::is_ascii_digit) {
-        digits.push(c);
+    while let Some(character) = chars.next_if(char::is_ascii_digit) {
+        digits.push(character);
     }
     digits.parse().ok()
 }
-
-type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 fn expect(chars: &mut Chars<'_>, want: char) -> Option<()> {
     (chars.next()? == want).then_some(())
@@ -304,7 +305,7 @@ fn parse_string(chars: &mut Chars<'_>) -> Option<String> {
                 }
                 _ => return None,
             },
-            c => out.push(c),
+            character => out.push(character),
         }
     }
 }

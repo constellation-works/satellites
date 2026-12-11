@@ -8,12 +8,12 @@ use cw_mcp::testing::Harness;
 use cw_mcp::{Access, Server, ServerInfo, Tool};
 use serde_json::{Value, json};
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
 /// DEL and the C1 controls around ordinary text, a character just outside
 /// each end of the range, one beyond ASCII and a control `serde_json`
 /// already escapes.
 const CONTROLS: &str = "a\u{7f}b\u{80}c\u{85}d\u{9f}e\u{7e}\u{a0}é\u{1b}";
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct Input {
@@ -60,7 +60,7 @@ fn call(harness: &mut Harness, tool: &str, text: &str) -> TestResult<(String, Va
 /// Nothing in `line` is left raw but the ASCII a JSON encoder keeps.
 fn assert_escaped(line: &str) {
     assert!(
-        !line.contains(|c: char| matches!(c, '\u{7f}'..='\u{9f}')),
+        !line.contains(|character: char| matches!(character, '\u{7f}'..='\u{9f}')),
         "{line:?}"
     );
     for escape in ["\\u007f", "\\u0080", "\\u0085", "\\u009f"] {

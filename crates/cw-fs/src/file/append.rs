@@ -2,16 +2,18 @@
 
 #![expect(
     clippy::disallowed_types,
-    reason = "append is the file adapter: it opens the log with owner only mode and holds the handle it writes to"
+    reason = "append is the file adapter: it opens the log with owner only mode and holds the \
+        handle it writes to"
 )]
+
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::Path;
 
 use super::open::{Access, open_regular};
 use crate::dir::sync_parent;
 use crate::error::{Error, Result};
 use crate::inspect::check_owner_and_mode;
-use std::fs::File;
-use std::io::{self, Write as _};
-use std::path::Path;
 
 /// Append `line` to `path` in one write and flush it, creating the file
 /// `0600` when it is absent.
@@ -37,17 +39,19 @@ use std::path::Path;
 pub fn append(path: &Path, line: &[u8]) -> Result<()> {
     let (mut file, created) = match create(path) {
         Ok(file) => (file, true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             let file = open_regular(path, Access::Append, "open")?;
-            let meta = file.metadata().map_err(|e| Error::io("inspect", path, e))?;
+            let meta = file
+                .metadata()
+                .map_err(|error| Error::io("inspect", path, error))?;
             check_owner_and_mode(path, &meta, "600")?;
             (file, false)
         }
-        Err(e) => return Err(Error::io("create", path, e)),
+        Err(error) => return Err(Error::io("create", path, error)),
     };
     let written = file
         .write(line)
-        .map_err(|e| Error::io("append to", path, e))?;
+        .map_err(|error| Error::io("append to", path, error))?;
     if written != line.len() {
         return Err(Error::io(
             "append to",
@@ -58,7 +62,8 @@ pub fn append(path: &Path, line: &[u8]) -> Result<()> {
             ),
         ));
     }
-    file.sync_data().map_err(|e| Error::io("sync", path, e))?;
+    file.sync_data()
+        .map_err(|error| Error::io("sync", path, error))?;
     if created { sync_parent(path) } else { Ok(()) }
 }
 

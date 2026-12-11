@@ -1,13 +1,19 @@
 //! Serving a connection on a private runtime.
 
-use super::escape::EscapeControls;
-use super::handler::Handler;
-use crate::error::{Error, Result};
-use crate::server::Server;
 use rmcp::ServiceExt as _;
 use rmcp::service::ServerInitializeError;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+
+use super::escape::EscapeControls;
+use super::handler::Handler;
+use crate::error::{Error, Result};
+use crate::server::Server;
+
+/// How long the runtime waits, once the session has ended, for a tool
+/// function still running before abandoning it. The SDK has already waited
+/// up to 5 s for in-flight answers by then.
+pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The runtime a server runs on: one thread for the protocol, and the
 /// blocking pool for the tools' functions.
@@ -17,11 +23,6 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()
         .map_err(Error::Runtime)
 }
-
-/// How long the runtime waits, once the session has ended, for a tool
-/// function still running before abandoning it. The SDK has already waited
-/// up to 5 s for in-flight answers by then.
-pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Serve `server` over standard input and output, blocking until the client
 /// closes its input.

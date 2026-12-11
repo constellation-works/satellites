@@ -7,8 +7,8 @@
 //!   whole command tree: every command has a one-line summary no longer
 //!   than the limit.
 
-mod groups;
+mod group;
 mod summary;
 
-pub use groups::{Group, grouped};
+pub use group::{Group, grouped};
 pub use summary::{SUMMARY_LIMIT, check_summaries};

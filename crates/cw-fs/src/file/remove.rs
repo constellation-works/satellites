@@ -2,15 +2,17 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "remove is the file adapter delete: it inspects the path and unlinks only a regular file it has judged"
+    reason = "remove is the file adapter delete: it inspects the path and unlinks only a regular \
+        file it has judged"
 )]
+
+use std::io;
+use std::path::Path;
 
 use super::open::judge;
 use crate::dir::sync_parent;
 use crate::error::{Error, Result};
 use crate::inspect::{check_owner_and_mode, inspect_dir};
-use std::io;
-use std::path::Path;
 
 /// Remove the regular file at `path` and flush its directory, so the removal
 /// survives a crash as a write would. A file that is already gone, or whose
@@ -31,14 +33,14 @@ pub fn remove(path: &Path) -> Result<()> {
     }
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(Error::io("inspect", path, e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::io("inspect", path, error)),
     };
     judge(path, meta.file_type())?;
     check_owner_and_mode(path, &meta, "600")?;
     match std::fs::remove_file(path) {
         Ok(()) => sync_parent(path),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io("remove", path, e)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Error::io("remove", path, error)),
     }
 }

@@ -24,9 +24,10 @@
 //! Every cell is escaped first ([`super::escape`]), so a value cannot break
 //! its line or reach the terminal as control.
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 use super::escape::escape;
 use super::style::{Color, Role};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The narrowest a truncatable column shrinks to, unless its header is
 /// wider.
@@ -71,6 +72,11 @@ impl Column {
         }
     }
 
+    /// The narrowest this column is cut to, when it is truncatable.
+    fn floor(&self) -> usize {
+        MIN_TRUNCATED_WIDTH.max(self.header.width())
+    }
+
     /// The same column, right-aligned: for numbers.
     #[must_use]
     pub fn right(self) -> Self {
@@ -105,11 +111,6 @@ impl Column {
             optional: Some(order),
             ..self
         }
-    }
-
-    /// The narrowest this column is cut to, when it is truncatable.
-    fn floor(&self) -> usize {
-        MIN_TRUNCATED_WIDTH.max(self.header.width())
     }
 }
 
@@ -151,14 +152,14 @@ impl Cell {
         Self::default()
     }
 
+    fn text(&self) -> &str {
+        self.text.as_deref().unwrap_or(ABSENT)
+    }
+
     /// The same cell, coloured in `role` where colour is on.
     #[must_use]
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
-    }
-
-    fn text(&self) -> &str {
-        self.text.as_deref().unwrap_or(ABSENT)
     }
 }
 
@@ -198,18 +199,6 @@ impl Table {
             columns: columns.into_iter().collect(),
             rows: Vec::new(),
         }
-    }
-
-    /// Add one record's row.
-    pub fn push(&mut self, cells: impl IntoIterator<Item = impl Into<Cell>>) {
-        self.rows.push(cells.into_iter().map(Into::into).collect());
-    }
-
-    /// The same table with one more row.
-    #[must_use]
-    pub fn row(mut self, cells: impl IntoIterator<Item = impl Into<Cell>>) -> Self {
-        self.push(cells);
-        self
     }
 
     /// The number of records.
@@ -253,7 +242,7 @@ impl Table {
             text: out,
             left_out: left_out
                 .into_iter()
-                .map(|i| self.columns[i].header.clone())
+                .map(|index| self.columns[index].header.clone())
                 .collect(),
         }
     }
@@ -272,7 +261,7 @@ impl Table {
     /// A row's escaped text and role, one per column.
     fn cells(&self, row: &[Cell]) -> Vec<(String, Role)> {
         (0..self.columns.len())
-            .map(|i| match row.get(i) {
+            .map(|index| match row.get(index) {
                 Some(cell) => (escape(cell.text()).into_owned(), cell.role),
                 None => (ABSENT.to_owned(), Role::Neutral),
             })
@@ -282,9 +271,9 @@ impl Table {
     /// Whether some row holds a value in column `i`. An absent cell, a
     /// missing one and one of empty text hold none: an empty-text cell is a
     /// layout cell, such as a continuation row's.
-    fn has_value(&self, i: usize) -> bool {
+    fn has_value(&self, index: usize) -> bool {
         self.rows.iter().any(|row| {
-            row.get(i)
+            row.get(index)
                 .and_then(|cell| cell.text.as_deref())
                 .is_some_and(|text| !text.is_empty())
         })
@@ -298,9 +287,9 @@ impl Table {
         header
             .iter()
             .enumerate()
-            .map(|(i, (heading, _))| {
+            .map(|(index, (heading, _))| {
                 body.iter()
-                    .filter_map(|row| row.get(i))
+                    .filter_map(|row| row.get(index))
                     .map(|(text, _)| text.width())
                     .fold(heading.width(), usize::max)
             })
@@ -317,7 +306,7 @@ impl Table {
         body: &[Vec<(String, Role)>],
     ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
         let mut shown: Vec<usize> = (0..self.columns.len())
-            .filter(|&i| self.has_value(i))
+            .filter(|&index| self.has_value(index))
             .collect();
         if shown.is_empty() {
             // Every column is empty: keep the first, so each record still
@@ -328,10 +317,10 @@ impl Table {
         // rightmost first.
         let mut optional: Vec<(u32, usize)> = shown
             .iter()
-            .filter_map(|&i| self.columns[i].optional.map(|order| (order, i)))
+            .filter_map(|&index| self.columns[index].optional.map(|order| (order, index)))
             .collect();
-        optional.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-        let mut optional = optional.into_iter().map(|(_, i)| i);
+        optional.sort_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)));
+        let mut optional = optional.into_iter().map(|(_, index)| index);
         let mut left_out = Vec::new();
         let widths = loop {
             let fitted = match self.fit(&shown, natural, limit) {
@@ -346,13 +335,14 @@ impl Table {
                         self.push_line(&mut line, &shown, &floors, cells, false);
                         line.trim_end_matches('\n').width() <= limit
                     });
-                    fits.then(|| Fitted {
-                        cap: floors
-                            .iter()
-                            .zip(&shown)
-                            .any(|(&width, &i)| width < natural[i])
-                            .then_some(0),
+                    let cap = floors
+                        .iter()
+                        .zip(&shown)
+                        .any(|(&width, &index)| width < natural[index])
+                        .then_some(0);
+                    fits.then_some(Fitted {
                         widths: floors,
+                        cap,
                     })
                 }
             };
@@ -360,7 +350,7 @@ impl Table {
                 .as_ref()
                 .is_none_or(|fitted| fitted.cap.is_some_and(|cap| cap < READABLE_WIDTH));
             if too_narrow && let Some(next) = optional.next() {
-                shown.retain(|&i| i != next);
+                shown.retain(|&index| index != next);
                 left_out.push(next);
                 continue;
             }
@@ -387,17 +377,23 @@ impl Table {
     /// its floor, those widths come back as the error.
     fn fit(&self, shown: &[usize], natural: &[usize], limit: usize) -> Result<Fitted, Vec<usize>> {
         let gutters = 2 * shown.len().saturating_sub(1);
-        let width_at = |i: usize, cap: usize| {
-            let column = &self.columns[i];
+        let width_at = |index: usize, cap: usize| {
+            let column = &self.columns[index];
             if column.truncate {
-                cap.max(column.floor()).min(natural[i])
+                cap.max(column.floor()).min(natural[index])
             } else {
-                natural[i]
+                natural[index]
             }
         };
-        let line_at = |cap: usize| gutters + shown.iter().map(|&i| width_at(i, cap)).sum::<usize>();
-        let widest = shown.iter().map(|&i| natural[i]).max().unwrap_or(0);
-        let widths_at = |cap: usize| shown.iter().map(|&i| width_at(i, cap)).collect();
+        let line_at = |cap: usize| {
+            gutters
+                + shown
+                    .iter()
+                    .map(|&index| width_at(index, cap))
+                    .sum::<usize>()
+        };
+        let widest = shown.iter().map(|&index| natural[index]).max().unwrap_or(0);
+        let widths_at = |cap: usize| shown.iter().map(|&index| width_at(index, cap)).collect();
         if line_at(widest) <= limit {
             return Ok(Fitted {
                 widths: widths_at(widest),
@@ -433,7 +429,7 @@ impl Table {
         color: bool,
     ) {
         let last = shown.len().saturating_sub(1);
-        for (i, (&index, &width)) in shown.iter().zip(widths).enumerate() {
+        for (position, (&index, &width)) in shown.iter().zip(widths).enumerate() {
             let column = &self.columns[index];
             let (text, role) = &cells[index];
             let text = truncate(text, width);
@@ -444,18 +440,30 @@ impl Table {
                     out.push_str(&pad);
                     out.push_str(&painted);
                 }
-                Align::Left if i == last => out.push_str(&painted),
+                Align::Left if position == last => out.push_str(&painted),
                 Align::Left => {
                     out.push_str(&painted);
                     out.push_str(&pad);
                 }
             }
-            if i != last {
+            if position != last {
                 out.push_str("  ");
             }
         }
         out.truncate(out.trim_end_matches(' ').len());
         out.push('\n');
+    }
+
+    /// Add one record's row.
+    pub fn push(&mut self, cells: impl IntoIterator<Item = impl Into<Cell>>) {
+        self.rows.push(cells.into_iter().map(Into::into).collect());
+    }
+
+    /// The same table with one more row.
+    #[must_use]
+    pub fn row(mut self, cells: impl IntoIterator<Item = impl Into<Cell>>) -> Self {
+        self.push(cells);
+        self
     }
 }
 
@@ -468,13 +476,13 @@ fn truncate(text: &str, width: usize) -> String {
     let keep = width.saturating_sub(1);
     let mut cut = String::new();
     let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > keep {
+    for character in text.chars() {
+        let cell_width = character.width().unwrap_or(0);
+        if used + cell_width > keep {
             break;
         }
-        cut.push(c);
-        used += w;
+        cut.push(character);
+        used += cell_width;
     }
     if width > 0 && !cut.ends_with('…') {
         cut.push('…');

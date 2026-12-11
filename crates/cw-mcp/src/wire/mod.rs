@@ -8,6 +8,7 @@ mod escape;
 mod handler;
 mod serve;
 
+pub(crate) use serve::serve_stdio;
+
 #[cfg(feature = "test-support")]
 pub(crate) use duplex::DuplexClient;
-pub(crate) use serve::serve_stdio;

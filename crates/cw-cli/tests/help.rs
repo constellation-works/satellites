@@ -4,16 +4,6 @@ use clap::Command;
 use cw_cli::Error;
 use cw_cli::help::{Group, SUMMARY_LIMIT, check_summaries, grouped};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn cli() -> Command {
-    Command::new("notes")
-        .about("Keep short notes")
-        .subcommand(Command::new("add").about("Add a note"))
-        .subcommand(Command::new("list").about("List the notes, newest first\n\nMore detail."))
-        .subcommand(Command::new("doctor").about("Check the store"))
-}
-
 const GROUPS: &[Group<'_>] = &[
     Group {
         heading: "Notes",
@@ -24,6 +14,16 @@ const GROUPS: &[Group<'_>] = &[
         commands: &["doctor"],
     },
 ];
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn cli() -> Command {
+    Command::new("notes")
+        .about("Keep short notes")
+        .subcommand(Command::new("add").about("Add a note"))
+        .subcommand(Command::new("list").about("List the notes, newest first\n\nMore detail."))
+        .subcommand(Command::new("doctor").about("Check the store"))
+}
 
 #[test]
 fn the_root_help_lists_commands_under_headings() {

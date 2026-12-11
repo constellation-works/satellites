@@ -5,12 +5,14 @@
     unix,
     expect(
         clippy::disallowed_types,
-        reason = "the directory flush opens the directory read only to sync it; this module is the directory adapter's only handle"
+        reason = "the directory flush opens the directory read only to sync it; this module is the \
+            directory adapter's only handle"
     )
 )]
 
-use crate::error::{Error, Result};
 use std::path::Path;
+
+use crate::error::{Error, Result};
 
 /// The directory that holds `path`: `.` for a bare file name.
 pub(crate) fn parent_of(path: &Path) -> &Path {
@@ -22,7 +24,7 @@ pub(crate) fn parent_of(path: &Path) -> &Path {
 /// Flush the directory that holds `path`.
 pub(crate) fn sync_parent(path: &Path) -> Result<()> {
     let dir = parent_of(path);
-    sync_dir(dir).map_err(|e| Error::io("sync directory", dir, e))
+    sync_dir(dir).map_err(|error| Error::io("sync directory", dir, error))
 }
 
 /// A filesystem that cannot flush a directory at all answers the flush with
@@ -35,8 +37,15 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     let handle = std::fs::File::open(dir)?;
     match handle.sync_all() {
         Ok(()) => Ok(()),
-        Err(e) if matches!(Errno::from_io_error(&e), Some(Errno::INVAL | Errno::NOTSUP)) => Ok(()),
-        Err(e) => Err(e),
+        Err(error)
+            if matches!(
+                Errno::from_io_error(&error),
+                Some(Errno::INVAL | Errno::NOTSUP)
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 

@@ -48,13 +48,11 @@ pub mod server;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod tool;
-
 mod wire;
 
 pub use error::{Error, Result};
-pub use server::{Server, ServerInfo, serve_stdio};
-pub use tool::{Access, Tool};
-
 /// The `schemars` this crate derives input schemas with, so a project
 /// derives `JsonSchema` from the same version.
 pub use schemars;
+pub use server::{Server, ServerInfo, serve_stdio};
+pub use tool::{Access, Tool};

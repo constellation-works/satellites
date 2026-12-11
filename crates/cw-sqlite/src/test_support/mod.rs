@@ -1,11 +1,12 @@
 //! For a project's own tests, behind the `test-support` feature: a database
 //! in a temporary root, and a database staged at an older schema version.
 
+use std::path::Path;
+use tempfile::TempDir;
+
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::migration::Step;
-use std::path::Path;
-use tempfile::TempDir;
 
 /// The file name [`temp_db`] gives the database in its root.
 pub const DB_FILE: &str = "test.db";

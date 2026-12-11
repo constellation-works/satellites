@@ -7,5 +7,5 @@ pub(super) fn is_identifier(text: &str, max_len: usize) -> bool {
         && text.len() <= max_len
         && text
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-_@+:/".contains(&b))
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-_@+:/".contains(&byte))
 }

@@ -63,6 +63,16 @@ match_wildcard_for_single_variants = "warn"
 cast_possible_truncation = "warn"
 cast_sign_loss = "warn"
 cast_possible_wrap = "warn"
+# STD-12 R14: no one-letter bindings; clippy.toml empties the lint's default
+# allow-list.
+min_ident_chars = "warn"
+# STD-12 R15: no glob imports, apart from the lints' own default exceptions.
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+# STD-12 R20: top-level item order (groups in clippy.toml).
+arbitrary_source_item_ordering = "warn"
+# STD-12 R23: struct literal fields in declaration order (clippy.toml).
+inconsistent_struct_constructor = "warn"
 
 [workspace.lints.rust]
 # Published crates: every public item is documented.
