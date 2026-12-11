@@ -2,8 +2,8 @@
 title: Table fit — Decisions
 owner: claude
 created_date: 2026-11-29
-updated_date: 2026-11-29
-status: Draft
+updated_date: 2026-12-11
+status: Accepted
 feature: table-fit
 doc_role: decisions
 summary: Why cut columns share one cap, why optional columns go at a readable width, and why an empty column is left out only on a terminal.
