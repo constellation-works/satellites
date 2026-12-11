@@ -96,9 +96,8 @@ hostile-env-test:
 	./scripts/tests/hostile-env-test.sh
 	./scripts/hostile-env-test.sh $(CARGO) test --workspace --all-targets $(LOCKED)
 
-# The constellation standards this repo adopted are vendored under
-# docs/standards/ by operations/scripts/sync-standards.sh, which also writes
-# check.sh.
+# Canon's `canon sync` generates the read-only docs/standards/ tree and
+# check.sh. See docs/standards-maintenance.md for the declare-then-vendor steps.
 standards-check:
 	@if [ -f docs/standards/check.sh ]; then \
 		sh docs/standards/check.sh; \
