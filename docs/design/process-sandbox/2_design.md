@@ -2,7 +2,7 @@
 title: cw-sandbox — Design
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-04
+updated_date: 2026-12-11
 status: Draft
 feature: process-sandbox
 doc_role: design
@@ -78,6 +78,18 @@ pub enum Network { None, Any, Tcp(Vec<u16>) }
 
 pub enum Backend { Landlock, Bubblewrap, Seatbelt }
 
+/// Base environment policy for the child before applying the explicit
+/// `env` and `env_remove` mappings already set on `command` (`Command::get_envs`).
+pub enum EnvPolicy {
+    /// Start from an empty environment (`Command::env_clear`) and apply only
+    /// the explicit mappings on `command` (such as those installed by
+    /// `cw_supervise::env::allow` or `Allow::apply_from`).
+    Cleared,
+    /// Inherit the caller process's environment, modified by the explicit
+    /// `env` and `env_remove` mappings on `command`.
+    Inherit,
+}
+
 /// What this host can apply. Cached; `refresh` probes again.
 pub struct Host { /* private */ }
 
@@ -91,8 +103,13 @@ impl Host {
 }
 
 impl Boundary {
-    /// Change `command` so its child starts inside this boundary.
-    pub fn confine(&self, backend: Backend, command: Command) -> Result<Confined, Error>;
+    /// Change `command` so its child starts inside this boundary under `env`.
+    pub fn confine(
+        &self,
+        backend: Backend,
+        command: Command,
+        env: EnvPolicy,
+    ) -> Result<Confined, Error>;
 }
 
 /// A command ready for `cw_supervise::Run::new`, plus anything that must
@@ -112,15 +129,20 @@ pub struct Enforcement { pub reads: Hold, pub writes: Hold, pub network: Hold }
 pub enum Hold { Kernel, Host }
 ```
 
-`confine` takes the program, arguments, environment and working directory the caller already set on the `Command`, and keeps them. For Bubblewrap and Seatbelt it builds a new `Command` for the wrapper and moves them across. The environment stays the caller's choice; `cw_supervise::env::allow` composes it as before (STD-05 §R10).
+`confine` takes the program, arguments, working directory, explicit environment entries (`Command::get_envs`), and base `EnvPolicy` from the caller. Rust's stable `Command::get_envs` exposes explicit `env` and `env_remove` mappings, not whether `Command::env_clear` was called — so `Command` alone cannot distinguish an inherited environment from a cleared environment with the same mappings (including one built by `cw_supervise::env::Allow::apply_from`, which calls `env_clear` first). Passing `EnvPolicy` makes that base policy explicit without a boolean mode flag (STD-02 §R36).
+
+- **Bubblewrap and Seatbelt** build a new `Command` for the wrapper, copy the program, arguments and working directory, call `env_clear()` when `env` is `EnvPolicy::Cleared` (leaving inheritance intact for `EnvPolicy::Inherit`), and replay each `Command::get_envs` entry via `Command::env` / `Command::env_remove` on the wrapper `Command` — never passing environment values in wrapper `argv` (STD-05 §R12).
+- **Landlock** enforces `EnvPolicy::Cleared` by snapshotting `Command::get_envs`, calling `env_clear()`, and reapplying those entries before attaching `pre_exec`, so a cleared policy holds even if the caller did not call `env_clear` first. `EnvPolicy::Inherit` keeps the caller's `Command` in place and requires an uncleared `Command`.
+- `cw_supervise::env::allow` and `Allow::apply_from` compose with `confine` when paired with `EnvPolicy::Cleared` (STD-05 §R10).
 
 `Error` stands alone, as `cw_supervise::Error` does: `Unavailable { backend, reason }`, `Unenforceable { backend, what }` (for example a port list under Bubblewrap), `Path { path, source }` and `Spawn`. Adopters map it onto their own kind and code.
 
 ## 5. With cw-supervise
 
 ```rust
+cw_supervise::env::allow(&mut command, &["PATH", "HOME"]);
 let backend = Host::probe().choose(&boundary)?;
-let confined = boundary.confine(backend, command)?;
+let confined = boundary.confine(backend, command, EnvPolicy::Cleared)?;
 let (command, _held) = confined.into_command();
 let outcome = cw_supervise::Run::new(command, Duration::from_secs(60)).run()?;
 ```
@@ -135,8 +157,12 @@ The Landlock hook is the only `unsafe` code the crate needs (`Command::pre_exec`
 
 ## 6. Tests
 
-- **Compilation, on any platform.** A boundary compiled to a Landlock rule list, a `bwrap` argv and an SBPL profile, checked against golden files. These need no kernel.
+- **Compilation, on any platform.** A boundary compiled to a Landlock rule list, a `bwrap` argv and an SBPL profile, checked against golden files, plus wrapper `Command` construction checks confirming that Bubblewrap and Seatbelt clear the wrapper environment only under `EnvPolicy::Cleared`, forward `Command::get_envs` mappings via `Command::env` / `Command::env_remove`, and never pass environment values in wrapper `argv` (STD-05 §R12). These need no kernel.
 - **Enforcement, on the host that has it.** A child that tries to read a denied file, write outside a write root and connect to a live loopback listener, through the public API. A host without the backend reports a skip with the probe's reason, never a pass (STD-04 §R16).
+- **Environment policy preservation, on the host that has each backend.** Using synthetic variable names and values inside an isolated child driver process so the shared test runner's environment is never mutated (STD-04 §R6) and no host ambient variable is relied on (STD-03 §R20), run a child (such as `/usr/bin/env`) through `Boundary::confine` and `cw_supervise::Run` across every available backend (Landlock, Bubblewrap, Seatbelt) to distinguish all three regimes:
+  - *Cleared:* with a synthetic parent variable (`CW_SANDBOX_PARENT=parent_only`) present in the driver process and no explicit mappings on `Command`, `EnvPolicy::Cleared` yields an empty child environment (whether or not the caller called `Command::env_clear`).
+  - *Inherited:* with the same synthetic parent variable present, `EnvPolicy::Inherit` delivers `CW_SANDBOX_PARENT=parent_only` to the child and honors `Command::env_remove` on a second synthetic parent variable (`CW_SANDBOX_DROP`).
+  - *Explicitly configured:* with synthetic mappings (`Command::env("CW_SANDBOX_EXPLICIT", "synthetic_val")` and a `cw_supervise::env::Allow::apply_from` snapshot containing both allowed and disallowed synthetic keys), `EnvPolicy::Cleared` delivers only the explicitly configured or allowed synthetic variables and never `CW_SANDBOX_PARENT`, while `EnvPolicy::Inherit` delivers `CW_SANDBOX_PARENT` alongside the explicit overrides and without removed keys.
 - **Refusals.** A boundary the backend cannot hold, a missing root, a wrapper at an untrusted path, and a fake `bwrap` earlier on `PATH`.
 - `make ci` runs on Linux and macOS, so both platforms' enforcement tests run in CI if the Linux runner allows user namespaces; where it does not, that is recorded as a skip and as a gap in the handoff.
 
