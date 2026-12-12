@@ -8,15 +8,18 @@
 //!
 //! When a width is given (stdout is a terminal), the table is fitted to it:
 //!
-//! 1. A column with no value in any row (every cell absent or empty text) is
-//!    left out, with no notice.
+//! 1. Columns with no value in any row (every cell absent or empty text) are
+//!    left out first, with no notice; when every column has no value, the
+//!    first column stays so each record still has a line.
 //! 2. Truncatable columns that must shrink are cut to one shared cap, each
 //!    kept at or above its floor, and a cut value ends in a single `…`.
 //! 3. While that cap is below [`READABLE_WIDTH`] and cuts some column, or the
 //!    line cannot fit at all, optional columns are left out in ascending
-//!    order, two of the same order rightmost first.
-//! 4. While the line still cannot fit, columns are left out from the right.
-//!    The first column stays, and is cut only when it alone is too wide.
+//!    order, two of the same order rightmost first (including the first
+//!    original column when marked optional).
+//! 4. While the line still cannot fit, remaining columns are left out from the
+//!    right. The first remaining column stays, and is cut only when it alone
+//!    is too wide.
 //!
 //! The columns left out in steps 3 and 4 are named for the sink's notice.
 //! With no width nothing is cut or left out.

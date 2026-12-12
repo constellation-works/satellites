@@ -75,12 +75,12 @@ The first version let a table of fixed columns wider than the terminal run past 
 
 ### Decision
 
-After the optional columns, a table leaves out columns from the right until it fits, and names them. The first column stays, and is cut only when it alone is wider than the terminal. The alternative was to let the row run past the width, which is the wrapping the rule exists to stop.
+After empty-column filtering and optional-column removal (either of which can drop the first original column when it has no values or is marked optional), a table leaves out remaining columns from the right until it fits, and names them. The first remaining column stays, and is cut only when it alone is wider than the terminal. The alternative was to let the row run past the width, which is the wrapping the rule exists to stop.
 
 ### Consequences
 
 - No width wraps a row.
-- Cost: on a very narrow terminal a reader loses columns the program did not mark optional, and below the first column's width an identifier is cut.
+- Cost: on a very narrow terminal a reader loses columns the program did not mark optional, and below the first remaining column's width its cells are cut.
 
 ## An empty column is left out only when a width is known
 
@@ -92,9 +92,9 @@ A column that is `-` in every row takes room from the prose columns and tells th
 
 ### Decision
 
-A table with a known width leaves out a column absent in every row. A table with no width, and tab-separated output, keep every column. The alternative was a per-column switch, which every table would have to set and which no table so far needs.
+A table with a known width first filters out every column absent in every row (including the first original column when another column holds a value), except when every column is absent, in which case it retains the first column so each record still renders a line. A table with no width, and tab-separated output, keep every column. The alternative was a per-column switch, which every table would have to set and which no table so far needs.
 
 ### Consequences
 
 - Terminal tables are narrower, and piped output keeps one shape.
-- Cost: a reader on a terminal cannot tell an empty column from one the program does not have. The detail command and the JSON show the field.
+- Cost: a reader on a terminal cannot tell an empty column from one the program does not have, unless every column is empty, in which case the first column stays as `-`. The detail command and the JSON show the field.

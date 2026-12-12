@@ -349,6 +349,43 @@ fn an_empty_column_is_left_out_only_with_a_width() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn empty_first_column_goes_and_all_absent_table_keeps_the_first() -> TestResult {
+    // First column absent while a later column holds values: the first goes.
+    let empty_first = Table::new([Column::new("ID"), Column::new("TITLE"), Column::new("DASH")])
+        .row([Cell::absent(), Cell::new("first"), Cell::new("-")])
+        .row([Cell::new(""), Cell::new("more"), Cell::absent()]);
+    let (out, err) = at(&empty_first, 80)?;
+    assert_eq!(out, "TITLE  DASH\nfirst  -\nmore   -\n");
+    assert_eq!(err, "");
+    let (out, err) = emit(&empty_first, Probe::terminal(None), None)?;
+    assert_eq!(out, "ID  TITLE  DASH\n-   first  -\n    more   -\n");
+    assert_eq!(err, "");
+    let (out, err) = emit(&empty_first, Probe::piped(), None)?;
+    assert_eq!(out, "-\tfirst\t-\n\tmore\t-\n");
+    assert_eq!(err, "");
+
+    // Every column absent or empty: the first column stays so each row has a line.
+    let mut all_absent = Table::new([Column::new("IDENTIFIER"), Column::new("OWNER")])
+        .row([Cell::absent(), Cell::absent()])
+        .row([Cell::new(""), Cell::new("")]);
+    all_absent.push(std::iter::empty::<Cell>());
+    let (out, err) = at(&all_absent, 80)?;
+    assert_eq!(out, "IDENTIFIER\n-\n\n-\n");
+    assert_eq!(err, "");
+    // Narrower than the retained first column's header: cut, never left out.
+    let (out, err) = at(&all_absent, 4)?;
+    assert_eq!(out, "IDE…\n-\n\n-\n");
+    assert_eq!(err, "");
+    let (out, err) = emit(&all_absent, Probe::terminal(None), None)?;
+    assert_eq!(out, "IDENTIFIER  OWNER\n-           -\n\n-           -\n");
+    assert_eq!(err, "");
+    let (out, err) = emit(&all_absent, Probe::piped(), None)?;
+    assert_eq!(out, "-\t-\n\t\n-\t-\n");
+    assert_eq!(err, "");
+    Ok(())
+}
+
 /// Tables of every kind for the width sweep.
 fn sweep_tables() -> Vec<Table> {
     let fixed = Table::new([
@@ -448,6 +485,77 @@ fn optional_columns_go_before_any_other_when_the_line_cannot_fit() -> TestResult
     let (out, err) = at(&table, 26)?;
     assert_eq!(out, "ID  STATUS\nn1  in-progress\n");
     assert_eq!(err, "left out to fit the terminal: ROUTE\n");
+    Ok(())
+}
+
+#[test]
+fn optional_processing_can_remove_the_first_original_column() -> TestResult {
+    let prose = Table::new([
+        Column::new("SCOPE").optional(1),
+        Column::new("TITLE").truncatable(),
+        Column::new("OWNER"),
+    ])
+    .row([Cell::new("alpha"), Cell::new(letters(40)), Cell::new("ana")]);
+    // 5 + 5 + 4 gutters leave TITLE 16 at 30, below the readable width of 20.
+    // SCOPE is first, yet optional processing removes it and gives TITLE 23.
+    let (out, err) = at(&prose, 30)?;
+    assert_eq!(
+        out,
+        format!(
+            "TITLE{}  OWNER\n{}  ana\n",
+            " ".repeat(18),
+            cut(&letters(40), 23)
+        )
+    );
+    assert_eq!(err, "left out to fit the terminal: SCOPE\n");
+
+    let fixed = Table::new([
+        Column::new("SCOPE").optional(1),
+        Column::new("STATUS"),
+        Column::new("OWNER"),
+    ])
+    .row(["alpha", "in-progress", "ana"]);
+    let (out, err) = at(&fixed, 18)?;
+    assert_eq!(out, "STATUS       OWNER\nin-progress  ana\n");
+    assert_eq!(err, "left out to fit the terminal: SCOPE\n");
+    Ok(())
+}
+
+#[test]
+fn right_edge_fallback_keeps_the_first_remaining_column() -> TestResult {
+    // When the first original column is filtered out as empty, the first
+    // remaining column survives the right-edge fallback and is cut only when
+    // it alone exceeds the terminal.
+    let empty_first = Table::new([
+        Column::new("EMPTY"),
+        Column::new("IDENTIFIER"),
+        Column::new("STATUS"),
+    ])
+    .row([
+        Cell::absent(),
+        Cell::new("task-0001-alpha"),
+        Cell::new("in-progress"),
+    ]);
+    let (out, err) = at(&empty_first, 20)?;
+    assert_eq!(out, "IDENTIFIER\ntask-0001-alpha\n");
+    assert_eq!(err, "left out to fit the terminal: STATUS\n");
+    let (out, err) = at(&empty_first, 10)?;
+    assert_eq!(out, "IDENTIFIER\ntask-0001…\n");
+    assert_eq!(err, "left out to fit the terminal: STATUS\n");
+
+    // Same when optional processing drops the first original column first.
+    let optional_first = Table::new([
+        Column::new("SCOPE").optional(1),
+        Column::new("IDENTIFIER"),
+        Column::new("STATUS"),
+    ])
+    .row(["alpha", "task-0001-alpha", "in-progress"]);
+    let (out, err) = at(&optional_first, 20)?;
+    assert_eq!(out, "IDENTIFIER\ntask-0001-alpha\n");
+    assert_eq!(err, "left out to fit the terminal: SCOPE, STATUS\n");
+    let (out, err) = at(&optional_first, 10)?;
+    assert_eq!(out, "IDENTIFIER\ntask-0001…\n");
+    assert_eq!(err, "left out to fit the terminal: SCOPE, STATUS\n");
     Ok(())
 }
 

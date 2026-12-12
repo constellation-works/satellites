@@ -50,19 +50,22 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   display columns, so a wide character counts two. Only a column marked `truncatable` is
   cut, only on a terminal, and a cut value ends in a single `…`.
 - **Fitting a table to a terminal.** With a known width (stdout is a terminal), in order:
-  1. A column with no value in any row is left out, header included, with no notice. A
-     cell has no value when it is `Cell::absent()` or empty text (a continuation row's
-     layout cells); `Cell::new("-")` has one.
+  1. Columns with no value in any row are left out first, header included, with no
+     notice; when every column has no value, the first column stays so each record still
+     has a line. A cell has no value when it is `Cell::absent()` or empty text (a
+     continuation row's layout cells); `Cell::new("-")` has one.
   2. The truncatable columns that must shrink share one cap: the largest width at which
      the line fits, each column raised to its floor (eight columns, or its header's width
      when wider) and never widened past its own text. A column narrower than the cap is
      whole. A table with one truncatable column fits as it always did.
   3. While that cap is below the readable width of 20 columns and cuts some column, or the
      line cannot fit at all, optional columns (`Column::optional(order)`) are left out in
-     ascending `order` whatever their position, two of the same order rightmost first.
-     Mark only a column the program shows elsewhere, in a detail command or the JSON.
-  4. While the line still cannot fit, columns are left out from the right. The first column
-     is never left out; it is cut with `…` only when it alone is wider than the terminal.
+     ascending `order` whatever their position, two of the same order rightmost first
+     (including the first original column when marked optional). Mark only a column the
+     program shows elsewhere, in a detail command or the JSON.
+  4. While the line still cannot fit, remaining columns are left out from the right. The
+     first remaining column stays; it is cut with `…` only when it alone is wider than
+     the terminal.
 
   No line is ever wider than the terminal. The columns left out in steps 3 and 4 are named
   in one stderr notice, in table order: `left out to fit the terminal: TOPICS, ROUTE`.
