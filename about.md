@@ -1,6 +1,7 @@
 ---
 codebase: satellites
 owner: daniel
+tier: core
 summary: General-purpose Rust crates spun out of Orbit and other constellation tools, packaged for others to use — starting with a cross-platform process sandbox.
 status: active
 stack: Rust
