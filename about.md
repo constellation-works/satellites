@@ -6,7 +6,7 @@ summary: General-purpose Rust crates spun out of Orbit and other constellation t
 status: active
 stack: Rust
 gate: direct
-standards: STD-02,STD-03,STD-04,STD-05
+standards: STD-02,STD-03,STD-04,STD-05,STD-12
 agents: "—"
 ---
 
