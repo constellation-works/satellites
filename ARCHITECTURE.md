@@ -140,10 +140,11 @@ test_support/
 Owns the one path from any surface to a program's commands: the context a
 command runs in, the environment captured once, and an append-only audit
 log. May import `cw-base` and `cw-fs`, and `rustix` for the host's effective
-user ID (`audit/host.rs`, Unix only).
+user ID (`audit/host.rs`, Unix only) and pseudoterminals in tests.
 
 ```
 audit/
+confirmation/
 env/
 error/
 exec/
@@ -153,6 +154,8 @@ testing.rs
 - `audit/` — the audit log: one line per mutating command, or one pair per
   item of an itemized command. Each line carries the host's effective user ID
   beside the self-reported actor.
+- `confirmation/` — one bounded exact-text read from terminal stdin and
+  its one-use confirmation. The CLI supplies prompts and display decisions.
 - `env/` — the process environment, read once.
 - `error/` — what this crate fails with.
 - `exec/` — the chokepoint: the one path from any surface to a program's

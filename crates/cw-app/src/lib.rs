@@ -18,6 +18,7 @@
 //!   `<root>/audit.jsonl`, their versioned format, and a reader that pairs them.
 //!   A started line already names the record the command is aimed at when the
 //!   app implements [`App::subject`].
+//! - [`confirmation`]: a one-use exact-text match from terminal stdin.
 //! - [`testing`]: a helper that fails when an itemized command returns `Ok`
 //!   having written without admitting its items.
 //! - [`error`]: the typed [`Error`] this crate fails with.
@@ -78,6 +79,7 @@
 //! ```
 
 pub mod audit;
+pub mod confirmation;
 pub mod env;
 pub mod error;
 pub mod exec;
@@ -86,6 +88,7 @@ pub mod testing;
 pub use audit::{
     AuditHandle, AuditLog, AuditMeta, AuditWarning, Batch, Item, Pending, Record, Status,
 };
+pub use confirmation::{ConfirmationError, TerminalConfirmation, read_terminal_confirmation};
 /// The byte limit accepted by [`AuditLog::read`].
 pub use cw_fs::Cap;
 pub use env::{AppEnv, Env, EnvVar};

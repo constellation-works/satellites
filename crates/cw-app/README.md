@@ -19,6 +19,16 @@ commands and command-specific error codes.
 | `AuditLog` | `<root>/audit.jsonl`: append under its own lock, read within a cap |
 | `testing::exec_admitting` | A test helper that fails when an itemized command returns `Ok` having written without admitting |
 
+## Terminal confirmation
+
+A surface may call `read_terminal_confirmation(expected)` after showing its prompt.
+It reads one newline-terminated line from the process's terminal stdin and compares the
+text exactly, within 256 UTF-8 bytes. A mismatch, EOF, excess input or a non-terminal
+stream gives a typed error. Pass the resulting `TerminalConfirmation` to core, where
+`proof.consume(required_text)` consumes it and checks the exact text again. Terminal
+confirmation establishes interaction only. Account identity and authorization belong to
+the caller.
+
 ## The chokepoint
 
 ```rust,ignore
