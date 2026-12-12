@@ -2,7 +2,7 @@
 title: cw-kit — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-11
+updated_date: 2026-12-12
 status: Accepted
 feature: cw-kit
 doc_role: design
@@ -41,7 +41,7 @@ No files, no environment, no processes; `scripts/check-dependency-direction.sh` 
 
 Depends on `cw-base`, `tempfile`, and on `rustix` for Unix. Locks use the standard library's `File::try_lock` (`flock` on Unix, `LockFileEx` on Windows), so `fs2` and `fs4` are not in the tree.
 
-Calls: `write_atomic`, `create_new`, `append`, `read` and `read_tail` (both capped), `list`, `remove`, `create_private_dir`, `inspect_file`, `inspect_dir`, and `Lock::acquire(path, label, wait)`.
+Calls: `write_atomic`, `create_new`, `append`, `read` and `read_tail` (both capped), `list`, `remove`, `create_private_dir`, `inspect_file`, `inspect_dir`, `stage_copy` with `StagedDir::publish`, `read_consistent`, and `Lock::acquire(path, label, wait)`. `stage_copy` copies a private tree into an editable sibling that one atomic exchange publishes, and `read_consistent` retries a read that a publication raced; both were added after the proposal and are described in the [cw-fs README](../../../crates/cw-fs/README.md#directory-generations). A failed publish is a `PublishError` of its own, not an `Error`.
 
 Where the five copies differed:
 
@@ -56,7 +56,7 @@ Where the five copies differed:
 | Finder files | `.DS_Store` and `._*` are not listed and never count as state | scribe |
 | Lock mechanism | An OS advisory lock on a file that is never deleted, so the kernel releases it when the holder dies ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R6) | all five |
 | Lock file safety | Opened via `open_regular` (pre-open `lstat` and descriptor type checks on every platform, with `O_NOFOLLOW`, `O_NONBLOCK`, `O_CLOEXEC` on Unix and `OpenOptions` on native Windows); on Unix, owner, mode and single hard-link checks (`nlink() == 1`, checked before and after taking the lock) also run, and are skipped on native Windows | orbit (ORB-12029, ORB-11953), nebula |
-| Waiting | A deadline is required. Polling starts at 1 ms and doubles to 20 ms | orbit (ORB-15797). orbit-research's two unbounded locks have no equivalent |
+| Waiting | A deadline is required. Polling starts at 1 ms and doubles to 20 ms | orbit (ORB-15797), which doubles from 1 ms to 10 ms; the kit stops at 20 ms. orbit-research's two unbounded locks have no equivalent |
 | Holder record | One JSON line (pid, time, label; STD-03 §R7), written after acquiring and cleared on release. Diagnostic and fail-open: a failure to write it leaves the lock held and is reported by `Lock::holder_error()` | orbit, nebula. The template left it |
 | Naming the holder in a timeout | Only when the recorded process is alive, as far as the platform can tell: Linux checks PID and `/proc/<pid>/stat` start time (refusing exited processes, zombies, reused PIDs, and records without a start time); macOS and other Unix record no start time and check only PID existence (signal 0), so an unreaped zombie or reused PID may be named; native Windows never names a holder, this process included (the holder's lock covers the record and there is no liveness probe). Nothing decides ownership from the record | the template, whose audit found a timeout naming a finished process |
 | Two threads of one process | The second waits like another process: every acquire opens the lock file again, and the lock belongs to the open file | all five |
@@ -65,7 +65,7 @@ Where the five copies differed:
 
 Typed error: `Io { action, path, source }`, `Locked { path, holder, waited }`, `Symlink`, `ForeignOwner`, `Permissions`, `NotRegular`, `TooLarge`, `Reentrant`, each with `kind()`.
 
-Left out: shared locks, writer priority and the directory lock (orbit only); atomic directory exchange (orbit-research only); descriptor-relative `*_beneath` calls (orbit and scribe each had one, for different operations).
+Left out: shared locks, writer priority and the directory lock (orbit only); descriptor-relative `*_beneath` calls (orbit and scribe each had one, for different operations).
 
 ## 4. cw-sqlite
 
@@ -219,6 +219,7 @@ The umbrella's `2_design.md` called its signatures sketches. Where the built cra
 | Eight crates | Nine: `cw-git` was added, with its own design |
 | `Db::read()` and `check()` as the read calls | Also `read_strict`, `preflight`, `open_writer`, `checkpoint_truncate`, `secure_delete`; savepoints reachable through `Writer` |
 | `cw-fs` calls without a tail read | `read_tail` added; holder-record writing is fail-open |
+| `cw-fs` without a directory exchange | `stage_copy`, `StagedDir::publish` and `read_consistent` replace a private directory tree by one atomic exchange |
 | `cw-app` audit lines of one format with started and outcome | Format 6: adds `instruction_session`, `instruction_message`, `euid` and `self_reported_actor`; `Finished::settle` and itemized `admit` are the shape the sketch pointed at |
 | `Env` as a snapshot only | Also `EnvVar` declarations and `env::table` |
 | `cw-supervise` on `rustix` with no `unsafe` | `libc` for signal actions, isolated in `signal/`; see the [cw-supervise design](../cw-supervise/2_design.md#6-what-superseded-the-scope) |
