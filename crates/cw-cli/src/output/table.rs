@@ -196,6 +196,9 @@ pub struct Table {
 
 impl Table {
     /// A table with these columns and no rows.
+    ///
+    /// With no columns, table-format output is a blank header line followed
+    /// by one blank line per row.
     #[must_use]
     pub fn new(columns: impl IntoIterator<Item = Column>) -> Self {
         Self {
@@ -311,7 +314,7 @@ impl Table {
         let mut shown: Vec<usize> = (0..self.columns.len())
             .filter(|&index| self.has_value(index))
             .collect();
-        if shown.is_empty() {
+        if shown.is_empty() && !self.columns.is_empty() {
             // Every column is empty: keep the first, so each record still
             // has its line.
             shown.push(0);
