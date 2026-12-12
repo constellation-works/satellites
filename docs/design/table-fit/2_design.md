@@ -47,7 +47,7 @@ A table with one truncatable column fits exactly as it did before this change.
 
 When a width is known, empty-column filtering runs first (before optional-column processing and section 4): any column with no value in any row—including the first original column when another column holds a value—is not rendered, header included. No notice is written, because the column carried nothing.
 
-- **When every column is absent,** the first column is retained (with no notice) so each record still renders a line (`-` in every row, with its header).
+- **When every column is absent,** the first column is retained (with no notice) so each record still renders a line under its header. A record whose cell is `Cell::absent()`, or has no cell, shows `-`; a record whose cell is empty text shows a blank line.
 - **A cell has no value when it is `Cell::absent()`,** or when its text is empty. An empty-text cell is a layout cell: a continuation row has one in every column but its own, and it must not keep a column alive.
 - **A cell built with `Cell::new("-")` has a value.** The kit does not guess that a dash means absent. A program hands the kit `Cell::absent()` for an absent value.
 
