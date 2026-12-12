@@ -219,7 +219,7 @@ The umbrella's `2_design.md` called its signatures sketches. Where the built cra
 | Eight crates | Nine: `cw-git` was added, with its own design |
 | `Db::read()` and `check()` as the read calls | Also `read_strict`, `preflight`, `open_writer`, `checkpoint_truncate`, `secure_delete`; savepoints reachable through `Writer` |
 | `cw-fs` calls without a tail read | `read_tail` added; holder-record writing is fail-open |
-| `cw-fs` without a directory exchange | `stage_copy`, `StagedDir::publish` and `read_consistent` replace a private directory tree by one atomic exchange |
+| `cw-fs` without a directory exchange | `stage_copy` copies the live tree into an editable sibling, `StagedDir::publish` exchanges that sibling with the live tree once, and `read_consistent` retries a read that a publication raced |
 | `cw-app` audit lines of one format with started and outcome | Format 6: adds `instruction_session`, `instruction_message`, `euid` and `self_reported_actor`; `Finished::settle` and itemized `admit` are the shape the sketch pointed at |
 | `Env` as a snapshot only | Also `EnvVar` declarations and `env::table` |
 | `cw-supervise` on `rustix` with no `unsafe` | `libc` for signal actions, isolated in `signal/`; see the [cw-supervise design](../cw-supervise/2_design.md#6-what-superseded-the-scope) |
