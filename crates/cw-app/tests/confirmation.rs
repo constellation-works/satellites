@@ -59,11 +59,13 @@ impl Drop for Reaped {
 fn terminal_input_and_consumption_use_exact_text() -> TestResult {
     let full = "z".repeat(256) + "\n";
     let too_long = "z".repeat(257) + "\n";
+    let overlong_tail = "z".repeat(258) + EXPECTED + "\nwrong\n" + EXPECTED + "\n";
     for (case, input) in [
         ("match", "revision-314\n"),
         ("other_binding", "revision-314\n"),
         ("max_length", full.as_str()),
         ("over_limit", too_long.as_str()),
+        ("overlong_tail", overlong_tail.as_str()),
         ("invalid_expected", ""),
         ("wrong", "revision-315\n"),
         ("wrong", "revision-314 \n"),
@@ -101,6 +103,17 @@ fn confirmation_worker() -> TestResult {
             read_terminal_confirmation(EXPECTED),
             Err(ConfirmationError::TooLong)
         )),
+        "overlong_tail" => {
+            assert!(matches!(
+                read_terminal_confirmation(EXPECTED),
+                Err(ConfirmationError::TooLong)
+            ));
+            assert!(matches!(
+                read_terminal_confirmation(EXPECTED),
+                Err(ConfirmationError::Mismatch)
+            ));
+            read_terminal_confirmation(EXPECTED)?.consume(EXPECTED)?;
+        }
         "invalid_expected" => {
             for invalid in ["", "revision\n314", "revision\r314", &"z".repeat(257)] {
                 assert!(matches!(
