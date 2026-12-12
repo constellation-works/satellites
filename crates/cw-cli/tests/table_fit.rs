@@ -386,6 +386,17 @@ fn empty_first_column_goes_and_all_absent_table_keeps_the_first() -> TestResult 
     Ok(())
 }
 
+#[test]
+fn zero_columns_keep_blank_table_lines_at_a_known_width() -> TestResult {
+    let table = Table::new(std::iter::empty::<Column>()).row(["ignored"]);
+
+    // The header and the one record each keep their line in table output.
+    let (out, err) = at(&table, 80)?;
+    assert_eq!(out, "\n\n");
+    assert_eq!(err, "");
+    Ok(())
+}
+
 /// Tables of every kind for the width sweep.
 fn sweep_tables() -> Vec<Table> {
     let fixed = Table::new([
