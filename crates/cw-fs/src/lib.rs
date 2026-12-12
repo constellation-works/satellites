@@ -8,7 +8,7 @@
 //!
 //! - [`file`](mod@file): [`write_atomic`], [`create_new`], [`append`],
 //!   [`read`] and [`read_tail`] with a [`Cap`], [`remove`].
-//! - [`dir`]: [`list`], [`create_private_dir`].
+//! - [`dir`]: [`list`], [`create_private_dir`], [`stage_copy`] and [`read_consistent`].
 //! - [`inspect`]: [`inspect_file`], [`inspect_dir`], which refuse state that
 //!   is a link, another user's, or open to any group or other permission
 //!   bit. [`read`] and [`Lock`] apply the same checks to what they open.
@@ -32,7 +32,7 @@ pub mod file;
 pub mod inspect;
 pub mod lock;
 
-pub use dir::{create_private_dir, list};
+pub use dir::{PublishError, StagedDir, create_private_dir, list, read_consistent, stage_copy};
 pub use error::{EntryKind, Error, Result};
 pub use file::{Cap, append, create_new, read, read_tail, remove, write_atomic};
 pub use inspect::{inspect_dir, inspect_file};

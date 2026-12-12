@@ -15,6 +15,8 @@ no record and no file name.
 | `remove(path)` | Remove a regular file and sync the directory |
 | `create_private_dir(path)` | `0700`, each new component |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
+| `stage_copy(live)` | Copy a private tree into a unique, editable sibling and publish it with one exchange |
+| `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
 
 ## Guarantees
@@ -32,6 +34,28 @@ no record and no file name.
 - **A file opened by name is a regular file.** `lstat`, then `O_NOFOLLOW | O_NONBLOCK`,
   then a check of the descriptor: a link, FIFO, device or directory is refused without
   blocking.
+
+## Directory generations
+
+Call `stage_copy(live)` while holding the application's writer lock. Edit `stage.path()`
+using the usual file helpers. The immediate parent and every entry in the tree must be
+owner-only. Use a stable path without symlinks or parent components. The copy contains
+only plain directories and single-link regular files on one filesystem, with fresh inodes
+and private modes.
+
+`stage.publish()` syncs the staged files and directories and the shared parent, atomically
+exchanges the staged and live names, then syncs their parent again before attempting to
+remove the old tree. Use a local Linux or macOS filesystem that supports directory exchange
+and directory sync. An unsupported operation fails closed. `PublishError::AfterExchange`
+means the new tree is visible but its durability is uncertain. The prior tree stays in
+the sibling. An interruption can also leave a private sibling behind. Cleanup of residue
+requires the caller's writer lock and confirmation of which live state is durable.
+
+Use `read_consistent` with a bounded, side-effect-free callback that returns materialized
+data. It pins the starting directory's inode while checking whether publication raced the
+read. It retries even when the read returned an error. Hold the writer lock across the
+entire stage-and-publish operation, and publish every change to the live tree through this
+helper so the reader can use directory identity as the generation.
 
 ## The lock
 

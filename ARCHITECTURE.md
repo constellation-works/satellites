@@ -41,8 +41,8 @@ inspect/
 lock/
 ```
 
-- `dir/` — directories: created owner-only, listed in order, flushed after
-  a change.
+- `dir/` — private directories, sorted listing, and staged tree exchange
+  with generation-checked reads.
 - `error/` — what a file operation fails with.
 - `file/` — files: replaced whole, created once, appended to, read within a
   cap, removed.
