@@ -97,4 +97,4 @@ A table with a known width first filters out every column absent in every row (i
 ### Consequences
 
 - Terminal tables are narrower, and piped output keeps one shape.
-- Cost: a reader on a terminal cannot tell an empty column from one the program does not have, unless every column is empty, in which case the first column stays as `-`. The detail command and the JSON show the field.
+- Cost: a reader on a terminal cannot tell an empty column from one the program does not have, unless every column is empty, in which case the first column stays: a record whose cell is absent or missing shows `-`, and one whose cell is empty text is a blank line. The detail command and the JSON show the field.
