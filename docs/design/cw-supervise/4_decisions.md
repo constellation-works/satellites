@@ -2,7 +2,7 @@
 title: cw-supervise — Decisions
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-10
+updated_date: 2026-12-12
 status: Accepted
 feature: cw-supervise
 doc_role: decisions
@@ -19,7 +19,7 @@ The operator approved the first five entries in the umbrella's scope on 2026-11-
 
 ### Context
 
-Orbit's supervisor is 5,377 lines tied to Orbit's error and identity types. A port would be the stronger code and would also serve a future sandbox, at many times the work. Its natural consumer is Orbit, whose switch onto a satellites crate was parked once.
+Orbit's supervisor was 5,377 lines when the scope measured it on 2026-11-21, tied to Orbit's error and identity types. A port would be the stronger code and would also serve a future sandbox, at many times the work. Its natural consumer is Orbit, whose switch onto a satellites crate was parked once.
 
 ### Decision
 
