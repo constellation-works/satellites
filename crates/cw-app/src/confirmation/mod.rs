@@ -81,6 +81,7 @@ pub enum ConfirmationError {
 /// Read one line from the process's actual terminal stdin and compare its text
 /// with `expected` byte for byte. Only the terminating newline is removed.
 /// A caller that needs a prompt displays it separately.
+/// An overlong line is discarded through its newline before returning.
 ///
 /// # Errors
 ///
@@ -96,18 +97,29 @@ pub fn read_terminal_confirmation(
     }
 
     let stdin = io::stdin();
-    let input = stdin.lock();
+    let mut input = stdin.lock();
     if !input.is_terminal() {
         return Err(ConfirmationError::NotTerminal);
     }
 
     let mut line = Vec::with_capacity(max_bytes + 2);
-    input
+    (&mut input)
         .take(u64::from(MAX_TEXT_BYTES) + 2)
         .read_until(b'\n', &mut line)
         .map_err(ConfirmationError::Read)?;
     let text = line.strip_suffix(b"\n");
     if text.unwrap_or(&line).len() > max_bytes {
+        if text.is_none() {
+            loop {
+                let buffer = input.fill_buf().map_err(ConfirmationError::Read)?;
+                let end = buffer.iter().position(|&byte| byte == b'\n');
+                let consumed = end.map_or(buffer.len(), |index| index + 1);
+                input.consume(consumed);
+                if end.is_some() || consumed == 0 {
+                    break;
+                }
+            }
+        }
         return Err(ConfirmationError::TooLong);
     }
     let text = text.ok_or(ConfirmationError::EndOfInput)?;
