@@ -17,6 +17,7 @@ snapshot `cw_app::Env::capture()` took.
 | `sink.emit_text(&payload, to_text)` | The same for a detail view that is not a list; escapes except line breaks and tabs |
 | `sink.emit_text_spans(&payload, to_spans)` | A detail view composed of `TextSpan`s, optionally coloured by `Role` |
 | `Column::new(h).right().truncatable().optional(order)` | A table column: right-aligned, cut to fit, left out to fit in ascending `order` |
+| `table.render(width, color)` | Render one table to a string so several fitted tables can form one human view |
 | `wrap(text, width, indent)` | Text wrapped to the terminal's width for a detail view, later lines indented |
 | `sink.notice(text)` / `sink.warn(text)` | One escaped line on stderr, in every mode |
 | `sink.notice_lines(lines)` / `sink.warn_lines(lines)` | One escaped line per entry on stderr, the only multi-line stderr |
@@ -71,6 +72,11 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   in one stderr notice, in table order: `left out to fit the terminal: TOPICS, ROUTE`.
   With no width (a table piped with `--format table`) every column is shown and nothing is
   cut; tab-separated and JSON output keep every field.
+- **Composing tables.** A multi-section detail view can render each table with the same
+  terminal decision, then join the strings. Pass `terminal.width()` and
+  `Color::of(terminal.color())` to `Table::render`; it applies the same display-width fitting,
+  escaping, alignment and optional-column rules as the sink. Direct rendering returns only
+  the table text and does not write the sink's notice for columns left out to fit.
 - **Wrapping text.** `wrap(text, width, indent)` wraps text for a detail view: every line
   has `width - indent` display columns for text, the first included (the caller has already
   written `indent` columns there, a label for instance), and each later line starts with

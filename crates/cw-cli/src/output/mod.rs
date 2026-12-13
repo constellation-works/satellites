@@ -121,8 +121,8 @@ impl<O: Write, E: Write> Sink<O, E> {
         let text = match self.terminal.mode() {
             Mode::Json => self.json(payload)?,
             Mode::Table => {
-                let rendered =
-                    human(payload).render(self.terminal.width(), Color::of(self.terminal.color()));
+                let rendered = human(payload)
+                    .render_with_notice(self.terminal.width(), Color::of(self.terminal.color()));
                 self.write_out(&rendered.text);
                 if !rendered.left_out.is_empty() {
                     self.notice(&format!(
