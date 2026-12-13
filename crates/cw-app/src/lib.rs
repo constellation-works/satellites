@@ -83,6 +83,7 @@ pub mod confirmation;
 pub mod env;
 pub mod error;
 pub mod exec;
+mod origin;
 pub mod testing;
 
 pub use audit::{
@@ -93,4 +94,5 @@ pub use confirmation::{ConfirmationError, TerminalConfirmation, read_terminal_co
 pub use cw_fs::Cap;
 pub use env::{AppEnv, Env, EnvVar};
 pub use error::{Error, Result};
-pub use exec::{App, Ctx, Finished, Origin, Runtime, Surface, exec};
+pub use exec::{App, Ctx, Finished, Runtime, exec};
+pub use origin::{Origin, Surface};

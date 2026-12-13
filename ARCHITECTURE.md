@@ -148,6 +148,7 @@ confirmation/
 env/
 error/
 exec/
+origin.rs
 testing.rs
 ```
 
@@ -160,6 +161,7 @@ testing.rs
 - `error/` — what this crate fails with.
 - `exec/` — the chokepoint: the one path from any surface to a program's
   commands.
+- `origin.rs` — the surface and claimed actor a command came from.
 - `testing.rs` — a test helper that fails when an itemized command succeeds
   having written without admitting its audit items.
 

@@ -10,14 +10,13 @@
 mod app;
 mod context;
 mod finished;
-mod origin;
 
 use crate::audit::{AuditHandle, AuditMeta, InstructionNotes, Live, Pending};
 
+pub use crate::origin::{Origin, Surface};
 pub use app::App;
 pub use context::{Ctx, Runtime};
 pub use finished::Finished;
-pub use origin::{Origin, Surface};
 
 /// Run `command` of app `A` against `runtime`, for the client `origin`.
 ///

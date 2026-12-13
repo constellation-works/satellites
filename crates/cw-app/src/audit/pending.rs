@@ -10,7 +10,7 @@ use super::line::{Phase, Record, Status};
 use super::log::AuditLog;
 use super::meta::AuditMeta;
 use crate::error::{Error, Result};
-use crate::exec::Origin;
+use crate::origin::Origin;
 
 /// The outcome of an audited command, waiting to be written.
 ///

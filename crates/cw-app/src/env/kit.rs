@@ -36,7 +36,7 @@ pub const COLUMNS: EnvVar = EnvVar::global(
 
 /// The home directory.
 pub const HOME: EnvVar = EnvVar::global(
-    "HOME",
+    crate::error::HOME_VAR,
     "The home directory; the default data directory is under it.",
 );
 
