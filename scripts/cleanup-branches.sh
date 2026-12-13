@@ -10,6 +10,8 @@
 #   branches are always protected.
 # - Unowned, ambiguous, unreadable, locked, missing, changed, staged, or
 #   ignored targets are kept and reported, never removed.
+# - A branch in use by a retained worktree's in-progress rebase (detached in
+#   porcelain, named by its rebase head-name) is kept at its tip and reported.
 # - Never runs `git worktree prune`; missing registrations are kept and reported.
 # - Unique (unmerged) commits on owned detached worktrees or owned branches are
 #   preserved in verified recovery refs under refs/cleanup-recovery/... before
@@ -534,6 +536,50 @@ resolve_linked_gitdir() {
     return 0
 }
 
+# Inspect a worktree gitdir for an in-progress rebase.
+# `git worktree list --porcelain` reports a rebasing worktree as detached, so
+# its branch is invisible there; Git itself still treats the branch named by
+# <gitdir>/rebase-{merge,apply}/head-name as in use (git branch -D refuses it).
+# Sets wt_rebase_branch (short name or ""), wt_in_rebase (0/1) and
+# wt_rebase_unknown (0/1 when a rebase exists but its head-name is unreadable).
+read_worktree_rebase() {
+    local wt_gitdir=$1
+    wt_rebase_branch=""
+    wt_in_rebase=0
+    wt_rebase_unknown=0
+    [[ -n "$wt_gitdir" ]] || return 0
+    local sub=""
+    for sub in rebase-merge rebase-apply; do
+        [[ -e "$wt_gitdir/$sub" || -L "$wt_gitdir/$sub" ]] || continue
+        wt_in_rebase=1
+        local head_file="$wt_gitdir/$sub/head-name"
+        if [[ -L "$head_file" || ! -f "$head_file" || ! -r "$head_file" ]]; then
+            wt_rebase_unknown=1
+            continue
+        fi
+        local head_name=""
+        IFS= read -r head_name <"$head_file" || head_name=""
+        case "$head_name" in
+            refs/heads/*)
+                local branch_short=${head_name#refs/heads/}
+                if [[ -z "$branch_short" ]]; then
+                    wt_rebase_unknown=1
+                elif [[ -n "$wt_rebase_branch" && "$wt_rebase_branch" != "$branch_short" ]]; then
+                    wt_rebase_unknown=1
+                else
+                    wt_rebase_branch=$branch_short
+                fi
+                ;;
+            "detached HEAD")
+                ;;
+            *)
+                wt_rebase_unknown=1
+                ;;
+        esac
+    done
+    return 0
+}
+
 # Load full live worktree inventory into live_wt_* arrays.
 load_live_worktrees() {
     local out_file="$inventory_dir/wt-live"
@@ -554,6 +600,9 @@ load_live_worktrees() {
     live_wt_gitdirs=()
     live_wt_ids=()
     live_wt_gd_status=()
+    live_wt_rebase_branches=()
+    live_wt_in_rebase=()
+    live_wt_rebase_unknown=()
 
     local rec_path=""
     local rec_head=""
@@ -599,6 +648,29 @@ load_live_worktrees() {
             live_wt_ids+=("$resolved_gd_id")
             live_wt_gd_status+=("$resolved_gd_status")
         fi
+        local rebase_gitdir=""
+        if [[ "$idx" -eq 0 ]]; then
+            rebase_gitdir=$common_git_dir
+        elif [[ -n "$resolved_gd_path" ]]; then
+            rebase_gitdir=$resolved_gd_path
+        elif [[ -n "$canon" ]]; then
+            local actual_gd=""
+            if actual_gd=$(git -C "$canon" rev-parse --git-dir </dev/null 2>/dev/null && printf '\001'); then
+                actual_gd=${actual_gd%$'\001'}
+                actual_gd=${actual_gd%$'\n'}
+                if [[ "$actual_gd" != /* ]]; then
+                    actual_gd="$canon/$actual_gd"
+                fi
+                local actual_canon=""
+                if actual_canon=$(canonical_path "$actual_gd"); then
+                    rebase_gitdir=${actual_canon%$'\001'}
+                fi
+            fi
+        fi
+        read_worktree_rebase "$rebase_gitdir"
+        live_wt_rebase_branches+=("$wt_rebase_branch")
+        live_wt_in_rebase+=("$wt_in_rebase")
+        live_wt_rebase_unknown+=("$wt_rebase_unknown")
     }
 
     while IFS= read -r -d '' field; do
@@ -1045,6 +1117,9 @@ build_fresh_plan() {
         if [[ -n "${live_wt_branches[i]}" ]]; then
             all_checked_out_branches+=("${live_wt_branches[i]}")
         fi
+        if [[ -n "${live_wt_rebase_branches[i]}" ]]; then
+            all_checked_out_branches+=("${live_wt_rebase_branches[i]}")
+        fi
     done
 
     for ((i = 0; i < ${#live_wt_paths[@]}; i++)); do
@@ -1060,11 +1135,16 @@ build_fresh_plan() {
         local wt_gitdir=${live_wt_gitdirs[i]}
         local wt_id=${live_wt_ids[i]}
         local wt_gd_status=${live_wt_gd_status[i]}
+        local wt_rebase_branch=${live_wt_rebase_branches[i]}
+        local wt_in_rebase=${live_wt_in_rebase[i]}
 
         # Exempt: primary worktree, invoking worktree, bare repo, or protected branch.
         if [[ "$i" -eq 0 || "$wt_bare" -eq 1 || "$wt_canon" == "$primary_canon" || "$wt_canon" == "$invoking_path" ]]; then
             if [[ -n "$wt_branch" ]]; then
                 exempt_branches+=("$wt_branch")
+            fi
+            if [[ -n "$wt_rebase_branch" ]]; then
+                exempt_branches+=("$wt_rebase_branch")
             fi
             continue
         fi
@@ -1169,6 +1249,22 @@ build_fresh_plan() {
             kept_wt_is_issue+=(1)
             if [[ -n "$wt_branch" ]]; then
                 kept_checked_out_branches+=("$wt_branch")
+            fi
+            continue
+        fi
+
+        # In-progress rebase: HEAD is detached but the branch named by the
+        # rebase state is still in use; removing the worktree would lose it.
+        if [[ "$wt_in_rebase" -eq 1 ]]; then
+            kept_wt_paths+=("$wt_path")
+            kept_wt_branches+=("$wt_branch")
+            kept_wt_reasons+=("REBASE: in-progress rebase in retained worktree")
+            kept_wt_is_issue+=(1)
+            if [[ -n "$wt_branch" ]]; then
+                kept_checked_out_branches+=("$wt_branch")
+            fi
+            if [[ -n "$wt_rebase_branch" ]]; then
+                kept_checked_out_branches+=("$wt_rebase_branch")
             fi
             continue
         fi
@@ -1299,6 +1395,32 @@ build_fresh_plan() {
             kept_br_names+=("$branch")
             kept_br_reasons+=("CHECKED_OUT: checked out in kept worktree")
             kept_br_is_issue+=(0)
+            continue
+        fi
+
+        # Porcelain reports a rebasing worktree as detached, so scan the
+        # rebase head-names directly: that branch is still in use.
+        local in_rebase_wt=""
+        local rebase_unknown=0
+        for ((j = 0; j < ${#live_wt_paths[@]}; j++)); do
+            if [[ "${live_wt_rebase_branches[j]}" == "$branch" ]]; then
+                in_rebase_wt=${live_wt_paths[j]}
+                break
+            fi
+            if [[ "${live_wt_rebase_unknown[j]}" -eq 1 ]]; then
+                rebase_unknown=1
+            fi
+        done
+        if [[ -n "$in_rebase_wt" ]]; then
+            kept_br_names+=("$branch")
+            kept_br_reasons+=("CHECKED_OUT: in use by in-progress rebase in retained worktree $in_rebase_wt")
+            kept_br_is_issue+=(0)
+            continue
+        fi
+        if [[ "$rebase_unknown" -eq 1 ]]; then
+            kept_br_names+=("$branch")
+            kept_br_reasons+=("AMBIGUOUS: a worktree has an unreadable in-progress rebase state")
+            kept_br_is_issue+=(1)
             continue
         fi
 
@@ -1568,6 +1690,10 @@ verify_planned_worktree() {
         verify_err="planned worktree is now locked (newly protected)"
         return 1
     fi
+    if [[ "${live_wt_in_rebase[match_idx]}" -eq 1 ]]; then
+        verify_err="planned worktree has an in-progress rebase"
+        return 1
+    fi
     if [[ "$l_gd_status" != "ok" || -L "$l_path" ]]; then
         verify_err="planned worktree registration became ambiguous"
         return 1
@@ -1663,6 +1789,17 @@ verify_planned_branch() {
                 continue
             fi
             verify_err="branch is checked out in worktree ${live_wt_paths[i]}"
+            return 1
+        fi
+        # A rebasing worktree is detached in porcelain, but its rebase
+        # head-name still uses the branch. Never allow the planned-worktree
+        # exception here: that worktree cannot be removed mid-rebase.
+        if [[ "${live_wt_rebase_branches[i]}" == "$p_branch" ]]; then
+            verify_err="branch is in use by in-progress rebase in worktree ${live_wt_paths[i]}"
+            return 1
+        fi
+        if [[ "${live_wt_rebase_unknown[i]}" -eq 1 ]]; then
+            verify_err="branch may be in use by in-progress rebase in worktree ${live_wt_paths[i]} (unreadable rebase head-name)"
             return 1
         fi
     done
