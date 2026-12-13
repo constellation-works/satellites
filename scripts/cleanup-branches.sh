@@ -8,6 +8,7 @@
 # With --confirm (DESTRUCTIVE): saves each dirty worktree's uncommitted
 # changes as a patch in a reported directory (not deleted), then force-removes
 # the selected worktrees and force-deletes the selected local branches.
+# Worktrees with staged changes are kept: a single patch cannot preserve the index.
 # Never prompts or reads stdin; --confirm is the only confirmation flag.
 #
 # WARNING: Do not run with --confirm on a host where an Orbit drain is in
@@ -28,6 +29,7 @@ checkouts, main, agent-main and their checked-out branches.
   --confirm   Save each dirty worktree's uncommitted changes as a patch in a
               reported directory, then force-remove selected worktrees and
               force-delete selected local branches (DESTRUCTIVE).
+              Worktrees with staged changes are kept and reported as failures.
   -h, --help  Show this help and exit.
 
 Do not run with --confirm on a host where an Orbit drain is in progress.
@@ -114,6 +116,15 @@ save_worktree_patch() {
         base=$(git -C "$wt_path" hash-object -t tree /dev/null </dev/null) || return 1
     fi
 
+    # A single worktree patch cannot preserve staged contents or staging state.
+    # Refuse errors as well as differences rather than risk removing the tree.
+    local staged_rc=0
+    git -C "$wt_path" diff --cached --quiet --no-ext-diff --ignore-submodules=none "$base" -- </dev/null || staged_rc=$?
+    if [[ "$staged_rc" -ne 0 ]]; then
+        echo "cleanup-branches: staged changes or index check failure; keeping worktree: $wt_path" >&2
+        return 1
+    fi
+
     if ! git -C "$wt_path" diff "${patch_diff_opts[@]}" --binary "$base" </dev/null >"$patch_file"; then
         return 1
     fi
@@ -136,12 +147,6 @@ save_worktree_patch() {
             return 1
         fi
     done <"$untracked_list"
-
-    if [[ ! -s "$patch_file" ]]; then
-        if ! git -C "$wt_path" diff "${patch_diff_opts[@]}" --cached --binary "$base" </dev/null >"$patch_file"; then
-            return 1
-        fi
-    fi
 
     [[ -s "$patch_file" ]]
 }

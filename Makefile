@@ -95,6 +95,7 @@ deny:
 # second leg. A run that finds no test fails, so a filter or a build change
 # that drops every test cannot pass silently.
 test:
+	./scripts/tests/cleanup-branches.sh
 	@if $(CARGO) nextest --version >/dev/null 2>&1; then \
 		$(CARGO) nextest run --workspace --all-targets $(LOCKED) --no-tests=fail; \
 	else \
