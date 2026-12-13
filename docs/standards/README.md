@@ -16,7 +16,7 @@ This directory holds read-only copies of the standards this repository adopts fr
 
 Each standard is a directory. `STD-nn.md` holds its rules, where they apply and how to deviate: read it first. `why.md` explains each rule, `checks.md` names what enforces it, `exemplars.md` gives worked examples, `CHANGELOG.md` records its versions, and `rules.toml` indexes its rules.
 
-Source: `https://github.com/constellation-works/constellation.git` at commit `f87be4799141d404259b6cefa150eafe0e696c83`; `canon.lock` records each standard's pin.
+Source: `https://github.com/constellation-works/constellation-hub.git` at commit `f87be4799141d404259b6cefa150eafe0e696c83`; `canon.lock` records each standard's pin.
 
 ## Normative
 
@@ -41,12 +41,17 @@ From this repository's root:
     # change the declared set, then sync
     canon adopt STD-nn
 
-Profile: [cli, rust, service, stateful, ui]
+Profile: [rust, stateful]
 Principles v1: [principles.md](principles/principles.md)
 - STD-02: common, rust
 - STD-03: common
 - STD-04: common
 - STD-05: common
 - STD-12: common, rust
+- Declined STD-01: Applications define the commands that use cw-cli.
+- Declined STD-06: Crates maintain separate design histories without a shared feature board.
+- Declined STD-07: The libraries render no application screens.
+- Declined STD-09: Each crate ships its own README and examples.
+- Declined STD-11: A single local contributor guide covers every crate.
 
 1 deviations recorded in canon.toml.
