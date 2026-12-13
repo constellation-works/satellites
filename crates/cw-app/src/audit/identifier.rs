@@ -8,4 +8,30 @@ pub(super) fn is_identifier(text: &str, max_len: usize) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_@+:/".contains(&byte))
+        && !credential_shaped(text)
+}
+
+fn credential_shaped(text: &str) -> bool {
+    // Longest first: `sk-proj-` also starts with `sk-`.
+    const PREFIXES: [&str; 10] = [
+        "github_pat_",
+        "sk-proj-",
+        "sk_live_",
+        "rk_live_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "sk-",
+    ];
+    PREFIXES
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .is_some_and(|suffix| {
+            suffix.len() >= 20
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
 }

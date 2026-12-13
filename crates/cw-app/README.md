@@ -102,6 +102,14 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   as `<invalid>`. The target and both instruction IDs use the same rule with a 128-byte limit.
   A missing ID is `null`. Supply resolved IDs only and keep instruction text, argument values
   and error messages out of the log.
+  Before writing, whole values beginning with case-sensitive `ghp_`, `gho_`, `ghu_`, `ghs_`,
+  `ghr_`, `github_pat_`, `sk_live_`, `rk_live_`, `sk-proj-` or `sk-` and followed by at least
+  20 ASCII letters, digits, `_` or `-` through the end become `<invalid>`. The longest matching
+  prefix wins. This detects only these shapes: shorter fragments, other credentials, embedded
+  prefixes and case variants can remain visible. Existing history is unchanged.
+  The test-checked write inventory is `credential_shapes_are_guarded_on_direct_appends` (direct),
+  `credential_shapes_are_guarded_on_command_and_item_writes` (command and itemized writes,
+  including instruction IDs), in `tests/audit.rs` and `tests/instruction.rs` respectively.
 - **Host identity.** Each line records `euid`, the effective user ID of the process that
   wrote it, stamped at write time: a value a caller passes in is replaced. It sits beside
   `self_reported_actor`, which is a claim and never identity. `euid` names the account the
