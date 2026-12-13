@@ -2,13 +2,13 @@
 # Default (dry run): lists every linked worktree and local branch that would
 # be removed (every linked worktree and local branch except the primary and
 # invoking checkouts, main, agent-main and their checked-out branches),
-# marking DIRTY worktrees, UNMERGED worktrees/branches, and orbit/* branches,
+# marking DIRTY and IGNORED worktrees, UNMERGED worktrees/branches, and orbit/* branches,
 # and changes nothing.
 #
 # With --confirm (DESTRUCTIVE): saves each dirty worktree's uncommitted
 # changes as a patch in a reported directory (not deleted), then force-removes
 # the selected worktrees and force-deletes the selected local branches.
-# Worktrees with staged changes are kept: a single patch cannot preserve the index.
+# Worktrees with staged changes or ignored files are kept: a patch cannot preserve them.
 # Never prompts or reads stdin; --confirm is the only confirmation flag.
 #
 # WARNING: Do not run with --confirm on a host where an Orbit drain is in
@@ -25,11 +25,11 @@ Lists every linked worktree and local branch except the primary and invoking
 checkouts, main, agent-main and their checked-out branches.
 
   (no flags)  Dry run: print worktrees and branches that would be removed,
-              marking DIRTY, UNMERGED, and ORBIT items; change nothing.
+              marking DIRTY, IGNORED, UNMERGED, and ORBIT items; change nothing.
   --confirm   Save each dirty worktree's uncommitted changes as a patch in a
               reported directory, then force-remove selected worktrees and
               force-delete selected local branches (DESTRUCTIVE).
-              Worktrees with staged changes are kept and reported as failures.
+              Worktrees with staged changes or ignored files are kept and reported as failures.
   -h, --help  Show this help and exit.
 
 Do not run with --confirm on a host where an Orbit drain is in progress.
@@ -151,6 +151,12 @@ save_worktree_patch() {
     [[ -s "$patch_file" ]]
 }
 
+# Ignored files are not included in the patch. Never print their paths or
+# contents; their ownership and recoverability cannot be inferred here.
+check_ignored_files() {
+    git -C "$1" ls-files --others --ignored --exclude-standard -z </dev/null >"$inventory_dir/ignored"
+}
+
 # NUL-delimited porcelain keeps every byte of a path, including newlines.
 # Read from a file so a producer failure cannot be hidden by a pipeline.
 wt_paths=()
@@ -254,6 +260,12 @@ if [[ "$confirm" -eq 0 ]]; then
                     marks+=("UNREADABLE")
                 elif [[ -n "$status_out" ]]; then
                     marks+=("DIRTY")
+                fi
+
+                if ! check_ignored_files "$wt_path" 2>/dev/null; then
+                    marks+=("UNREADABLE")
+                elif [[ -s "$inventory_dir/ignored" ]]; then
+                    marks+=("IGNORED")
                 fi
 
                 if wt_head=$(git -C "$wt_path" rev-parse --verify -q HEAD </dev/null 2>/dev/null); then
@@ -365,6 +377,18 @@ for i in ${selected_wt_indices[@]+"${selected_wt_indices[@]}"}; do
     status_out=$(git -C "$wt_path" status --porcelain --untracked-files=normal </dev/null 2>/dev/null) || status_rc=$?
     if [[ "$status_rc" -ne 0 ]]; then
         echo "cleanup-branches: failed to read worktree status; keeping: $wt_path" >&2
+        failed_items+=("worktree: $wt_path")
+        failures=$((failures + 1))
+        continue
+    fi
+
+    if ! check_ignored_files "$wt_path"; then
+        echo "cleanup-branches: failed to check ignored files; keeping worktree: $wt_path" >&2
+        failed_items+=("worktree: $wt_path")
+        failures=$((failures + 1))
+        continue
+    elif [[ -s "$inventory_dir/ignored" ]]; then
+        echo "cleanup-branches: ignored files present; keeping worktree: $wt_path" >&2
         failed_items+=("worktree: $wt_path")
         failures=$((failures + 1))
         continue
