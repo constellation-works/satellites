@@ -1,38 +1,13 @@
-//! Full object ids and typed readers for commits, trees and blob batches.
-
-use std::fmt;
+//! Typed readers for commits, trees and blob batches using full object ids.
 
 use crate::run::Execution;
-use crate::{Call, Error, Git, Rev};
+use crate::{Call, Error, Git, ObjectId, Rev};
 
 // Default cap on Git's `ls-tree` output for `Git::entries`.
 const DEFAULT_LISTING_CAP: u64 = 1 << 20;
 
 // Up to 64 hex digits, two spaces, "blob", a u64 size and two line feeds.
 const BATCH_OVERHEAD: usize = 64 + 2 + 4 + 20 + 2;
-
-/// A full Git object id. Git repositories use 40 or 64 hex digits.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ObjectId(String);
-
-impl ObjectId {
-    fn parse(id: &str) -> Option<Self> {
-        (matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then(|| Self(id.to_ascii_lowercase()))
-    }
-
-    /// Borrow the full hexadecimal id.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for ObjectId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// One non-directory entry in a commit's tree.
 ///

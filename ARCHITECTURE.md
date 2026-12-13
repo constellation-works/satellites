@@ -104,8 +104,8 @@ test_support/
 ```
 
 - `call/` — one Git subcommand, with its options and operands assembled by role.
-- `error/` — typed Git failures and their shared error kinds.
-- `object/` — full object ids and typed readers for commits, trees and blob batches.
+- `error/` — typed Git failures, their shared error kinds, and the full object id value used in errors and object reads.
+- `object/` — typed readers for commits, trees and blob batches using full object ids.
 - `profile/` — the sealed and operator environments for Git children.
 - `run/` — one repository's Git commands and their supervised replies.
 - `test_support/` — a temporary Git repository with isolated configuration for tests.
