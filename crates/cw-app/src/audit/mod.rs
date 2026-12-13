@@ -11,6 +11,12 @@
 //!   and the host's `euid`. The actor, target and instruction IDs are written
 //!   only when they read as identifiers ([`ACTOR_PLACEHOLDER`] for an invalid
 //!   actor and [`TARGET_PLACEHOLDER`] for an invalid target or instruction ID).
+//!   Before writing, values starting with the case-sensitive prefixes `ghp_`,
+//!   `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `sk_live_`, `rk_live_`,
+//!   `sk-proj-` or `sk-` followed by at least 20 ASCII letters, digits, `_`
+//!   or `-` through the end are also replaced with the appropriate placeholder.
+//!   The longest matching prefix wins. Short fragments, other shapes, embedded
+//!   prefixes and case variants are not detected. Existing history is unchanged.
 //! - **Host identity.** Each line records the effective user ID of the process
 //!   that wrote it, stamped at write time, so no caller's value is kept. It
 //!   sits beside the self-reported actor, which is never used as identity.

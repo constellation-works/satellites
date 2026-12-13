@@ -371,3 +371,87 @@ fn instruction_notes_use_the_target_identifier_rule_without_trimming() -> TestRe
     assert!(!text.contains(&over));
     Ok(())
 }
+
+// STD-05 §R13–R14 inventory: single-command outcome and both itemized phases.
+#[test]
+fn credential_shapes_are_guarded_on_command_and_item_writes() -> TestResult {
+    struct Targeted;
+    impl App for Targeted {
+        type State = ();
+        type Command = String;
+        type Outcome = String;
+        type Error = Error;
+
+        fn audit(_: &String) -> Option<AuditMeta> {
+            Some(AuditMeta::new("note target"))
+        }
+        fn subject(_: &Ctx<'_, ()>, command: &String) -> Option<String> {
+            Some(command.clone())
+        }
+        fn run(_: &Ctx<'_, ()>, command: String) -> Result<String, Error> {
+            Ok(command)
+        }
+        fn target(outcome: &String) -> Option<String> {
+            Some(outcome.clone())
+        }
+    }
+    let scratch = tempfile::tempdir()?;
+    let runtime = Runtime::new(scratch.path().join("data"), ());
+    let value = format!("sk-proj-{}", "x".repeat(20));
+    let origin = Origin::new(Surface::MCP, Some(value.clone()));
+    let (result, warning) = exec::<Instructed>(
+        &runtime,
+        &origin,
+        single(Some(&value), Some(&value), End::Success),
+    )
+    .settle();
+    result?;
+    assert!(warning.is_none());
+    let item =
+        Item::wrote(Some(value.clone())).on_instruction(Some(value.clone()), Some(value.clone()));
+    let (result, warning) =
+        exec::<Instructed>(&runtime, &origin, Command::Items(vec![item])).settle();
+    result?;
+    assert!(warning.is_none());
+    let raw = cw_fs::read(&runtime.audit_log().path(), CAP)?;
+    assert!(
+        !raw.windows(value.len())
+            .any(|window| window == value.as_bytes())
+    );
+    let written = lines(runtime.audit_log())?;
+    assert_eq!(written.len(), 4);
+    for line in &written {
+        assert_eq!(line["self_reported_actor"], "<invalid>");
+    }
+    for line in [&written[1], &written[2], &written[3]] {
+        assert_eq!(line["instruction_session"], "<invalid>");
+        assert_eq!(line["instruction_message"], "<invalid>");
+    }
+    for line in [&written[2], &written[3]] {
+        assert_eq!(line["target"], "<invalid>");
+    }
+    let read = records(runtime.audit_log())?;
+    assert_eq!(read.len(), 2);
+    for record in &read {
+        assert_eq!(record.self_reported_actor.as_deref(), Some("<invalid>"));
+        assert_eq!(ids(record), (Some("<invalid>"), Some("<invalid>")));
+    }
+    assert_eq!(read[1].target.as_deref(), Some("<invalid>"));
+    let (result, warning) = exec::<Targeted>(&runtime, &origin, value.clone()).settle();
+    result?;
+    assert!(warning.is_none());
+    let all = lines(runtime.audit_log())?;
+    for line in &all[4..] {
+        assert_eq!(line["target"], "<invalid>");
+    }
+    let raw = cw_fs::read(&runtime.audit_log().path(), CAP)?;
+    assert!(
+        !raw.windows(value.len())
+            .any(|window| window == value.as_bytes())
+    );
+    assert_eq!(
+        records(runtime.audit_log())?[2].target.as_deref(),
+        Some("<invalid>")
+    );
+    Ok(())
+}

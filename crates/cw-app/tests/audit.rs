@@ -176,3 +176,101 @@ fn a_format_4_line_names_its_claim_and_records_no_euid() -> TestResult {
     assert_eq!(record.surface.as_deref(), Some("mcp"));
     Ok(())
 }
+
+// STD-05 §R13–R14 inventory: direct AuditLog::append, all four guarded fields.
+#[test]
+fn credential_shapes_are_guarded_on_direct_appends() -> TestResult {
+    let (_scratch, log, seed) = seeded_log()?;
+    let prefixes = [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "sk_live_",
+        "rk_live_",
+        "sk-proj-",
+        "sk-",
+    ];
+    for prefix in prefixes {
+        for length in [19, 20] {
+            let value = format!("{prefix}{}", "a".repeat(length));
+            let mut record = seed.clone();
+            record.self_reported_actor = Some(value.clone());
+            record.target = Some(value.clone());
+            record.instruction_session = Some(value.clone());
+            record.instruction_message = Some(value.clone());
+            log.append(&record, std::time::Duration::from_secs(1))?;
+            let line = last_line(&log)?;
+            let expected = if length == 20 { "<invalid>" } else { &value };
+            for field in [
+                "self_reported_actor",
+                "target",
+                "instruction_session",
+                "instruction_message",
+            ] {
+                assert_eq!(line[field], expected, "{prefix} {length} {field}");
+            }
+            let raw = serde_json::to_vec(&line)?;
+            if length == 20 {
+                assert!(
+                    !raw.windows(value.len())
+                        .any(|window| window == value.as_bytes())
+                );
+            }
+            let records = log.read(Cap::bytes(1 << 16))?;
+            let parsed = records
+                .last()
+                .ok_or("missing record")?
+                .as_ref()
+                .map_err(|_| "invalid record")?;
+            for actual in [
+                &parsed.self_reported_actor,
+                &parsed.target,
+                &parsed.instruction_session,
+                &parsed.instruction_message,
+            ] {
+                assert_eq!(actual.as_deref(), Some(expected));
+            }
+        }
+    }
+    // Longest prefix wins: the short sk- prefix cannot consume sk-proj-'s suffix.
+    for value in [
+        format!("sk-proj-{}", "x".repeat(19)),
+        format!("embedded-ghp_{}", "x".repeat(20)),
+        format!("Ghp_{}", "x".repeat(20)),
+        "ordinary-hyphenated-id".to_owned(),
+        format!("ghp_{}.more", "x".repeat(20)),
+    ] {
+        let mut record = seed.clone();
+        record.target = Some(value.clone());
+        log.append(&record, std::time::Duration::from_secs(1))?;
+        assert_eq!(last_line(&log)?["target"], value);
+    }
+    Ok(())
+}
+
+#[test]
+fn historical_credential_shaped_identifiers_remain_readable() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("data");
+    cw_fs::create_private_dir(&root)?;
+    let log = AuditLog::new(root);
+    let value = format!("ghp_{}", "x".repeat(20));
+    let line = format!(
+        "{{\"format\":4,\"phase\":\"standalone\",\"at\":\"2026-01-01T00:00:00Z\",\"actor\":\"{value}\",\"command\":\"note add\",\"status\":\"success\",\"target\":\"{value}\"}}\n"
+    );
+    cw_fs::append(&log.path(), line.as_bytes())?;
+    let read = log.read(Cap::bytes(1 << 16))?;
+    let [Ok(record)] = read.as_slice() else {
+        return Err("expected historical record".into());
+    };
+    assert_eq!(record.target.as_deref(), Some(value.as_str()));
+    assert_eq!(record.self_reported_actor.as_deref(), Some(value.as_str()));
+    assert_eq!(
+        cw_fs::read(&log.path(), Cap::bytes(1 << 16))?,
+        line.as_bytes()
+    );
+    Ok(())
+}
