@@ -326,6 +326,61 @@ is_protected_branch() {
 # by --no-ext-diff.
 patch_diff_opts=(--no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/)
 
+# A worktree patch records a submodule only as a gitlink: uncommitted bytes
+# inside an initialized submodule, its new commits and its ignored files are not
+# in it, and force-removing the worktree deletes them (STD-03 R29, R30). Succeed
+# only when every initialized submodule below $1 (recursively) is clean, has no
+# ignored files, and sits at the commit the superproject records. Fail closed on
+# any read error. Never prints submodule paths' contents.
+check_submodules_captured() {
+    local dir=$1
+    local rec="" mode="" rest="" sha="" rel_path="" sub=""
+    local index_list="$inventory_dir/submodule-index.$$.${#dir}"
+    if ! git -C "$dir" ls-files -s -z </dev/null >"$index_list"; then
+        echo "cleanup-branches: failed to list submodules; keeping worktree: $dir" >&2
+        return 1
+    fi
+    local -a gitlinks=()
+    while IFS= read -r -d '' rec; do
+        mode=${rec%% *}
+        [[ "$mode" == 160000 ]] || continue
+        rest=${rec#* }
+        sha=${rest%% *}
+        rel_path=${rec#*$'\t'}
+        gitlinks+=("$sha"$'\t'"$rel_path")
+    done <"$index_list"
+    rm -f "$index_list"
+
+    local entry="" status_out="" head_oid=""
+    for entry in "${gitlinks[@]+"${gitlinks[@]}"}"; do
+        sha=${entry%%$'\t'*}
+        rel_path=${entry#*$'\t'}
+        sub="$dir/$rel_path"
+        if [[ -L "$sub" ]]; then
+            echo "cleanup-branches: submodule path is a symlink; keeping worktree: $dir" >&2
+            return 1
+        fi
+        # An uninitialized submodule has no checkout of its own to lose.
+        [[ -e "$sub/.git" ]] || continue
+        if ! status_out=$(git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
+            echo "cleanup-branches: failed to read submodule status; keeping worktree: $dir" >&2
+            return 1
+        fi
+        if [[ "$status_out" != $'\001' ]]; then
+            echo "cleanup-branches: submodule has changes the patch cannot capture; keeping worktree: $dir" >&2
+            return 1
+        fi
+        if ! head_oid=$(git -C "$sub" rev-parse --verify -q HEAD </dev/null 2>/dev/null) || [[ "$head_oid" != "$sha" ]]; then
+            echo "cleanup-branches: submodule is not at the recorded commit; keeping worktree: $dir" >&2
+            return 1
+        fi
+        if ! check_submodules_captured "$sub"; then
+            return 1
+        fi
+    done
+    return 0
+}
+
 save_worktree_patch() {
     local wt_path=$1
     local patch_file=$2
@@ -335,6 +390,8 @@ save_worktree_patch() {
     else
         base=$(git -C "$wt_path" hash-object -t tree /dev/null </dev/null) || return 1
     fi
+
+    check_submodules_captured "$wt_path" || return 1
 
     # A single worktree patch cannot preserve staged contents or staging state.
     # Refuse errors as well as differences rather than risk removing the tree.
