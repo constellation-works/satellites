@@ -546,7 +546,7 @@ grep -q 'newly protected' "$fixture/adv-apply.log"
 
 # 11b. --write-plan never replaces existing data (STD-03 R29): an unrelated file,
 #      a directory and a symlink are refused untouched; a new file validates; an
-#      earlier plan may be replaced.
+#      earlier plan is also kept; use a fresh path for a new plan.
 wp_repo="$fixture/write-plan-guard"
 init_repo "$wp_repo" main
 wp_file="$fixture/unrelated.txt"
@@ -609,8 +609,35 @@ wp_new="$fixture/wp-new.plan"
 (cd "$wp_repo" && "$script" --write-plan "$wp_new") >"$fixture/wp-new.log" 2>&1
 grep -q 'Wrote cleanup plan' "$fixture/wp-new.log"
 (cd "$wp_repo" && "$script" --plan "$wp_new") >/dev/null
-(cd "$wp_repo" && "$script" --write-plan "$wp_new") >/dev/null
+cp "$wp_new" "$wp_new.orig"
+rc=0
+(cd "$wp_repo" && "$script" --write-plan "$wp_new") >"$fixture/wp-existing.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+cmp -s "$wp_new" "$wp_new.orig"
 (cd "$wp_repo" && "$script" --plan "$wp_new") >/dev/null
+
+# At the publication boundary, a competitor appears after the initial check.
+# The shim either fails outright or lets link(2) reject the occupied path.
+real_perl=$(command -v perl)
+mkdir "$fixture/perl-shim"
+cat >"$fixture/perl-shim/perl" <<'EOF'
+#!/usr/bin/env bash
+[[ ! -e "$RACE_DEST" && ! -L "$RACE_DEST" ]] || exit 99
+[[ -s "$3" ]] || exit 98
+printf 'competing data\n' >"$RACE_DEST"
+if [[ "$RACE_MODE" == fail ]]; then exit 1; fi
+exec "$REAL_PERL" "$@"
+EOF
+chmod +x "$fixture/perl-shim/perl"
+for mode in fail link; do
+    race_dest="$fixture/wp-race-$mode.plan"
+    rc=0
+    (cd "$wp_repo" && PATH="$fixture/perl-shim:$PATH" REAL_PERL="$real_perl" \
+        RACE_DEST="$race_dest" RACE_MODE="$mode" "$script" --write-plan "$race_dest") \
+        >"$fixture/wp-race-$mode.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 && $(cat "$race_dest") == 'competing data' ]]
+    ! grep -q 'Wrote cleanup plan' "$fixture/wp-race-$mode.log"
+done
 [[ -z $(ls -A "$fixture" | grep '^\.cleanup-branches-plan') ]]
 [[ -z $(ls -A "$wp_dir" | grep '^\.cleanup-branches-plan') ]]
 
