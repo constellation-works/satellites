@@ -15,7 +15,7 @@ no record and no file name.
 | `remove(path)` | Remove a regular file and sync the directory |
 | `create_private_dir(path)` | `0700`, each new component |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
-| `stage_copy(live)` | Copy a private tree into a unique, editable sibling and publish it with one exchange |
+| `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
 
