@@ -570,6 +570,41 @@ rc=0
 (cd "$wp_repo" && "$script" --write-plan "$wp_link") >"$fixture/wp-link.log" 2>&1 || rc=$?
 [[ "$rc" -ne 0 && -L "$wp_link" && $(cat "$wp_file") == precious-data ]]
 
+# A matching header is not ownership: malformed, truncated and unrelated data that
+# begin with the plan header are preserved byte-for-byte (ORB-36760).
+wp_valid="$fixture/wp-valid.plan"
+(cd "$wp_repo" && "$script" --write-plan "$wp_valid") >/dev/null
+wp_case=0
+for wp_content in \
+    $'cleanup-branches-plan-v1\nprecious notes\n' \
+    $'cleanup-branches-plan-v1\n' \
+    $'cleanup-branches-plan-v1' \
+    $'cleanup-branches-plan-v1\nrepo_common_dir_hash=deadbeef\nend\n' \
+    $'cleanup-branches-plan-v1\nrepo_common_dir_hash=deadbeef\nprecious notes\n' \
+    "$(head -n -1 "$wp_valid")" \
+    "$(cat "$wp_valid")"$'\nprecious notes\n'; do
+    wp_case=$((wp_case + 1))
+    wp_hdr="$fixture/wp-hdr-$wp_case"
+    printf '%s' "$wp_content" >"$wp_hdr"
+    cp "$wp_hdr" "$wp_hdr.orig"
+    rc=0
+    (cd "$wp_repo" && "$script" --write-plan "$wp_hdr") >"$wp_hdr.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    cmp -s "$wp_hdr" "$wp_hdr.orig"
+    ! grep -q 'Wrote cleanup plan' "$wp_hdr.log"
+done
+# A complete plan for a different repository is not this repository's to replace.
+wp_other_repo="$fixture/write-plan-other"
+init_repo "$wp_other_repo" main
+wp_other="$fixture/wp-other.plan"
+(cd "$wp_other_repo" && "$script" --write-plan "$wp_other") >/dev/null
+cp "$wp_other" "$wp_other.orig"
+rc=0
+(cd "$wp_repo" && "$script" --write-plan "$wp_other") >"$fixture/wp-other.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+cmp -s "$wp_other" "$wp_other.orig"
+! grep -q 'Wrote cleanup plan' "$fixture/wp-other.log"
+
 wp_new="$fixture/wp-new.plan"
 (cd "$wp_repo" && "$script" --write-plan "$wp_new") >"$fixture/wp-new.log" 2>&1
 grep -q 'Wrote cleanup plan' "$fixture/wp-new.log"
