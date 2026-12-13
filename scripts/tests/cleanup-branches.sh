@@ -684,7 +684,64 @@ for case_name in sub-file sub-untracked sub-commit sub-clean; do
     git -C "$repo" show-ref --verify --quiet refs/heads/candidate
 done
 
-# 12. Claiming protected targets is refused.
+# 12. Owned branch in use by a retained worktree's in-progress rebase (detached
+#     in porcelain, named by rebase-merge/head-name) stays at its tip and is
+#     reported as kept, through both fresh --confirm and a pinned plan.
+repo="$fixture/rebase-in-use"
+wt="$fixture/rebase-in-use-wt"
+init_repo "$repo" main
+git -C "$repo" worktree add -qb feature "$wt"
+# Branch is owned; the worktree is deliberately not claimed, so it is retained.
+(cd "$repo" && "$script" --claim-branch feature) >/dev/null
+printf 'main-change\n' >"$repo/a"
+git -C "$repo" commit -qam main-change
+printf 'feature-change\n' >"$wt/a"
+git -C "$wt" commit -qam feature-change
+feature_tip=$(git -C "$repo" rev-parse refs/heads/feature)
+rc=0
+git -C "$wt" rebase main >"$fixture/rebase-start.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+# Porcelain sees only a detached HEAD; Git itself still refuses branch -D.
+git -C "$repo" worktree list --porcelain >"$fixture/rebase-porcelain.txt"
+grep -q '^detached$' "$fixture/rebase-porcelain.txt"
+rc=0
+git -C "$repo" branch -D feature >"$fixture/rebase-branch-d.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'used by worktree' "$fixture/rebase-branch-d.log"
+[[ $(git -C "$repo" rev-parse refs/heads/feature) == "$feature_tip" ]]
+
+(cd "$repo" && "$script") >"$fixture/rebase-dry.log" 2>&1
+grep -q 'feature' "$fixture/rebase-dry.log"
+grep -q 'in-progress rebase' "$fixture/rebase-dry.log"
+
+(cd "$repo" && "$script" --confirm) >"$fixture/rebase-confirm.log" 2>&1
+[[ -d "$wt" ]]
+[[ $(git -C "$repo" rev-parse refs/heads/feature) == "$feature_tip" ]]
+grep -q 'Keeping branch.*feature' "$fixture/rebase-confirm.log"
+grep -q 'in-progress rebase' "$fixture/rebase-confirm.log"
+git -C "$wt" status >"$fixture/rebase-status.txt" 2>&1
+grep -qi 'rebase in progress' "$fixture/rebase-status.txt"
+
+# Same protection on the pinned-plan path: a standalone owned branch planned
+# for deletion, then checked out and rebased by a new worktree, is kept.
+git -C "$repo" branch planned-br "$feature_tip"
+(cd "$repo" && "$script" --claim-branch planned-br) >/dev/null
+rebase_plan="$fixture/rebase.plan"
+(cd "$repo" && "$script" --write-plan "$rebase_plan") >/dev/null
+planned_wt="$fixture/rebase-planned-wt"
+git -C "$repo" worktree add -q "$planned_wt" planned-br
+rc=0
+git -C "$planned_wt" rebase main >"$fixture/rebase-planned-start.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$rebase_plan") >"$fixture/rebase-plan-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+[[ -d "$planned_wt" ]]
+[[ $(git -C "$repo" rev-parse refs/heads/planned-br) == "$feature_tip" ]]
+grep -q 'in use by in-progress rebase' "$fixture/rebase-plan-apply.log"
+grep -q 'keeping branch: planned-br' "$fixture/rebase-plan-apply.log"
+
+# 13. Claiming protected targets is refused.
 rc=0
 (cd "$repo" && "$script" --claim-worktree "$repo") >/dev/null 2>&1 || rc=$?
 [[ "$rc" -ne 0 ]]
