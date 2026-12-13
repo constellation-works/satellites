@@ -15,7 +15,7 @@ The reasons are in the [overview](1_overview.md), and the choices in the [decisi
 
 ## 1. The crate
 
-`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror` and, on Linux and macOS, on `rustix` for the process and group calls and on `libc` for the signal actions, whose `unsafe` code is confined to `src/signal/`. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
+`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror` and on `rustix` for process and group calls. The `libc` boundaries are `src/signal/` for signal actions and `src/run/group/darwin.rs` for macOS group membership. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
 
 ## 2. One call
 
@@ -51,7 +51,7 @@ Only `End::Exited` carries an `ExitStatus`. It is produced only when the leader 
 | A pipe still held after the sweep | The readers get up to 2 s; then the run returns what was read with `complete: false`. The held pipe does not change `End`, so `End::Exited` still carries the real status | new |
 | Interrupted read | Retried | orbit-office |
 | Spawn failure | Typed, with the program and the `io::Error`, so "not installed" (`ErrorKind::NotFound`) is distinguishable | orbit-office |
-| System calls | Through `rustix`, with no hand-declared ABI | scribe |
+| System calls | Through `rustix` for supervision and `libc` for signal actions and macOS group membership | scribe |
 | Other platforms | Refused | orbit-office |
 | Panic or early return | A drop guard sweeps and reaps | both |
 | Cleanup that fails or cannot be verified | The run returns with `swept` false instead of waiting without bound | new |
@@ -65,7 +65,7 @@ orbit-office's Linux `/proc` scan after a kill is left out. What it guarded is "
 - `SIGKILL`, a crash or the default action of `SIGQUIT` can end the supervising process before it cleans up.
 - The caller reaps its children only through this crate: no other waiter, and `SIGCHLD` neither ignored nor set with `SA_NOCLDWAIT`.
 - A deadline or grace longer than about ten years is treated as ten years.
-- On macOS `swept` is also false when the leader exited before the sweep, because the kernel refuses a signal to a group of zombies.
+- On macOS the kernel can return `EPERM` from a group sweep when only zombies remain. The supervisor checks membership with `proc_listpgrppids` while the exited leader is still unreaped. The refusal counts as swept when the snapshot contains only that leader and the reap succeeds. A separate state check of an additional PID could miss a descendant forked after the snapshot, so additional members and inconclusive snapshots leave `swept` false.
 - Linux and macOS only; there is no weaker fallback.
 
 ## 5. The environment helper
@@ -84,7 +84,7 @@ The umbrella scope was written before the crate. These points of it no longer ho
 
 | Scope said | Now |
 | --- | --- |
-| `rustix` for the system calls, "no `unsafe`, no hand-written ABI" | `rustix` still makes the process and group calls, but holding stop signals needed `sigaction`, so `libc` is a dependency and the crate has `unsafe` code in `src/signal/` only. The choice is a decision in [supervise-parent-signal](../supervise-parent-signal/4_decisions.md) |
+| `rustix` for the system calls, "no `unsafe`, no hand-written ABI" | The crate calls `libc` for `sigaction` and macOS group membership. The signal-action choice is recorded in [supervise-parent-signal](../supervise-parent-signal/4_decisions.md) |
 | `End` is `Exited`, `TimedOut`, `OutputLimit` | Also `Interrupted(StopSignal)`; `Outcome` also has `swept` |
 | Stopped descendants are a non-goal, and `SIGTERM` then `SIGKILL` | The polite stop sends `SIGTERM` then `SIGCONT` |
 | "satellites still pins STD-02@3, so the standards sync comes first" | Done; the repository adopts the current canon ([`canon.toml`](../../../canon.toml)) |

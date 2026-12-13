@@ -2,8 +2,8 @@
 
 Run a child process within bounds: in its own process group, with a required deadline, a
 polite-then-forced stop, a sweep of the whole group on every exit path, and capped output.
-Runs synchronously on standard-library threads. All `unsafe` code is in
-`src/signal/`, which accesses POSIX signal actions through `libc`.
+Runs synchronously on standard-library threads. The crate uses `libc` for POSIX signal
+actions in `src/signal/` and for macOS group membership in `src/run/group/darwin.rs`.
 
 ```rust
 use cw_supervise::{Cap, End, Run, env};
@@ -78,8 +78,11 @@ environment. The crate ships no list of names.
   decided.
 - When cleanup fails or cannot be verified, the run returns with `Outcome::swept` false
   rather than waiting without bound; a leader left unreaped then stays a zombie until the
-  caller exits. On macOS `swept` is also false when the leader exited before the sweep
-  (the kernel refuses a signal to a group of zombies as it does one it may not send).
+  caller exits. On macOS a group signal refused with `EPERM` after the leader exits counts
+  as swept only when a group snapshot confirms the unreaped leader was its sole member
+  and the reap succeeds. If another member appears or the probe cannot confirm membership,
+  `swept` remains false. A successful group signal can leave members alive that the
+  supervisor may not signal.
 - A deadline or grace longer than about ten years is treated as ten years.
 - Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before starting
   supervised runs. Change those actions only when no runs are live.

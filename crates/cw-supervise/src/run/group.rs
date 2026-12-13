@@ -1,6 +1,12 @@
 //! The child's process group: watched, signalled and reaped, with a drop
 //! guard that sweeps it on a panic or an early return.
 
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "Darwin process group enumeration requires libc")]
+mod darwin;
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
+
 use rustix::io::Errno;
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
@@ -54,6 +60,21 @@ impl Group {
             return Err(Errno::CHILD);
         };
         kill_process_group(Pid::from_child(child), signal)
+    }
+
+    /// Interpret the final group signal before reaping the leader.
+    fn sweep_succeeded(&self, signal: Result<(), Errno>, leader_had_exited: bool) -> bool {
+        match signal {
+            Ok(()) => true,
+            // With a live leader, ESRCH means it left its group.
+            Err(Errno::SRCH) => leader_had_exited,
+            #[cfg(target_os = "macos")]
+            Err(Errno::PERM) if leader_had_exited && !self.reaped_elsewhere => self
+                .child
+                .as_ref()
+                .is_some_and(|child| darwin::only_exited_leader(Pid::from_child(child))),
+            Err(_) => false,
+        }
     }
 
     /// The leader, while it is held.
@@ -112,14 +133,7 @@ impl Group {
     /// calling process exits. `None` when an earlier call took it.
     pub(super) fn reap(&mut self) -> Option<Reaped> {
         let leader_had_exited = self.leader_exited();
-        // ESRCH once the leader has exited: nothing was left in the group.
-        // While the leader was alive, ESRCH means it left the group. EPERM
-        // never counts: a member this process may not signal may be alive.
-        let group_killed = match self.signal(Signal::KILL) {
-            Ok(()) => true,
-            Err(Errno::SRCH) => leader_had_exited,
-            Err(_) => false,
-        };
+        let group_swept = self.sweep_succeeded(self.signal(Signal::KILL), leader_had_exited);
         if !self.reaped_elsewhere
             && let Some(child) = &self.child
         {
@@ -134,7 +148,7 @@ impl Group {
             });
         }
         let status = child.wait();
-        let swept = group_killed && status.is_ok();
+        let swept = group_swept && status.is_ok();
         Some(Reaped {
             status: Some(status),
             swept,
@@ -153,7 +167,8 @@ pub(super) struct Reaped {
     /// The leader's exit status; `None` when it was not reaped within
     /// [`REAP_WAIT`] and is left unreaped.
     pub(super) status: Option<io::Result<ExitStatus>>,
-    /// `SIGKILL` reached the group and the leader was reaped.
+    /// `SIGKILL` reached the group or no live members were found, and the
+    /// leader was reaped.
     pub(super) swept: bool,
 }
 

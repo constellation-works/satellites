@@ -85,7 +85,7 @@ signal/
 - `env/` — clear a child's environment and pass only what the caller names.
 - `error/` — what a run fails with.
 - `run/` — one bounded run of a child process: the builder and what it
-  returns.
+  returns. Owns the macOS group membership probe in `run/group/darwin.rs`.
 - `signal/` — process-wide holding, restoration and redelivery of default
   stop signals. Owns the crate's unsafe POSIX signal calls.
 
