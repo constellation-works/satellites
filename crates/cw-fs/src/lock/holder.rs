@@ -121,37 +121,13 @@ mod identity {
 }
 
 use cw_base::Clock;
-use std::fmt;
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 
+use crate::error::holder::Holder;
+
 /// The most bytes a record may take, for the writer and the reader alike.
 const RECORD_CAP: usize = 4096;
-
-/// Who holds a lock, as the holder recorded it.
-///
-/// A waiter names the holder only while the process that wrote the record
-/// is alive. On Linux that is checked against the process's start time, so
-/// an exited process, a zombie, a reused pid or a record without a start
-/// time is not named. Elsewhere on Unix only the pid's existence is checked:
-/// a zombie, or an unrelated process that reused the pid, may be named.
-/// Native Windows names no holder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Holder {
-    /// The holder's process id.
-    pub pid: u32,
-    /// When it took the lock, as an RFC 3339 timestamp in UTC.
-    pub time: String,
-    /// What it said it was doing, cut at a character boundary when the whole
-    /// record would not fit in 4096 bytes.
-    pub label: String,
-}
-
-impl fmt::Display for Holder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "pid {} ({}) since {}", self.pid, self.label, self.time)
-    }
-}
 
 /// A record as read back: the holder, and the start time of its process
 /// when the writer's platform records one.

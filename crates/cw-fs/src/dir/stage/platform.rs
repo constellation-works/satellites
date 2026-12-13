@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use super::PublishError;
 use super::directory::{LiveDirectory, open_private_child};
 use super::tree::{Action, remove, walk};
-use crate::dir::sync::parent_of;
 use crate::error::{Error, Result};
+use crate::sync::parent_of;
 
 enum Cleanup {
     Staged,

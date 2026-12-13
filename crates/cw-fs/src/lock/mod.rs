@@ -1,4 +1,4 @@
-//! One exclusive advisory lock, with a deadline.
+//! Exclusive advisory locking with a deadline, using `error`, `file`, `inspect` and `cw-base`.
 //!
 //! The lock is the operating system's advisory lock (`flock` on Unix,
 //! `LockFileEx` on Windows, through [`std::fs::File::try_lock`]) on a file
@@ -59,7 +59,7 @@ use crate::error::{Error, Result};
 use crate::file::{Access, open_regular};
 use crate::inspect::check_owner_and_mode;
 
-pub use holder::Holder;
+pub use crate::error::holder::Holder;
 
 /// The first pause between attempts while the lock is held elsewhere.
 const FIRST_POLL: Duration = Duration::from_millis(1);

@@ -31,6 +31,7 @@ pub mod error;
 pub mod file;
 pub mod inspect;
 pub mod lock;
+mod sync;
 
 pub use dir::{PublishError, StagedDir, create_private_dir, list, read_consistent, stage_copy};
 pub use error::{EntryKind, Error, Result};

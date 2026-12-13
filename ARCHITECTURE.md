@@ -39,15 +39,21 @@ error/
 file/
 inspect/
 lock/
+sync.rs
 ```
 
 - `dir/` — private directories, sorted listing, and staged tree exchange
-  with generation-checked reads.
-- `error/` — what a file operation fails with.
-- `file/` — files: replaced whole, created once, appended to, read within a
-  cap, removed.
-- `inspect/` — checking existing state before it is trusted.
-- `lock/` — one exclusive advisory lock, with a deadline.
+  with generation-checked reads, using `error`, `file`, `inspect` and `sync`.
+- `error/` — file operation errors and lock-holder details, using
+  `cw-base` for error kinds.
+- `file/` — file writes, bounded reads and removals, using `error`, `inspect`
+  and `sync`.
+- `inspect/` — checking entry types, ownership and permissions, using
+  `error` for refusals.
+- `lock/` — exclusive advisory locking with a deadline, using `error`,
+  `file`, `inspect` and `cw-base`.
+- `sync.rs` — parent directory lookup and flushing for durable name
+  changes, using `error` for failures.
 
 ## `cw-testkit` — test isolation
 

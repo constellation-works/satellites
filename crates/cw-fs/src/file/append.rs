@@ -11,9 +11,9 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use super::open::{Access, open_regular};
-use crate::dir::sync_parent;
 use crate::error::{Error, Result};
 use crate::inspect::check_owner_and_mode;
+use crate::sync::sync_parent;
 
 /// Append `line` to `path` in one write and flush it, creating the file
 /// `0600` when it is absent.

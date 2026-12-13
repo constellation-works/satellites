@@ -12,9 +12,9 @@ use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
-use crate::dir::sync::parent_of;
 use crate::error::{Error, Result};
 use crate::inspect::check_owner_and_mode;
+use crate::sync::parent_of;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
