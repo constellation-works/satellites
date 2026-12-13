@@ -210,7 +210,9 @@ fi
 common_git_dir=${common_git_dir%$'\001'}
 repo_config_file="$common_git_dir/config"
 
-inventory_dir=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-branches-inv.XXXXXX")
+# TMPDIR can be inside a disposable checkout, even through a symlink.
+# Keep scratch files and recovery patches in the physical common Git directory.
+inventory_dir=$(mktemp -d "$common_git_dir/cleanup-branches-inv.XXXXXX")
 trap 'rm -rf "$inventory_dir"' EXIT
 
 sample_oid=$(git hash-object -t blob /dev/null </dev/null)
@@ -1899,6 +1901,16 @@ else
     load_plan_file "$inventory_dir/auto.plan" || exit 1
 fi
 
+# Check the destination against the entire plan before removing anything.
+for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
+    case "$common_git_dir/" in
+        "${plan_wt_paths[i]}/"*)
+            echo "cleanup-branches: recovery storage inside planned worktree; refusing cleanup" >&2
+            exit 1
+            ;;
+    esac
+done
+
 echo "Removing owned worktrees..."
 
 patch_dir=""
@@ -1949,9 +1961,7 @@ for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
 
     if [[ -n "$status_out" ]]; then
         if [[ -z "$patch_dir" ]]; then
-            tmp_base=${TMPDIR:-/tmp}
-            tmp_base=${tmp_base%/}
-            if ! patch_dir=$(mktemp -d "$tmp_base/cleanup-branches-patches.XXXXXX"); then
+            if ! patch_dir=$(mktemp -d "$common_git_dir/cleanup-branches-patches.XXXXXX"); then
                 echo "cleanup-branches: failed to create patch directory; keeping dirty worktree: $wt_canon" >&2
                 failed_items+=("worktree: $wt_canon")
                 failures=$((failures + 1))

@@ -10,7 +10,10 @@ fixture=$(cd "$fixture" && pwd -P)
 trap 'rm -rf "$fixture"' EXIT
 
 # Hermetic test environment (STD-03 R20).
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+# Drop all inherited Git authority, including injected config and templates.
+while IFS= read -r key; do
+    case "$key" in GIT_*) unset "$key" ;; esac
+done < <(compgen -e)
 export HOME="$fixture/home"
 export XDG_CONFIG_HOME="$fixture/xdg"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME"
@@ -18,6 +21,32 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export TMPDIR="$fixture"
+
+# Inspect command selection only. Never invoke cleanup in the source checkout.
+makefile=$(dirname "$script")/../Makefile
+dry_command() {
+    env -i PATH="$PATH" HOME="$HOME" "$@" make -n -f "$makefile" cleanup-branches
+}
+plain=$(dry_command)
+[[ "$plain" == ./scripts/cleanup-branches.sh* && "$plain" != *--confirm* ]]
+[[ $(dry_command CONFIRM=1) == "$plain" ]]
+explicit=$(env -i PATH="$PATH" HOME="$HOME" make -n -f "$makefile" cleanup-branches CONFIRM=1)
+[[ "$explicit" == "./scripts/cleanup-branches.sh --confirm"* ]]
+
+assert_removed() {
+    local rc=0
+    git -C "$repo" show-ref --verify --quiet "refs/heads/$1" || rc=$?
+    [[ "$rc" -eq 1 ]]
+}
+
+assert_private() {
+    local rc=0
+    grep -F 'private-fixture-content' "$@" >/dev/null || rc=$?
+    if [[ "$rc" -ne 1 ]]; then
+        echo "cleanup fixture: disclosure or unreadable log (grep $rc)" >&2
+        exit 1
+    fi
+}
 
 init_repo() {
     local repo=$1
@@ -87,7 +116,7 @@ for case_name in ignored-clean ignored-dirty; do
     if [[ "$case_name" == ignored-dirty ]]; then
         [[ $(cat "$wt/a") == changed ]]
     fi
-    ! grep -q 'private-fixture-content' "$fixture/$case_name-dry.log" "$fixture/$case_name.log"
+    assert_private "$fixture/$case_name-dry.log" "$fixture/$case_name.log"
 done
 
 # 3. Ordinary unstaged changes on owned worktrees still save a usable patch, allow removal,
@@ -100,7 +129,7 @@ git -C "$repo" worktree add -qb candidate "$wt"
 printf 'changed\n' >"$wt/a"
 (cd "$repo" && "$script" --confirm) >"$fixture/unstaged.log" 2>&1
 [[ ! -e "$wt" ]]
-! git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+assert_removed candidate
 patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$fixture/unstaged.log")
 [[ -f "$patch" ]]
 git -C "$repo" apply "$patch"
@@ -110,6 +139,30 @@ git -C "$repo" branch candidate
 (cd "$repo" && "$script" --confirm) >"$fixture/unstaged-recreated.log" 2>&1
 git -C "$repo" show-ref --verify --quiet refs/heads/candidate
 grep -q 'Keeping branch (UNOWNED): candidate' "$fixture/unstaged-recreated.log"
+
+# The reported patch survives even when TMPDIR names a directory inside the
+# checkout being removed, directly or through an alias.
+for mode in direct alias; do
+    repo="$fixture/tmp-$mode"
+    wt="$repo-wt"
+    init_repo "$repo"
+    git -C "$repo" worktree add -qb candidate "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+    printf 'recover me\n' >"$wt/a"
+    mkdir "$wt/scratch"
+    tmp="$wt/scratch"
+    if [[ "$mode" == alias ]]; then
+        ln -s "$tmp" "$fixture/link"
+        tmp="$fixture/link"
+    fi
+    log="$fixture/tmp-$mode.log"
+    (cd "$repo" && TMPDIR="$tmp" "$script" --confirm) >"$log" 2>&1
+    [[ ! -e "$wt" ]]
+    patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$log")
+    [[ -s "$patch" ]]
+    git -C "$repo" apply "$patch"
+    [[ $(cat "$repo/a") == "recover me" ]]
+done
 
 # 4. Manually created (unowned) checkouts and branches with unique commits are kept and reported,
 #    while positively owned targets in the same repository are still cleaned.
@@ -142,7 +195,7 @@ grep -q 'owned-merged' "$fixture/manual-dry.log"
 
 (cd "$repo" && "$script" --confirm) >"$fixture/manual-confirm.log" 2>&1
 [[ ! -e "$owned_wt" ]]
-! git -C "$repo" show-ref --verify --quiet refs/heads/owned-merged
+assert_removed owned-merged
 [[ -d "$manual_wt" ]]
 [[ $(git -C "$manual_wt" rev-parse HEAD) == "$manual_sha" ]]
 git -C "$repo" show-ref --verify --quiet refs/heads/manual-feat
@@ -243,8 +296,8 @@ git -C "$repo" branch owned-merged-br main
 (cd "$repo" && "$script" --confirm) >"$fixture/recovery.log" 2>&1
 [[ ! -e "$uniq_wt" ]]
 [[ ! -e "$det_wt" ]]
-! git -C "$repo" show-ref --verify --quiet refs/heads/owned-unique-br
-! git -C "$repo" show-ref --verify --quiet refs/heads/owned-merged-br
+assert_removed owned-unique-br
+assert_removed owned-merged-br
 
 br_rec_ref=$(git -C "$repo" for-each-ref --format '%(refname)' 'refs/cleanup-recovery/*/heads/owned-unique-br')
 [[ -n "$br_rec_ref" ]]
@@ -400,7 +453,7 @@ space_plan="$fixture/space.plan"
 (cd "$repo" && "$script" --write-plan "$space_plan") >/dev/null
 (cd "$repo" && "$script" --confirm --plan "$space_plan") >/dev/null
 [[ ! -e "$space_wt" ]]
-! git -C "$repo" show-ref --verify --quiet refs/heads/space-br
+assert_removed space-br
 
 reg_rep_wt="$fixture/reg-rep-wt"
 git -C "$repo" worktree add -qb reg-rep-br "$reg_rep_wt"
