@@ -579,6 +579,49 @@ grep -q 'Wrote cleanup plan' "$fixture/wp-new.log"
 [[ -z $(ls -A "$fixture" | grep '^\.cleanup-branches-plan') ]]
 [[ -z $(ls -A "$wp_dir" | grep '^\.cleanup-branches-plan') ]]
 
+# 11c. Uncommitted content inside an initialized submodule (ORB-36668): a gitlink diff
+#      does not carry it, so the worktree is kept with every byte on disk. A clean
+#      submodule beside an outer edit stays recoverable from the patch.
+sub_src="$fixture/sub-src"
+init_repo "$sub_src" main
+for case_name in sub-file sub-untracked sub-commit sub-clean; do
+    repo="$fixture/$case_name"
+    wt="$fixture/$case_name-wt"
+    init_repo "$repo" main
+    git -C "$repo" -c protocol.file.allow=always submodule add -q "$sub_src" dep >/dev/null 2>&1
+    git -C "$repo" commit -qm "add submodule"
+    git -C "$repo" worktree add -qb candidate "$wt"
+    git -C "$wt" -c protocol.file.allow=always submodule update --init -q >/dev/null 2>&1
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+    printf 'outer-edit\n' >"$wt/a"
+    case "$case_name" in
+        sub-file) printf 'nested-edit\n' >"$wt/dep/a" ;;
+        sub-untracked) printf 'nested-untracked\n' >"$wt/dep/new" ;;
+        sub-commit)
+            printf 'nested-commit\n' >"$wt/dep/a"
+            git -C "$wt/dep" commit -qam "nested commit"
+            ;;
+        sub-clean) ;;
+    esac
+    rc=0
+    (cd "$repo" && "$script" --confirm) >"$fixture/$case_name.log" 2>&1 || rc=$?
+    if [[ "$case_name" == sub-clean ]]; then
+        # A clean submodule is still refused by git's own removal guard, never silently lost.
+        [[ "$rc" -ne 0 || ! -d "$wt" ]]
+        continue
+    fi
+    [[ "$rc" -ne 0 ]]
+    grep -q 'keeping' "$fixture/$case_name.log"
+    [[ -d "$wt" ]]
+    [[ $(cat "$wt/a") == outer-edit ]]
+    case "$case_name" in
+        sub-file) [[ $(cat "$wt/dep/a") == nested-edit ]] ;;
+        sub-untracked) [[ $(cat "$wt/dep/new") == nested-untracked ]] ;;
+        sub-commit) [[ $(git -C "$wt/dep" log -1 --format=%s) == "nested commit" ]] ;;
+    esac
+    git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+done
+
 # 12. Claiming protected targets is refused.
 rc=0
 (cd "$repo" && "$script" --claim-worktree "$repo") >/dev/null 2>&1 || rc=$?
