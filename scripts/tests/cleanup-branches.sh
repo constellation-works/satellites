@@ -544,6 +544,41 @@ git -C "$repo" show-ref --verify --quiet refs/heads/checked-out-later
 git -C "$repo" show-ref --verify --quiet refs/heads/invoking-later-br
 grep -q 'newly protected' "$fixture/adv-apply.log"
 
+# 11b. --write-plan never replaces existing data (STD-03 R29): an unrelated file,
+#      a directory and a symlink are refused untouched; a new file validates; an
+#      earlier plan may be replaced.
+wp_repo="$fixture/write-plan-guard"
+init_repo "$wp_repo" main
+wp_file="$fixture/unrelated.txt"
+printf 'precious-data\n' >"$wp_file"
+rc=0
+(cd "$wp_repo" && "$script" --write-plan "$wp_file") >"$fixture/wp-file.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 && $(cat "$wp_file") == precious-data ]]
+! grep -q 'Wrote cleanup plan' "$fixture/wp-file.log"
+
+wp_dir="$fixture/wp-dir"
+mkdir "$wp_dir"
+printf 'keep\n' >"$wp_dir/existing"
+rc=0
+(cd "$wp_repo" && "$script" --write-plan "$wp_dir") >"$fixture/wp-dir.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 && $(ls -A "$wp_dir") == existing ]]
+! grep -q 'Wrote cleanup plan' "$fixture/wp-dir.log"
+
+wp_link="$fixture/wp-link"
+ln -s "$wp_file" "$wp_link"
+rc=0
+(cd "$wp_repo" && "$script" --write-plan "$wp_link") >"$fixture/wp-link.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 && -L "$wp_link" && $(cat "$wp_file") == precious-data ]]
+
+wp_new="$fixture/wp-new.plan"
+(cd "$wp_repo" && "$script" --write-plan "$wp_new") >"$fixture/wp-new.log" 2>&1
+grep -q 'Wrote cleanup plan' "$fixture/wp-new.log"
+(cd "$wp_repo" && "$script" --plan "$wp_new") >/dev/null
+(cd "$wp_repo" && "$script" --write-plan "$wp_new") >/dev/null
+(cd "$wp_repo" && "$script" --plan "$wp_new") >/dev/null
+[[ -z $(ls -A "$fixture" | grep '^\.cleanup-branches-plan') ]]
+[[ -z $(ls -A "$wp_dir" | grep '^\.cleanup-branches-plan') ]]
+
 # 12. Claiming protected targets is refused.
 rc=0
 (cd "$repo" && "$script" --claim-worktree "$repo") >/dev/null 2>&1 || rc=$?
