@@ -42,7 +42,7 @@ lock/
 sync.rs
 ```
 
-- `dir/` — private directories, sorted listing, and staged tree exchange
+- `dir/` — private directories, trusted root paths, sorted listing and staged tree exchange
   with generation-checked reads, using `error`, `file`, `inspect` and `sync`.
 - `error/` — file operation errors and lock-holder details, using
   `cw-base` for error kinds.
@@ -191,7 +191,7 @@ terminal/
 - `help/` — the root help, grouped, and the check that keeps its summaries
   short.
 - `logging/` — tracing to standard error, at the level the program log
-  variable names.
+  variable names, using `output` to escape control characters.
 - `output/` — the sink: the only path from a command to standard output and
   standard error.
 - `terminal/` — the one terminal decision: colour, width and output mode.
