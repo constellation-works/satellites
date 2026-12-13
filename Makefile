@@ -2,7 +2,9 @@
 
 CARGO ?= cargo
 # `make cleanup-branches CONFIRM=1` passes `--confirm`; default is a dry run.
+# Set `PLAN=<path>` to write (dry run) or apply (`CONFIRM=1`) a pinned plan.
 CONFIRM ?=
+PLAN ?=
 # Every build uses the committed Cargo.lock as is; a stale lock fails instead
 # of being rewritten (STD-05 R23).
 LOCKED := --locked
@@ -42,7 +44,7 @@ help:
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Everything above; what CI runs"
 	@echo "  make build | fmt | clean"
-	@echo "  make cleanup-branches  List every worktree and local branch except the primary and invoking checkouts, main, agent-main and their checked-out branches; CONFIRM=1 force-removes them; do not run on a host where an Orbit drain is in progress (DESTRUCTIVE)"
+	@echo "  make cleanup-branches  Inspect positively owned linked worktrees and local branches (keeping unowned, ambiguous, missing, protected, and changed targets); CONFIRM=1 removes owned unchanged targets after saving recovery refs and unstaged patches; PLAN=<file> writes or applies a pinned plan; do not run on a host where an Orbit drain is in progress (DESTRUCTIVE)"
 
 build:
 	$(CARGO) build --workspace $(LOCKED)
@@ -165,10 +167,11 @@ ci: ci-fast ci-lint test hostile-env-test
 clean:
 	$(CARGO) clean
 
-# Destructive with CONFIRM=1: uncommitted worktrees are saved as patches first.
+# Destructive with CONFIRM=1: removes only positively owned, unchanged targets
+# after saving recovery refs for unique commits and patches for unstaged edits.
 cleanup-branches:
 ifeq ($(CONFIRM),1)
-	./scripts/cleanup-branches.sh --confirm
+	./scripts/cleanup-branches.sh --confirm $(if $(PLAN),--plan "$(PLAN)")
 else
-	./scripts/cleanup-branches.sh
+	./scripts/cleanup-branches.sh $(if $(PLAN),--write-plan "$(PLAN)")
 endif

@@ -1,23 +1,42 @@
 #!/usr/bin/env bash
 # Exercise destructive cleanup only in disposable repositories.
 set -euo pipefail
+
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/cleanup-branches.sh
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-branches-test.XXXXXX")
+# Resolve symlinks (macOS TMPDIR lives under /var, a link to /private/var): git reports
+# worktree paths resolved, so the fixture paths the assertions compare must be canonical.
+fixture=$(cd "$fixture" && pwd -P)
 trap 'rm -rf "$fixture"' EXIT
+
+# Hermetic test environment (STD-03 R20).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+export HOME="$fixture/home"
+export XDG_CONFIG_HOME="$fixture/xdg"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 export TMPDIR="$fixture"
 
-for case_name in mixed reversed; do
-    repo="$fixture/$case_name"
+init_repo() {
+    local repo=$1
+    local default_branch=${2:-main}
     git init -q "$repo"
+    git -C "$repo" checkout -q -b "$default_branch"
     git -C "$repo" -c core.hooksPath=/dev/null config core.hooksPath /dev/null
     printf 'base\n' >"$repo/a"
     git -C "$repo" add a
     git -C "$repo" commit -qm base
-    git -C "$repo" worktree add -qb candidate "$fixture/$case_name-wt"
+}
+
+# 1. Staged changes on owned worktrees (ORB-36588): kept with index/disk intact.
+for case_name in mixed reversed; do
+    repo="$fixture/$case_name"
     wt="$fixture/$case_name-wt"
+    init_repo "$repo" main
+    git -C "$repo" worktree add -qb candidate "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
     printf 'index-only\n' >"$wt/a"
     git -C "$wt" add a
     if [[ "$case_name" == mixed ]]; then
@@ -36,22 +55,22 @@ for case_name in mixed reversed; do
     [[ $(git -C "$wt" show :a) == index-only ]]
     [[ $(cat "$wt/a") == "$expected" ]]
     [[ $(git -C "$wt" status --porcelain -- a) == 'MM a' ]]
+    git -C "$repo" show-ref --verify --quiet refs/heads/candidate
     if [[ "$case_name" == reversed ]]; then
         [[ $(cat "$wt/untracked") == untracked ]]
     fi
 done
 
-# Ignored user files must retain both clean and otherwise dirty worktrees.
+# 2. Ignored user files on owned worktrees (ORB-36589): kept without leaking paths/contents.
 for case_name in ignored-clean ignored-dirty; do
     repo="$fixture/$case_name"
     wt="$fixture/$case_name-wt"
-    git init -q "$repo"
-    git -C "$repo" config core.hooksPath /dev/null
+    init_repo "$repo" main
     printf 'local-only\n' >"$repo/.gitignore"
-    printf 'base\n' >"$repo/a"
-    git -C "$repo" add .gitignore a
-    git -C "$repo" commit -qm base
+    git -C "$repo" add .gitignore
+    git -C "$repo" commit -qm ignore
     git -C "$repo" worktree add -qb candidate "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
     printf 'private-fixture-content\n' >"$wt/local-only"
     if [[ "$case_name" == ignored-dirty ]]; then
         printf 'changed\n' >"$wt/a"
@@ -71,19 +90,369 @@ for case_name in ignored-clean ignored-dirty; do
     ! grep -q 'private-fixture-content' "$fixture/$case_name-dry.log" "$fixture/$case_name.log"
 done
 
-# Ordinary unstaged changes still produce a usable patch and allow removal.
+# 3. Ordinary unstaged changes on owned worktrees still save a usable patch, allow removal,
+#    and clear branch owner metadata so a recreated manual branch starts unowned.
 repo="$fixture/unstaged"
-git init -q "$repo"
-git -C "$repo" config core.hooksPath /dev/null
-printf 'base\n' >"$repo/a"
-git -C "$repo" add a
-git -C "$repo" commit -qm base
-git -C "$repo" worktree add -qb candidate "$fixture/unstaged-wt"
-printf 'changed\n' >"$fixture/unstaged-wt/a"
+wt="$fixture/unstaged-wt"
+init_repo "$repo" main
+git -C "$repo" worktree add -qb candidate "$wt"
+(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+printf 'changed\n' >"$wt/a"
 (cd "$repo" && "$script" --confirm) >"$fixture/unstaged.log" 2>&1
-[[ ! -e "$fixture/unstaged-wt" ]]
+[[ ! -e "$wt" ]]
+! git -C "$repo" show-ref --verify --quiet refs/heads/candidate
 patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$fixture/unstaged.log")
 [[ -f "$patch" ]]
 git -C "$repo" apply "$patch"
 [[ $(cat "$repo/a") == changed ]]
+git -C "$repo" checkout -- a
+git -C "$repo" branch candidate
+(cd "$repo" && "$script" --confirm) >"$fixture/unstaged-recreated.log" 2>&1
+git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+grep -q 'Keeping branch (UNOWNED): candidate' "$fixture/unstaged-recreated.log"
+
+# 4. Manually created (unowned) checkouts and branches with unique commits are kept and reported,
+#    while positively owned targets in the same repository are still cleaned.
+repo="$fixture/manual-unowned"
+init_repo "$repo" main
+manual_wt="$fixture/manual-wt"
+git -C "$repo" worktree add -qb manual-feat "$manual_wt"
+printf 'manual-work\n' >"$manual_wt/work"
+git -C "$manual_wt" add work
+git -C "$manual_wt" commit -qm "manual unique commit"
+manual_sha=$(git -C "$manual_wt" rev-parse HEAD)
+
+manual_detached="$fixture/manual-detached"
+git -C "$repo" worktree add -q --detach "$manual_detached"
+printf 'detached-manual\n' >"$manual_detached/d"
+git -C "$manual_detached" add d
+git -C "$manual_detached" commit -qm "manual detached commit"
+manual_detached_sha=$(git -C "$manual_detached" rev-parse HEAD)
+
+git -C "$repo" branch manual-only "$manual_sha"
+
+owned_wt="$fixture/owned-clean-wt"
+git -C "$repo" worktree add -qb owned-merged "$owned_wt"
+(cd "$repo" && "$script" --claim-worktree "$owned_wt" --claim-branch owned-merged) >/dev/null
+
+(cd "$repo" && "$script") >"$fixture/manual-dry.log" 2>&1
+grep -q 'UNOWNED' "$fixture/manual-dry.log"
+grep -q 'manual-feat' "$fixture/manual-dry.log"
+grep -q 'owned-merged' "$fixture/manual-dry.log"
+
+(cd "$repo" && "$script" --confirm) >"$fixture/manual-confirm.log" 2>&1
+[[ ! -e "$owned_wt" ]]
+! git -C "$repo" show-ref --verify --quiet refs/heads/owned-merged
+[[ -d "$manual_wt" ]]
+[[ $(git -C "$manual_wt" rev-parse HEAD) == "$manual_sha" ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/manual-feat
+[[ $(git -C "$repo" rev-parse refs/heads/manual-feat) == "$manual_sha" ]]
+[[ -d "$manual_detached" ]]
+[[ $(git -C "$manual_detached" rev-parse HEAD) == "$manual_detached_sha" ]]
+[[ $(git -C "$repo" rev-parse refs/heads/manual-only) == "$manual_sha" ]]
+grep -q 'Keeping worktree (UNOWNED):' "$fixture/manual-confirm.log"
+grep -q 'Keeping branch (UNOWNED): manual-only' "$fixture/manual-confirm.log"
+
+# 5. Missing worktree registrations (unowned and owned) are kept and reported, never pruned.
+repo="$fixture/missing-reg"
+init_repo "$repo" main
+miss_unowned="$fixture/miss-unowned-wt"
+miss_owned="$fixture/miss-owned-wt"
+git -C "$repo" worktree add -qb miss-unowned-br "$miss_unowned"
+git -C "$repo" worktree add -qb miss-owned-br "$miss_owned"
+(cd "$repo" && "$script" --claim-worktree "$miss_owned" --claim-branch miss-owned-br) >/dev/null
+rm -rf "$miss_unowned" "$miss_owned"
+
+(cd "$repo" && "$script") >"$fixture/missing-dry.log" 2>&1
+grep -q 'MISSING' "$fixture/missing-dry.log"
+
+rc=0
+(cd "$repo" && "$script" --confirm) >"$fixture/missing-confirm.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'keeping worktree (MISSING):' "$fixture/missing-confirm.log"
+git -C "$repo" worktree list --porcelain >"$fixture/missing-after.txt"
+grep -Fq "worktree $miss_unowned" "$fixture/missing-after.txt"
+grep -Fq "worktree $miss_owned" "$fixture/missing-after.txt"
+git -C "$repo" show-ref --verify --quiet refs/heads/miss-unowned-br
+git -C "$repo" show-ref --verify --quiet refs/heads/miss-owned-br
+
+# 6. Ambiguous targets (corrupt owner record, owned wt on unowned branch, duplicate branch owner,
+#    renamed owned branch) are kept and reported, never removed.
+repo="$fixture/ambiguous"
+init_repo "$repo" main
+
+# 6a. Corrupt worktree owner record
+corrupt_wt="$fixture/corrupt-wt"
+git -C "$repo" worktree add -qb corrupt-br "$corrupt_wt"
+(cd "$repo" && "$script" --claim-worktree "$corrupt_wt" --claim-branch corrupt-br) >/dev/null
+corrupt_gd=$(git -C "$corrupt_wt" rev-parse --git-dir)
+printf 'extra=unexpected\n' >>"$corrupt_gd/cleanup-branches.owner"
+
+# 6b. Owned worktree checked out on an unowned branch
+mismatch_wt="$fixture/mismatch-wt"
+git -C "$repo" worktree add -qb unowned-br "$mismatch_wt"
+(cd "$repo" && "$script" --claim-worktree "$mismatch_wt") >/dev/null
+
+# 6c. Duplicate branch owner entries
+git -C "$repo" branch dup-owner-br
+(cd "$repo" && "$script" --claim-branch dup-owner-br) >/dev/null
+git -C "$repo" config --local --add branch.dup-owner-br.cleanupOwner other-owner
+
+# 6d. Renamed owned branch (cleanupRef mismatch)
+git -C "$repo" branch orig-owned-br
+(cd "$repo" && "$script" --claim-branch orig-owned-br) >/dev/null
+git -C "$repo" branch -m orig-owned-br renamed-owned-br
+
+(cd "$repo" && "$script") >"$fixture/ambiguous-dry.log" 2>&1
+grep -q 'AMBIGUOUS' "$fixture/ambiguous-dry.log"
+
+rc=0
+(cd "$repo" && "$script" --confirm) >"$fixture/ambiguous-confirm.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+[[ -d "$corrupt_wt" ]]
+[[ -d "$mismatch_wt" ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/corrupt-br
+git -C "$repo" show-ref --verify --quiet refs/heads/unowned-br
+git -C "$repo" show-ref --verify --quiet refs/heads/dup-owner-br
+git -C "$repo" show-ref --verify --quiet refs/heads/renamed-owned-br
+grep -q 'AMBIGUOUS' "$fixture/ambiguous-confirm.log"
+
+# 7. Preserve unique commits via verified recovery refs before deleting owned ref or detached checkout.
+repo="$fixture/unique-recovery"
+init_repo "$repo" main
+
+uniq_wt="$fixture/uniq-wt"
+git -C "$repo" worktree add -qb owned-unique-br "$uniq_wt"
+printf 'unique-branch-commit\n' >"$uniq_wt/ub"
+git -C "$uniq_wt" add ub
+git -C "$uniq_wt" commit -qm "unique branch commit"
+uniq_br_sha=$(git -C "$uniq_wt" rev-parse HEAD)
+(cd "$repo" && "$script" --claim-worktree "$uniq_wt" --claim-branch owned-unique-br) >/dev/null
+
+det_wt="$fixture/uniq-det-wt"
+git -C "$repo" worktree add -q --detach "$det_wt"
+printf 'unique-detached-commit\n' >"$det_wt/ud"
+git -C "$det_wt" add ud
+git -C "$det_wt" commit -qm "unique detached commit"
+uniq_det_sha=$(git -C "$det_wt" rev-parse HEAD)
+(cd "$repo" && "$script" --claim-worktree "$det_wt") >/dev/null
+
+git -C "$repo" branch owned-merged-br main
+(cd "$repo" && "$script" --claim-branch owned-merged-br) >/dev/null
+
+(cd "$repo" && "$script" --confirm) >"$fixture/recovery.log" 2>&1
+[[ ! -e "$uniq_wt" ]]
+[[ ! -e "$det_wt" ]]
+! git -C "$repo" show-ref --verify --quiet refs/heads/owned-unique-br
+! git -C "$repo" show-ref --verify --quiet refs/heads/owned-merged-br
+
+br_rec_ref=$(git -C "$repo" for-each-ref --format '%(refname)' 'refs/cleanup-recovery/*/heads/owned-unique-br')
+[[ -n "$br_rec_ref" ]]
+[[ $(git -C "$repo" rev-parse --verify "${br_rec_ref}^{commit}") == "$uniq_br_sha" ]]
+
+det_rec_ref=$(git -C "$repo" for-each-ref --format '%(refname)' 'refs/cleanup-recovery/*/detached/*')
+[[ -n "$det_rec_ref" ]]
+[[ $(git -C "$repo" rev-parse --verify "${det_rec_ref}^{commit}") == "$uniq_det_sha" ]]
+
+# Merged branch needs no recovery ref.
+merged_rec_ref=$(git -C "$repo" for-each-ref --format '%(refname)' 'refs/cleanup-recovery/*/heads/owned-merged-br')
+[[ -z "$merged_rec_ref" ]]
+
+# 8. Moved branch after planning is kept at its new tip and reported as changed.
+repo="$fixture/moved-branch"
+init_repo "$repo" main
+git -C "$repo" branch moving-br main
+(cd "$repo" && "$script" --claim-branch moving-br) >/dev/null
+moved_plan="$fixture/moved.plan"
+(cd "$repo" && "$script" --write-plan "$moved_plan") >"$fixture/moved-write.log" 2>&1
+
+# Advance moving-br to a brand-new commit after planning.
+adv_wt="$fixture/adv-wt"
+git -C "$repo" worktree add -q "$adv_wt" moving-br
+printf 'new-tip\n' >"$adv_wt/tip"
+git -C "$adv_wt" add tip
+git -C "$adv_wt" commit -qm "advanced after plan"
+new_tip_sha=$(git -C "$adv_wt" rev-parse HEAD)
+git -C "$repo" worktree remove "$adv_wt"
+
+rc=0
+(cd "$repo" && "$script" --plan "$moved_plan") >"$fixture/moved-val.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'STALE: planned branch moved' "$fixture/moved-val.log"
+
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$moved_plan") >"$fixture/moved-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'planned branch moved' "$fixture/moved-apply.log"
+[[ $(git -C "$repo" rev-parse refs/heads/moving-br) == "$new_tip_sha" ]]
+
+# 9. Newly protected checkout (switched to main or locked after planning) is kept and reported.
+repo="$fixture/newly-protected"
+init_repo "$repo" agent-main
+git -C "$repo" branch main agent-main
+
+switch_wt="$fixture/switch-wt"
+git -C "$repo" worktree add -qb switch-br "$switch_wt"
+(cd "$repo" && "$script" --claim-worktree "$switch_wt" --claim-branch switch-br) >/dev/null
+
+lock_wt="$fixture/lock-wt"
+git -C "$repo" worktree add -qb lock-br "$lock_wt"
+(cd "$repo" && "$script" --claim-worktree "$lock_wt" --claim-branch lock-br) >/dev/null
+
+prot_plan="$fixture/protected.plan"
+(cd "$repo" && "$script" --write-plan "$prot_plan") >"$fixture/prot-write.log" 2>&1
+
+# Mutate after planning: switch switch-wt to main and lock lock-wt.
+git -C "$switch_wt" checkout -q main
+git -C "$repo" worktree lock "$lock_wt"
+
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$prot_plan") >"$fixture/prot-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+[[ -d "$switch_wt" ]]
+[[ $(git -C "$switch_wt" symbolic-ref --short HEAD) == main ]]
+grep -q 'newly protected' "$fixture/prot-apply.log"
+[[ -d "$lock_wt" ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/lock-br
+
+# 10. Stale plan cannot delete replacement state (same path/name/commit: unowned replacement,
+#     newly owned replacement, replaced branch, and non-git replacement directory).
+repo="$fixture/stale-replacement"
+init_repo "$repo" main
+
+rep_unowned_wt="$fixture/rep-unowned-wt"
+git -C "$repo" worktree add -qb rep-unowned-br "$rep_unowned_wt"
+(cd "$repo" && "$script" --claim-worktree "$rep_unowned_wt" --claim-branch rep-unowned-br) >/dev/null
+
+rep_owned_wt="$fixture/rep-owned-wt"
+git -C "$repo" worktree add -qb rep-owned-br "$rep_owned_wt"
+(cd "$repo" && "$script" --claim-worktree "$rep_owned_wt" --claim-branch rep-owned-br) >/dev/null
+
+rep_dir_wt="$fixture/rep-dir-wt"
+git -C "$repo" worktree add -qb rep-dir-br "$rep_dir_wt"
+(cd "$repo" && "$script" --claim-worktree "$rep_dir_wt" --claim-branch rep-dir-br) >/dev/null
+
+git -C "$repo" branch rep-only-br main
+(cd "$repo" && "$script" --claim-branch rep-only-br) >/dev/null
+
+stale_plan="$fixture/stale.plan"
+(cd "$repo" && "$script" --write-plan "$stale_plan") >"$fixture/stale-write.log" 2>&1
+
+# Replace rep_unowned_wt with a brand-new manual worktree at the exact same path, branch, and commit.
+git -C "$repo" worktree remove "$rep_unowned_wt"
+git -C "$repo" branch -D rep-unowned-br >/dev/null
+git -C "$repo" worktree add -qb rep-unowned-br "$rep_unowned_wt"
+printf 'manual-replacement\n' >"$rep_unowned_wt/replacement.txt"
+
+# Replace rep_owned_wt with a newly owned worktree at the exact same path, branch, and commit.
+git -C "$repo" worktree remove "$rep_owned_wt"
+git -C "$repo" branch -D rep-owned-br >/dev/null
+git -C "$repo" worktree add -qb rep-owned-br "$rep_owned_wt"
+printf 'owned-replacement\n' >"$rep_owned_wt/owned-replacement.txt"
+(cd "$repo" && "$script" --claim-worktree "$rep_owned_wt" --claim-branch rep-owned-br) >/dev/null
+
+# Replace rep_dir_wt with a plain non-git directory holding user data.
+git -C "$repo" worktree remove "$rep_dir_wt"
+mkdir -p "$rep_dir_wt"
+printf 'precious-non-git-data\n' >"$rep_dir_wt/precious.txt"
+
+# Delete and recreate rep-only-br manually at the exact same commit.
+git -C "$repo" branch -D rep-only-br >/dev/null
+git -C "$repo" branch rep-only-br main
+
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$stale_plan") >"$fixture/stale-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+[[ -d "$rep_unowned_wt" && $(cat "$rep_unowned_wt/replacement.txt") == manual-replacement ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/rep-unowned-br
+[[ -d "$rep_owned_wt" && $(cat "$rep_owned_wt/owned-replacement.txt") == owned-replacement ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/rep-owned-br
+[[ -d "$rep_dir_wt" && $(cat "$rep_dir_wt/precious.txt") == precious-non-git-data ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/rep-only-br
+
+# Truncated plan and cross-repository plan fail closed before deleting anything.
+head -n 2 "$stale_plan" >"$fixture/truncated.plan"
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$fixture/truncated.plan") >"$fixture/trunc.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'truncated or incomplete plan file' "$fixture/trunc.log"
+
+other_repo="$fixture/other-repo"
+init_repo "$other_repo" main
+rc=0
+(cd "$other_repo" && "$script" --confirm --plan "$stale_plan") >"$fixture/cross-repo.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'plan belongs to a different repository' "$fixture/cross-repo.log"
+
+# 11. Additional adversarial freshness & path-safety cases:
+#     - worktree path with spaces round-trips through --write-plan / --confirm --plan
+#     - registered worktree path replaced on disk by a plain non-git directory without unregistering
+#     - standalone planned branch checked out into a new worktree after planning
+#     - planned detached worktree advanced to a new commit after planning
+#     - planned worktree invoked from inside itself (newly protected invoking checkout)
+repo="$fixture/adversarial"
+init_repo "$repo" main
+
+space_wt="$fixture/space wt"
+git -C "$repo" worktree add -qb space-br "$space_wt"
+(cd "$repo" && "$script" --claim-worktree "$space_wt" --claim-branch space-br) >/dev/null
+space_plan="$fixture/space.plan"
+(cd "$repo" && "$script" --write-plan "$space_plan") >/dev/null
+(cd "$repo" && "$script" --confirm --plan "$space_plan") >/dev/null
+[[ ! -e "$space_wt" ]]
+! git -C "$repo" show-ref --verify --quiet refs/heads/space-br
+
+reg_rep_wt="$fixture/reg-rep-wt"
+git -C "$repo" worktree add -qb reg-rep-br "$reg_rep_wt"
+(cd "$repo" && "$script" --claim-worktree "$reg_rep_wt" --claim-branch reg-rep-br) >/dev/null
+
+det_adv_wt="$fixture/det-adv-wt"
+git -C "$repo" worktree add -q --detach "$det_adv_wt"
+(cd "$repo" && "$script" --claim-worktree "$det_adv_wt") >/dev/null
+
+git -C "$repo" branch checked-out-later main
+(cd "$repo" && "$script" --claim-branch checked-out-later) >/dev/null
+
+inv_wt="$fixture/invoking-later-wt"
+git -C "$repo" worktree add -qb invoking-later-br "$inv_wt"
+(cd "$repo" && "$script" --claim-worktree "$inv_wt" --claim-branch invoking-later-br) >/dev/null
+
+adv_plan="$fixture/adv.plan"
+(cd "$repo" && "$script" --write-plan "$adv_plan") >/dev/null
+
+# Replace reg_rep_wt on disk with a plain directory without unregistering it.
+rm -rf "$reg_rep_wt"
+mkdir -p "$reg_rep_wt"
+printf 'disk-replacement\n' >"$reg_rep_wt/keep.txt"
+
+# Advance detached worktree HEAD after planning.
+printf 'det-adv\n' >"$det_adv_wt/newfile"
+git -C "$det_adv_wt" add newfile
+git -C "$det_adv_wt" commit -qm "detached advanced after plan"
+det_adv_new_sha=$(git -C "$det_adv_wt" rev-parse HEAD)
+
+# Check out planned standalone branch into a new worktree after planning.
+later_wt="$fixture/later-co-wt"
+git -C "$repo" worktree add -q "$later_wt" checked-out-later
+
+# Run --confirm --plan from INSIDE inv_wt so inv_wt is now the invoking checkout.
+rc=0
+(cd "$inv_wt" && "$script" --confirm --plan "$adv_plan") >"$fixture/adv-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+[[ -d "$reg_rep_wt" && $(cat "$reg_rep_wt/keep.txt") == disk-replacement ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/reg-rep-br
+[[ -d "$det_adv_wt" && $(git -C "$det_adv_wt" rev-parse HEAD) == "$det_adv_new_sha" ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/checked-out-later
+[[ -d "$inv_wt" ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/invoking-later-br
+grep -q 'newly protected' "$fixture/adv-apply.log"
+
+# 12. Claiming protected targets is refused.
+rc=0
+(cd "$repo" && "$script" --claim-worktree "$repo") >/dev/null 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+rc=0
+(cd "$repo" && "$script" --claim-branch main) >/dev/null 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+
 echo 'cleanup-branches fixture tests passed'
