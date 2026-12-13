@@ -41,6 +41,36 @@ for case_name in mixed reversed; do
     fi
 done
 
+# Ignored user files must retain both clean and otherwise dirty worktrees.
+for case_name in ignored-clean ignored-dirty; do
+    repo="$fixture/$case_name"
+    wt="$fixture/$case_name-wt"
+    git init -q "$repo"
+    git -C "$repo" config core.hooksPath /dev/null
+    printf 'local-only\n' >"$repo/.gitignore"
+    printf 'base\n' >"$repo/a"
+    git -C "$repo" add .gitignore a
+    git -C "$repo" commit -qm base
+    git -C "$repo" worktree add -qb candidate "$wt"
+    printf 'private-fixture-content\n' >"$wt/local-only"
+    if [[ "$case_name" == ignored-dirty ]]; then
+        printf 'changed\n' >"$wt/a"
+    fi
+    (cd "$repo" && "$script") >"$fixture/$case_name-dry.log" 2>&1
+    grep -q 'IGNORED' "$fixture/$case_name-dry.log"
+    rc=0
+    (cd "$repo" && "$script" --confirm) >"$fixture/$case_name.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    grep -q 'ignored files present; keeping worktree' "$fixture/$case_name.log"
+    [[ -d "$wt" && -f "$wt/local-only" ]]
+    [[ $(cat "$wt/local-only") == private-fixture-content ]]
+    git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+    if [[ "$case_name" == ignored-dirty ]]; then
+        [[ $(cat "$wt/a") == changed ]]
+    fi
+    ! grep -q 'private-fixture-content' "$fixture/$case_name-dry.log" "$fixture/$case_name.log"
+done
+
 # Ordinary unstaged changes still produce a usable patch and allow removal.
 repo="$fixture/unstaged"
 git init -q "$repo"
