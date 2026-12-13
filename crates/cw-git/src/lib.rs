@@ -14,6 +14,6 @@ mod run;
 pub mod test_support;
 
 pub use call::{Call, Rev};
-pub use error::Error;
-pub use object::{Entry, EntryKind, ObjectId};
+pub use error::{Error, ObjectId};
+pub use object::{Entry, EntryKind};
 pub use run::{Git, Reply};

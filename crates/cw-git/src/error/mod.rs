@@ -1,10 +1,32 @@
-//! Typed Git failures and their shared error kinds.
+//! Typed Git failures, their shared error kinds, and the full object id type.
 
 use cw_base::Kind;
 use cw_supervise::StopSignal;
+use std::fmt;
 use std::time::Duration;
 
-use crate::ObjectId;
+/// A full Git object id. Git repositories use 40 or 64 hex digits.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ObjectId(String);
+
+impl ObjectId {
+    pub(crate) fn parse(id: &str) -> Option<Self> {
+        (matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| Self(id.to_ascii_lowercase()))
+    }
+
+    /// Borrow the full hexadecimal id.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ObjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Why a Git call or object read failed.
 ///
