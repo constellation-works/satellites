@@ -7,9 +7,14 @@
 //! is already installed it leaves that one in place.
 
 use cw_app::Env;
-use std::io;
+use std::{fmt, io};
+use tracing::{Event, Subscriber};
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::output::escape;
 
 /// The level used when `<APP>_LOG` is unset, empty or does not parse.
 pub const DEFAULT_LEVEL: &str = "warn";
@@ -68,7 +73,8 @@ impl Logging {
         self.warning.as_deref()
     }
 
-    /// The subscriber, writing plain lines with no time or target to
+    /// The subscriber escapes controls in the entire event, including span fields.
+    /// It writes one plain line per event with no time or target to
     /// `writer`: the process's stderr in [`Logging::init`], a buffer in a
     /// test (with `tracing::subscriber::with_default`).
     pub fn subscriber<W>(self, writer: W) -> impl tracing::Subscriber + Send + Sync + 'static
@@ -78,9 +84,8 @@ impl Logging {
         tracing_subscriber::fmt()
             .with_writer(writer)
             .with_env_filter(self.filter)
-            .with_target(false)
             .with_ansi(false)
-            .without_time()
+            .event_format(OneLine)
             .finish()
     }
 
@@ -94,8 +99,37 @@ impl Logging {
             // built later, from flags parsed after logging starts. It goes to
             // stderr, never stdout, and is best effort.
             use std::io::Write as _;
-            let _ = writeln!(io::stderr(), "warning: {warning}");
+            let _ = writeln!(io::stderr(), "warning: {}", escape(warning));
         }
         let _ = tracing::subscriber::set_global_default(self.subscriber(io::stderr));
+    }
+}
+
+// Format before escaping so the message, fields and span context follow
+// the same rule. Only the formatter's final newline is structural.
+struct OneLine;
+
+impl<S, N> FormatEvent<S, N> for OneLine
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+{
+    fn format_event(
+        &self,
+        context: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> fmt::Result {
+        let mut line = String::new();
+        tracing_subscriber::fmt::format()
+            .without_time()
+            .with_target(false)
+            .with_ansi(false)
+            .format_event(context, Writer::new(&mut line), event)?;
+        writeln!(
+            writer,
+            "{}",
+            escape(line.strip_suffix('\n').unwrap_or(&line))
+        )
     }
 }

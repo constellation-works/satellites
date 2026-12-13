@@ -81,3 +81,26 @@ fn a_filter_with_no_directive_falls_back_to_warn() {
     assert!(!out.contains("an info line"), "{out}");
     assert!(warning.is_some_and(|text| text.contains("NOTES_LOG")));
 }
+
+#[test]
+fn one_line_per_event_including_fields_and_span_context() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let logging = Logging::from_env(&Env::from_vars([("NOTES_LOG", "info")]), "notes");
+    let subscriber = logging.subscriber(move || writer.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let context = "scope\r\n";
+        let _span = tracing::info_span!("work", name = %context).entered();
+        let field = "value\u{7f}\u{85}\t";
+        tracing::warn!(detail = %field, "café\nsecond\x1b[0m\u{7}");
+        tracing::info!("normal");
+    });
+    let bytes = captured.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.ends_with('\n'));
+    assert!(text.chars().all(|ch| !ch.is_control() || ch == '\n'));
+    assert!(text.contains("café\\nsecond"));
+    assert!(text.contains("value\\u{7f}\\u{85}\\t"));
+    assert!(text.contains("scope\\r\\n"));
+}

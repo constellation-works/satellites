@@ -212,3 +212,12 @@ cargo run -p cw-app --example itemized
 ## License
 
 MIT.
+
+## Audit directory
+
+Reads and appends require a private data directory without parent traversal
+or a symbolic link at the final component. Reads leave missing paths alone.
+On Unix, root or the effective user must own each ancestor. Shared writable
+ancestors must be sticky. Only root-owned ancestor links are accepted, with
+their targets checked too. Native Windows callers must protect the path with
+access controls. The lock and log share one absolute root for each append.

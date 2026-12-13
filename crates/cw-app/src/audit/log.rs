@@ -20,7 +20,8 @@ pub const LOCK_FILE: &str = ".audit.lock";
 /// How much of the log's end an append reads to find its newest line.
 const TAIL: u64 = 64 * 1024;
 
-/// The audit log of one data directory.
+/// The audit log of one private data directory. Both reads and appends
+/// validate the root and its Unix ancestors through [`cw_fs::dir::private_root`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditLog {
     root: PathBuf,
@@ -92,11 +93,13 @@ impl AuditLog {
         for (record, phase) in lines {
             encoded.extend_from_slice(&encode(record, phase)?);
         }
-        if !cw_fs::inspect_dir(&self.root)? {
-            cw_fs::create_private_dir(&self.root)?;
-        }
-        let _lock = Lock::acquire(&self.lock_path(), "audit append", wait)?;
-        let path = self.path();
+        let root = cw_fs::dir::private_root(&self.root, true)?.ok_or_else(|| cw_fs::Error::Io {
+            action: "open audit directory",
+            path: self.root.clone(),
+            source: std::io::ErrorKind::NotFound.into(),
+        })?;
+        let _lock = Lock::acquire(&root.join(LOCK_FILE), "audit append", wait)?;
+        let path = root.join(FILE);
         let mut bytes = Vec::with_capacity(encoded.len() + 1);
         if cw_fs::inspect_file(&path)? {
             // One byte past the window tells a file of exactly TAIL bytes,
@@ -135,7 +138,10 @@ impl AuditLog {
     /// cannot be read. Per line, [`crate::Error::Corrupt`] or
     /// [`crate::Error::NewerFormat`].
     pub fn read(&self, cap: Cap) -> Result<Vec<Result<Record>>> {
-        let path = self.path();
+        let Some(root) = cw_fs::dir::private_root(&self.root, false)? else {
+            return Ok(Vec::new());
+        };
+        let path = root.join(FILE);
         if !cw_fs::inspect_file(&path)? {
             return Ok(Vec::new());
         }

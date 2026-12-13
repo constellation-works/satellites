@@ -153,6 +153,9 @@ ExitCode::from(exit)
 
 ## Logging
 
+Each event occupies one line. Messages, fields, span context and startup warnings
+show control characters as visible escapes. Ordinary Unicode text is preserved.
+
 `Logging::from_env(&env, app)` reads `<APP>_LOG` from the snapshot as a `tracing` filter
 (`info`, `notes=debug`). Unset or empty means `warn`. A value that does not parse never
 fails the command: the level stays `warn` and `warning()` says why; `init()` prints that

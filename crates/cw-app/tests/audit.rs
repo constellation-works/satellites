@@ -274,3 +274,67 @@ fn historical_credential_shaped_identifiers_remain_readable() -> TestResult {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn both_operations_refuse_a_link_or_shared_root() -> TestResult {
+    use std::os::unix::fs::symlink;
+    let (scratch, log, record) = seeded_log()?;
+    let link = scratch.path().join("alias");
+    symlink(log.root(), &link)?;
+    let cap = Cap::bytes(65536);
+    let before = cw_fs::read(&log.path(), cap)?;
+    let alias = AuditLog::new(link);
+    assert!(matches!(
+        alias.read(cap),
+        Err(Error::Fs(cw_fs::Error::Symlink { .. }))
+    ));
+    assert!(alias.append(&record, std::time::Duration::ZERO).is_err());
+    set_fixture_mode(log.root(), 0o755)?;
+    assert!(matches!(
+        log.read(cap),
+        Err(Error::Fs(cw_fs::Error::Permissions { .. }))
+    ));
+    assert!(log.append(&record, std::time::Duration::ZERO).is_err());
+    assert!(!log.lock_path().exists());
+    assert_eq!(cw_fs::read(&log.path(), cap)?, before);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn both_operations_refuse_a_replaceable_ancestor() -> TestResult {
+    let (scratch, _, record) = seeded_log()?;
+    let parent = scratch.path().join("shared");
+    let log = AuditLog::new(parent.join("private"));
+    cw_fs::create_private_dir(log.root())?;
+    set_fixture_mode(&parent, 0o777)?;
+    assert!(log.read(Cap::bytes(65536)).is_err());
+    assert!(log.append(&record, std::time::Duration::ZERO).is_err());
+    assert!(!log.lock_path().exists());
+    Ok(())
+}
+
+#[test]
+fn reads_leave_missing_parents_absent_and_appends_create_private_roots() -> TestResult {
+    let (scratch, _, record) = seeded_log()?;
+    let parent = scratch.path().join("missing");
+    let log = AuditLog::new(parent.join("data"));
+    assert!(log.read(Cap::bytes(65536))?.is_empty());
+    assert!(!parent.exists());
+    log.append(&record, std::time::Duration::from_secs(1))?;
+    assert!(cw_fs::inspect_dir(&parent)?);
+    assert!(cw_fs::inspect_dir(log.root())?);
+    assert_eq!(log.read(Cap::bytes(65536))?.len(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "only the test fixture creates unsafe modes"
+)]
+fn set_fixture_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
