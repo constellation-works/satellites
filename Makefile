@@ -1,6 +1,8 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches
 
 CARGO ?= cargo
+# `make cleanup-branches CONFIRM=1` passes `--confirm`; default is a dry run.
+CONFIRM ?=
 # Every build uses the committed Cargo.lock as is; a stale lock fails instead
 # of being rewritten (STD-05 R23).
 LOCKED := --locked
@@ -40,6 +42,7 @@ help:
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Everything above; what CI runs"
 	@echo "  make build | fmt | clean"
+	@echo "  make cleanup-branches  List every worktree and local branch except the primary and invoking checkouts, main, agent-main and their checked-out branches; CONFIRM=1 force-removes them; do not run on a host where an Orbit drain is in progress (DESTRUCTIVE)"
 
 build:
 	$(CARGO) build --workspace $(LOCKED)
@@ -160,3 +163,11 @@ ci: ci-fast ci-lint test hostile-env-test
 
 clean:
 	$(CARGO) clean
+
+# Destructive with CONFIRM=1: uncommitted worktrees are saved as patches first.
+cleanup-branches:
+ifeq ($(CONFIRM),1)
+	./scripts/cleanup-branches.sh --confirm
+else
+	./scripts/cleanup-branches.sh
+endif
