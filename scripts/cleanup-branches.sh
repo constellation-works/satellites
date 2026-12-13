@@ -38,6 +38,7 @@ Modes:
   (no mode flags)         Dry run: classify worktrees and branches and print what
                           would be removed vs kept; change nothing.
   --write-plan <file>     Dry run and atomically write a pinned cleanup plan.
+                          Refuses an existing destination unless it is a plan file.
   --plan <file>           Validate a pinned cleanup plan without deleting anything,
                           or apply it when combined with --confirm.
   --confirm               Remove positively owned, unchanged targets (from --plan
@@ -1260,6 +1261,23 @@ write_plan_file() {
         echo "cleanup-branches: plan directory does not exist: $dest_dir" >&2
         return 1
     fi
+    # Never replace existing data (STD-03 R29): a destination may be created new,
+    # or replace a regular file that is itself a cleanup plan. Anything else
+    # (directory, symlink, unrelated file) is refused untouched.
+    local replace_existing=0
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        local first_line=""
+        if [[ -L "$dest" || ! -f "$dest" || ! -r "$dest" ]]; then
+            echo "cleanup-branches: plan destination exists and is not a plan file: $dest" >&2
+            return 1
+        fi
+        IFS= read -r first_line <"$dest" || true
+        if [[ "$first_line" != "cleanup-branches-plan-v1" ]]; then
+            echo "cleanup-branches: plan destination exists and is not a plan file: $dest" >&2
+            return 1
+        fi
+        replace_existing=1
+    fi
     local tmp_plan=""
     tmp_plan=$(mktemp "$dest_dir/.cleanup-branches-plan.tmp.XXXXXX") || return 1
     {
@@ -1290,8 +1308,18 @@ write_plan_file() {
         rm -f "$tmp_plan"
         return 1
     }
+    if [[ "$replace_existing" -eq 0 ]]; then
+        # Claim the new destination exclusively (O_EXCL) so a file or directory
+        # that appeared since the check above is never replaced.
+        if ! (set -o noclobber; : >"$dest") 2>/dev/null; then
+            echo "cleanup-branches: plan destination appeared during write: $dest" >&2
+            rm -f "$tmp_plan"
+            return 1
+        fi
+    fi
     if ! mv -f "$tmp_plan" "$dest"; then
         rm -f "$tmp_plan"
+        [[ "$replace_existing" -eq 1 ]] || rm -f "$dest"
         return 1
     fi
     return 0
