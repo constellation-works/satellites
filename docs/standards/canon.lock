@@ -3,7 +3,7 @@ format = 2
 tool = "canon 0.1.0"
 
 [canon]
-url = "https://github.com/constellation-works/constellation.git"
+url = "https://github.com/constellation-works/constellation-hub.git"
 name = "constellation"
 commit = "f87be4799141d404259b6cefa150eafe0e696c83"
 

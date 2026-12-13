@@ -1,7 +1,41 @@
 [adopt]
-canon = "https://github.com/constellation-works/constellation.git"
+format = 2
+profile = ["rust", "stateful"]
+canon = "https://github.com/constellation-works/constellation-hub.git"
 standards = ["STD-02", "STD-03", "STD-04", "STD-05", "STD-12"]
 
 [[adopt.deviation]]
 rule = "STD-05@1 §R1"
 decision = "docs/design/audit-host-identity/4_decisions.md"
+kind = "waiver"
+scope = "cw-app audit host identity on Windows only"
+
+[[adopt.declined]]
+standard = "STD-01"
+version = 6
+reason = "Applications define the commands that use cw-cli."
+decision = "docs/design/canon/4_decisions.md"
+
+[[adopt.declined]]
+standard = "STD-06"
+version = 6
+reason = "Crates maintain separate design histories without a shared feature board."
+decision = "docs/design/canon/4_decisions.md"
+
+[[adopt.declined]]
+standard = "STD-07"
+version = 20
+reason = "The libraries render no application screens."
+decision = "docs/design/canon/4_decisions.md"
+
+[[adopt.declined]]
+standard = "STD-09"
+version = 8
+reason = "Each crate ships its own README and examples."
+decision = "docs/design/canon/4_decisions.md"
+
+[[adopt.declined]]
+standard = "STD-11"
+version = 6
+reason = "A single local contributor guide covers every crate."
+decision = "docs/design/canon/4_decisions.md"
