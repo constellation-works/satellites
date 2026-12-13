@@ -38,8 +38,8 @@ Modes:
   (no mode flags)         Dry run: classify worktrees and branches and print what
                           would be removed vs kept; change nothing.
   --write-plan <file>     Dry run and atomically write a pinned cleanup plan.
-                          Refuses an existing destination unless it is a complete,
-                          valid plan file for this repository.
+                          Requires an absent destination and Perl; use a fresh
+                          path for each plan. Existing files are never replaced.
   --plan <file>           Validate a pinned cleanup plan without deleting anything,
                           or apply it when combined with --confirm.
   --confirm               Remove positively owned, unchanged targets (from --plan
@@ -1319,20 +1319,11 @@ write_plan_file() {
         echo "cleanup-branches: plan directory does not exist: $dest_dir" >&2
         return 1
     fi
-    # Never replace existing data (STD-03 R29): a destination may be created new,
-    # or replace a regular file that is positively a complete cleanup plan for this
-    # repository. A matching header alone is not ownership: the whole file must pass
-    # the strict plan validation (run in a subshell so the plan_* arrays about to be
-    # written are untouched). Anything else (directory, symlink, unrelated,
-    # malformed or truncated file) is refused untouched.
-    local replace_existing=0
+    # A validated plan can be replaced by unrelated data at any time; there is
+    # no portable conditional rename to protect it. Require a fresh path.
     if [[ -e "$dest" || -L "$dest" ]]; then
-        if [[ -L "$dest" || ! -f "$dest" || ! -r "$dest" ]] \
-            || ! (load_plan_file "$dest") >/dev/null 2>&1; then
-            echo "cleanup-branches: plan destination exists and is not a complete plan file for this repository: $dest" >&2
-            return 1
-        fi
-        replace_existing=1
+        echo "cleanup-branches: plan destination already exists: $dest" >&2
+        return 1
     fi
     local tmp_plan=""
     tmp_plan=$(mktemp "$dest_dir/.cleanup-branches-plan.tmp.XXXXXX") || return 1
@@ -1364,20 +1355,15 @@ write_plan_file() {
         rm -f "$tmp_plan"
         return 1
     }
-    if [[ "$replace_existing" -eq 0 ]]; then
-        # Claim the new destination exclusively (O_EXCL) so a file or directory
-        # that appeared since the check above is never replaced.
-        if ! (set -o noclobber; : >"$dest") 2>/dev/null; then
-            echo "cleanup-branches: plan destination appeared during write: $dest" >&2
-            rm -f "$tmp_plan"
-            return 1
-        fi
-    fi
-    if ! mv -f "$tmp_plan" "$dest"; then
+    # link(2) publishes the complete file only if the destination is absent.
+    # Invoke it directly: ln's directory-operand behavior could create a link
+    # inside a directory that appeared at the destination during publication.
+    if ! perl -e 'link($ARGV[0], $ARGV[1]) or exit 1' "$tmp_plan" "$dest"; then
+        echo "cleanup-branches: could not publish plan at absent destination: $dest" >&2
         rm -f "$tmp_plan"
-        [[ "$replace_existing" -eq 1 ]] || rm -f "$dest"
         return 1
     fi
+    rm -f "$tmp_plan"
     return 0
 }
 
