@@ -14,6 +14,7 @@ no record and no file name.
 | `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out |
 | `remove(path)` | Remove a regular file and sync the directory |
 | `create_private_dir(path)` | `0700`, each new component |
+| `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
