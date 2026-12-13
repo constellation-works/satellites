@@ -4,6 +4,9 @@ set -euo pipefail
 
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/cleanup-branches.sh
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/cleanup-branches-test.XXXXXX")
+# Resolve symlinks (macOS TMPDIR lives under /var, a link to /private/var): git reports
+# worktree paths resolved, so the fixture paths the assertions compare must be canonical.
+fixture=$(cd "$fixture" && pwd -P)
 trap 'rm -rf "$fixture"' EXIT
 
 # Hermetic test environment (STD-03 R20).
