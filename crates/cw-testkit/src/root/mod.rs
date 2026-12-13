@@ -6,6 +6,9 @@
         canonicalizes the directory a test owns, and reads the temporary directory"
 )]
 
+#[cfg(all(test, unix))]
+mod tests;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,9 +28,8 @@ pub(crate) const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 ///
 /// On Unix the system temporary directory (resolved once, against the
 /// current directory if it is relative) must be one no other user can
-/// replace entries in: private to its owner (not writable by group or
-/// other), or sticky (`/tmp`'s `1777`) and owned by root or the current
-/// user, since a sticky directory's owner may still remove any entry.
+/// replace entries in. Root or the effective user must own it. If group or
+/// other can write there, the sticky bit must also be set.
 /// Otherwise another user could swap the new root for something of their
 /// own between its creation and its mode change, so [`new`](Self::new)
 /// refuses it. Once the root is `0700`, nobody else can replace the
@@ -73,8 +75,8 @@ impl TempRoot {
     /// split a child's `PATH` (the system temporary directory, from `TMPDIR`
     /// on Unix and `TMP` or `TEMP` on Windows, decides that path);
     /// [`Error::ReplaceableTempParent`] on Unix if the system temporary
-    /// directory is writable by group or other and is not a sticky directory
-    /// owned by root or the current user;
+    /// directory has an untrusted owner or permits shared writes without
+    /// the sticky bit;
     /// [`Error::Io`] if a directory cannot be inspected, created or given its
     /// mode.
     pub fn new(prefix: &str) -> Result<Self, Error> {
@@ -275,11 +277,13 @@ fn temp_parent() -> Result<PathBuf, Error> {
     Ok(cwd.join(parent))
 }
 
-/// Refuse a temporary parent in which another user could replace the root:
-/// writable by group or other, unless it is sticky and owned by root or by
-/// this process's user (the owner of a sticky directory may still remove
-/// any entry in it). Links to it are followed, as creating the root follows
-/// them.
+// Even a private directory lets its owner replace entries.
+#[cfg(unix)]
+fn trusted_parent(owner: u32, mode: u32, uid: u32) -> bool {
+    (owner == 0 || owner == uid) && (mode & 0o022 == 0 || mode & 0o1000 != 0)
+}
+
+/// Follow links as creation does, checking the directory they name.
 #[cfg_attr(
     not(unix),
     allow(clippy::unnecessary_wraps, reason = "the rule is Unix-only")
@@ -293,11 +297,7 @@ fn refuse_replaceable_parent(parent: &Path) -> Result<(), Error> {
             path: parent.to_path_buf(),
             source,
         })?;
-        let shared = meta.mode() & 0o022 != 0;
-        let sticky = meta.mode() & 0o1000 != 0;
-        let owner = meta.uid();
-        let trusted_owner = owner == 0 || owner == rustix::process::geteuid().as_raw();
-        if shared && !(sticky && trusted_owner) {
+        if !trusted_parent(meta.uid(), meta.mode(), rustix::process::geteuid().as_raw()) {
             return Err(Error::ReplaceableTempParent {
                 path: parent.to_path_buf(),
             });

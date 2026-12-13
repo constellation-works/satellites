@@ -9,9 +9,8 @@ machine it runs on. `cw-testkit` is a dev-dependency that gives each test:
   `MYAPP_ROOT` at it. The root, `home/` and `bin/` are set to `0700` explicitly after they are
   made, so a restrictive umask (`0277` or `0477`, say) cannot leave them narrower. On Unix the
   system temporary directory (resolved once, against the current directory if relative) must
-  be private, or sticky (like `/tmp`) and owned by root or the current user: any other one
-  writable by group or other is refused with an error naming it, since another user could
-  replace the root there before its mode is set. Beyond that check the directory itself is
+  belong to root or the effective user, even when private. Group or other write access
+  also requires the sticky bit, as on `/tmp`. Beyond that check the directory itself is
   trusted, as in `cw-fs` and `cw-sqlite`: its ancestors and any link in its path are used as
   given, and a process that can swap them can swap the root too. A root whose `bin/` path contains the `PATH`
   separator (`:` on Unix, which a `TMPDIR` can carry; `;` on Windows, from `TMP` or `TEMP`) is

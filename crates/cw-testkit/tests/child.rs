@@ -151,3 +151,19 @@ fn git_in_the_default_child_finds_no_enclosing_repository() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_bare_command_uses_the_isolated_search_path() {
+    let root = TempRoot::new("CWTEST").expect("private root");
+    let output = root
+        .command("sh")
+        .args(["-c", "printf '%s' \"$PATH\""])
+        .output()
+        .expect("run sh");
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        format!("{}:/usr/bin:/bin", root.bin().display()).as_bytes()
+    );
+}
