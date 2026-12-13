@@ -11,7 +11,7 @@ use super::log::AuditLog;
 use super::meta::AuditMeta;
 use super::pending::{fresh_id, start_error};
 use crate::error::Error;
-use crate::exec::Origin;
+use crate::origin::Origin;
 
 /// One record an itemized command wrote or refused: the id of the record it
 /// is aimed at, and what became of it.

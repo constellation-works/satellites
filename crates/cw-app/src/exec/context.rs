@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use time::OffsetDateTime;
 
-use super::origin::Origin;
 use crate::audit::{AuditHandle, AuditLog};
+use crate::origin::Origin;
 
 /// How long an audit append waits for the audit lock by default. The lock
 /// is held only for one append, so a longer wait means a stuck holder.

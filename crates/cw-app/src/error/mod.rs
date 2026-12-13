@@ -6,6 +6,8 @@
 use cw_base::{Kind, TimestampError};
 use std::path::PathBuf;
 
+pub(crate) const HOME_VAR: &str = "HOME";
+
 /// Why resolving the data directory, or writing or reading the audit log,
 /// failed.
 ///
@@ -16,8 +18,7 @@ pub enum Error {
     /// Nothing named a data directory: no explicit root, no root variable
     /// and no `HOME`.
     #[error(
-        "no data directory: pass a root explicitly or set {root_var} ({home} is not set either)",
-        home = crate::env::HOME.name_for("")
+        "no data directory: pass a root explicitly or set {root_var} ({HOME_VAR} is not set either)"
     )]
     NoDataDir {
         /// The variable that would have named it, such as `NOTES_ROOT`.

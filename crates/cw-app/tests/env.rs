@@ -41,6 +41,11 @@ fn without_home_there_is_no_data_directory() -> TestResult {
     };
     assert!(matches!(&error, Error::NoDataDir { root_var } if root_var == "NOTES_ROOT"));
     assert_eq!(error.kind(), cw_base::Kind::Config);
+    assert_eq!(
+        error.to_string(),
+        "no data directory: pass a root explicitly or set NOTES_ROOT (HOME is not set either)"
+    );
+    assert_eq!(cw_app::env::HOME.name_for(""), "HOME");
     Ok(())
 }
 
