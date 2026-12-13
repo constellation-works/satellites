@@ -1,5 +1,4 @@
-//! Files: replaced whole, created once, appended to, read within a cap,
-//! removed.
+//! File writes, bounded reads and removals, using `error`, `inspect` and `sync`.
 //!
 //! - **Durable.** [`write_atomic`] and [`create_new`] write a temporary file
 //!   in the same directory, flush it, rename it into place and flush the
@@ -26,7 +25,7 @@ mod tail;
 mod write;
 
 pub use append::append;
-pub(crate) use open::{Access, judge as open_regular_judge, open_regular};
+pub(crate) use open::{Access, open_regular};
 pub use read::{Cap, read};
 pub use remove::remove;
 pub use tail::read_tail;

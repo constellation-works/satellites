@@ -1,4 +1,4 @@
-//! Checking existing state before it is trusted.
+//! Checking entry types, ownership and permissions, using `error` for refusals.
 //!
 //! Everything this crate creates is owner-only (`0700` and `0600`), so state
 //! that is another user's, or open to any group or other permission bit, was
@@ -18,11 +18,11 @@
 
 mod owner;
 
+use std::fs::FileType;
 use std::io;
 use std::path::Path;
 
-use crate::error::{Error, Result};
-use crate::file::open_regular_judge as judge;
+use crate::error::{EntryKind, Error, Result};
 
 pub(crate) use owner::check_owner_and_mode;
 
@@ -78,4 +78,20 @@ pub fn inspect_file(path: &Path) -> Result<bool> {
     };
     judge(path, meta.file_type())?;
     check_owner_and_mode(path, &meta, "600").map(|()| true)
+}
+
+/// Refuse `path` unless `file_type` is a regular file.
+pub(crate) fn judge(path: &Path, file_type: FileType) -> Result<()> {
+    if file_type.is_symlink() {
+        return Err(Error::Symlink {
+            path: path.to_path_buf(),
+        });
+    }
+    match EntryKind::of(file_type) {
+        None => Ok(()),
+        Some(found) => Err(Error::NotRegular {
+            path: path.to_path_buf(),
+            found,
+        }),
+    }
 }

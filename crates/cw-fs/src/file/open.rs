@@ -11,11 +11,12 @@
         anything"
 )]
 
-use std::fs::{File, FileType};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 
-use crate::error::{EntryKind, Error, Result};
+use crate::error::{Error, Result};
+use crate::inspect::judge;
 
 /// What a file is opened for.
 #[derive(Clone, Copy, Debug)]
@@ -62,22 +63,6 @@ pub(crate) fn open_regular(path: &Path, access: Access, action: &'static str) ->
         .map_err(|error| Error::io("inspect", path, error))?;
     judge(path, meta.file_type())?;
     Ok(file)
-}
-
-/// Refuse `path` unless `file_type` is a regular file.
-pub(crate) fn judge(path: &Path, file_type: FileType) -> Result<()> {
-    if file_type.is_symlink() {
-        return Err(Error::Symlink {
-            path: path.to_path_buf(),
-        });
-    }
-    match EntryKind::of(file_type) {
-        None => Ok(()),
-        Some(found) => Err(Error::NotRegular {
-            path: path.to_path_buf(),
-            found,
-        }),
-    }
 }
 
 #[cfg(unix)]

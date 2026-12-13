@@ -1,12 +1,10 @@
-//! Flushing a directory so a name created, renamed or removed in it
-//! survives a crash.
+//! Parent directory lookup and flushing for durable name changes, using `error` for failures.
 
 #![cfg_attr(
     unix,
     expect(
         clippy::disallowed_types,
-        reason = "the directory flush opens the directory read only to sync it; this module is the \
-            directory adapter's only handle"
+        reason = "the parent flush opens the directory read only to sync it"
     )
 )]
 

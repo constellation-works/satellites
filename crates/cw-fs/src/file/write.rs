@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::Path;
 use tempfile::NamedTempFile;
 
-use crate::dir::sync_parent;
 use crate::error::{Error, Result};
+use crate::sync::{parent_of, sync_parent};
 
 /// Replace `path` with `bytes`, atomically and durably. The file is `0600`.
 ///
@@ -53,7 +53,7 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
 /// cannot cross filesystems. `tempfile` creates it `0600` and with
 /// `O_EXCL`, and deletes it on drop unless it is persisted.
 fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
-    let parent = crate::dir::parent_of(path);
+    let parent = parent_of(path);
     let mut staged = NamedTempFile::new_in(parent)
         .map_err(|error| Error::io("create a temporary file in", parent, error))?;
     staged

@@ -1,4 +1,4 @@
-//! What a file operation fails with.
+//! File operation errors and lock-holder details, using `cw-base` for error kinds.
 //!
 //! `Display` carries only this layer's sentence; the operating-system cause
 //! stays on [`std::error::Error::source`]. The calling unit wraps this in its
@@ -6,13 +6,14 @@
 //! classification, decided once here.
 
 mod entry;
+pub(crate) mod holder;
 
 use cw_base::Kind;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::lock::Holder;
+use self::holder::Holder;
 
 pub use entry::EntryKind;
 
