@@ -180,7 +180,7 @@ fn release(mut held: HeldByChild) -> TestResult {
     }
 }
 
-fn locked_holder(result: FsResult<Lock>) -> Result<Option<Holder>, Box<dyn std::error::Error>> {
+fn locked_holder<T>(result: FsResult<T>) -> Result<Option<Holder>, Box<dyn std::error::Error>> {
     match result {
         Err(Error::Locked { holder, .. }) => Ok(holder),
         Err(other) => Err(format!("expected Locked, got {other:?}").into()),
@@ -188,8 +188,19 @@ fn locked_holder(result: FsResult<Lock>) -> Result<Option<Holder>, Box<dyn std::
     }
 }
 
+// Only Unix can verify liveness. Other platforms must omit the diagnostic.
+fn check_holder(holder: Option<Holder>, pid: u32, label: &str) -> TestResult {
+    if cfg!(unix) {
+        let holder = holder.ok_or("the live holder was not named")?;
+        assert_eq!((holder.pid, holder.label.as_str()), (pid, label));
+    } else {
+        assert_eq!(holder, None);
+    }
+    Ok(())
+}
+
 #[test]
-fn a_second_process_waits_and_times_out_naming_the_live_holder() -> TestResult {
+fn a_second_process_waits_and_times_out() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(".lock");
     let child = hold_in_child(&path)?;
@@ -199,11 +210,7 @@ fn a_second_process_waits_and_times_out_naming_the_live_holder() -> TestResult {
     let waited = started.elapsed();
     let holder = locked_holder(result);
     release(child)?;
-    let holder = holder?.ok_or("the live holder was not named")?;
-    assert_eq!(
-        (holder.pid, holder.label.as_str()),
-        (child_pid, CHILD_LABEL)
-    );
+    check_holder(holder?, child_pid, CHILD_LABEL)?;
     assert!(waited >= SHORT_WAIT, "gave up after {waited:?}");
     // Released when the child exits.
     drop(Lock::acquire(&path, "after", Duration::from_secs(5))?);
@@ -275,14 +282,7 @@ fn a_second_thread_of_the_same_process_waits() -> TestResult {
     .join()
     .map_err(|_| "the second thread panicked")?;
     let (result, waited) = result;
-    let err = result.err().ok_or("the second thread took a held lock")?;
-    assert!(
-        matches!(
-            &err,
-            Error::Locked { holder: Some(recorded), .. } if recorded.label == "first thread"
-        ),
-        "got {err:?}"
-    );
+    check_holder(locked_holder(result)?, std::process::id(), "first thread")?;
     assert!(waited >= SHORT_WAIT, "gave up after {waited:?}");
     drop(lock);
     let other = path.clone();
@@ -357,14 +357,12 @@ fn a_long_label_is_cut_so_a_waiter_can_still_read_the_holder() -> TestResult {
     let result = std::thread::spawn(move || Lock::acquire(&other, "waiter", SHORT_WAIT).map(drop))
         .join()
         .map_err(|_| "the waiter panicked")?;
-    let err = result.err().ok_or("the waiter took a held lock")?;
-    let Error::Locked {
-        holder: Some(holder),
-        ..
-    } = err
-    else {
-        return Err(format!("expected Locked naming the holder, got {err:?}").into());
-    };
+    let holder = locked_holder(result)?;
+    if !cfg!(unix) {
+        assert_eq!(holder, None);
+        return Ok(());
+    }
+    let holder = holder.ok_or("the live holder was not named")?;
     assert_eq!(holder.pid, std::process::id());
     assert!(
         !holder.label.is_empty()
