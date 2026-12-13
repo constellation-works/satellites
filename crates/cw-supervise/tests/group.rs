@@ -17,6 +17,20 @@ use support::{Reaper, TestResult, pids, sh};
 const REAPED_WITHIN: Duration = Duration::from_secs(2);
 
 #[test]
+fn a_clean_exit_without_descendants_is_reported_swept() -> TestResult {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "exit 0"]).env_clear();
+    let outcome = Run::new(command, Duration::from_secs(10)).run()?;
+
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success()),
+        "{outcome:?}"
+    );
+    assert!(outcome.swept, "{outcome:?}");
+    Ok(())
+}
+
+#[test]
 fn the_child_leads_its_own_group_when_the_caller_set_nothing() -> TestResult {
     // Neither a process group nor any stdio is set on this command. `cat`
     // ends at once only if stdin was set to end of file.

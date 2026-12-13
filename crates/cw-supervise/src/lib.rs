@@ -84,9 +84,10 @@
 //!   or the leader is still alive 2 s after its own `SIGKILL`), the run still
 //!   returns, with [`Outcome::swept`] `false`, instead of waiting without
 //!   bound. A leader left unreaped that way stays a zombie once it exits,
-//!   until the calling process exits. On macOS `swept` is also `false` when
-//!   the leader exited before the sweep: the kernel refuses a signal to a
-//!   group of zombies with the error it uses for a member it may not signal.
+//!   until the calling process exits. On macOS the kernel can refuse a group
+//!   signal with `EPERM` when only zombies remain. After the leader exits,
+//!   this refusal counts as swept if a process-group snapshot confirms that
+//!   the unreaped leader was the only member and the reap succeeds.
 //! - A deadline or grace longer than about ten years is treated as ten
 //!   years, so every run reaches `SIGKILL`.
 //!
@@ -110,8 +111,8 @@
 //! [`Error::Unsupported`]; there is no weaker fallback that would let a
 //! caller believe a group was swept.
 //!
-//! The `signal/` module contains all of the crate's `unsafe` code, for
-//! accessing POSIX signal actions through `libc`.
+//! The crate uses `libc` for POSIX signal actions in `signal/` and for macOS
+//! group membership in `run/group/darwin.rs`.
 
 #![deny(unsafe_code)]
 

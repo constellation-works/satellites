@@ -14,8 +14,9 @@ pub struct Outcome {
     /// What the child wrote to stderr; empty and complete when the run was
     /// [`combined`](crate::Run::combined).
     pub stderr: Captured,
-    /// The final `SIGKILL` reached the group and the leader was reaped,
-    /// or a held signal prevented the child from starting.
+    /// The leader was reaped and the final `SIGKILL` reached the group or
+    /// no live members were found. Also `true` if a held signal prevented
+    /// the child from starting.
     ///
     /// `false` when cleanup failed or could not be verified: the group
     /// signal was refused (the leader left the group while alive, or a
@@ -25,17 +26,17 @@ pub struct Outcome {
     /// once it exits, until the calling process exits; only a leader this
     /// process may not kill gets there.
     ///
-    /// On macOS a group whose only member is the exited, unreaped leader
-    /// refuses a signal with the same error (`EPERM`) as one holding a member
-    /// this process may not signal, so a run whose leader exited before the
-    /// sweep reports `false` there even when nothing was left. `true` cannot
-    /// vouch for a member this process may not signal either: the kernel
-    /// reports a group signal as sent once any member got it.
+    /// On macOS an `EPERM` after the leader exits counts as swept only if a
+    /// process-group snapshot confirms the unreaped leader was its sole
+    /// member. An additional member or an inconclusive snapshot leaves
+    /// `swept` false. The kernel reports a group signal as sent once any
+    /// member got it, so a successful signal can leave members alive that
+    /// this process may not signal.
     pub swept: bool,
 }
 
-/// Why a run ended. If a child started, the group has been sent `SIGKILL`
-/// and the leader reaped unless [`Outcome::swept`] says otherwise.
+/// Why a run ended. See [`Outcome::swept`] for the result of the final sweep
+/// and reap.
 #[derive(Debug)]
 pub enum End {
     /// The leader exited on its own, with this status. A signal that ended it
