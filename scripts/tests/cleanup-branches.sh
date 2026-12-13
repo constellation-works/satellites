@@ -140,6 +140,50 @@ git -C "$repo" branch candidate
 git -C "$repo" show-ref --verify --quiet refs/heads/candidate
 grep -q 'Keeping branch (UNOWNED): candidate' "$fixture/unstaged-recreated.log"
 
+# Change each kind of protected state after capture, on the next worktree
+# inventory. The shim runs synchronously so this does not depend on timing.
+real_git=$(command -v git)
+mkdir "$fixture/git-shim"
+cat >"$fixture/git-shim/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == worktree && ${2:-} == list && ! -e "$RACE_MARKER" ]] &&
+    compgen -G "$RACE_GITDIR/cleanup-branches-patches.*/*.patch" >/dev/null; then
+    : >"$RACE_MARKER"
+    case "$RACE_KIND" in
+        tracked) printf 'late edit\n' >"$RACE_WT/a" ;;
+        ignored) printf 'private-fixture-content\n' >"$RACE_WT/local-only" ;;
+        index) "$REAL_GIT" -C "$RACE_WT" add a ;;
+    esac
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$fixture/git-shim/git"
+for kind in tracked ignored index; do
+    repo="$fixture/race-$kind"
+    wt="$fixture/race-$kind-wt"
+    init_repo "$repo"
+    printf 'local-only\n' >"$repo/.gitignore"
+    git -C "$repo" add .gitignore
+    git -C "$repo" commit -qm ignore
+    git -C "$repo" worktree add -qb candidate "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+    printf 'captured edit\n' >"$wt/a"
+    plan="$fixture/race-$kind.plan"
+    (cd "$repo" && "$script" --write-plan "$plan") >/dev/null
+    rc=0
+    (cd "$repo" && PATH="$fixture/git-shim:$PATH" REAL_GIT="$real_git" \
+        RACE_GITDIR="$repo/.git" RACE_WT="$wt" RACE_KIND="$kind" \
+        RACE_MARKER="$fixture/race-$kind.marker" "$script" --confirm --plan "$plan") \
+        >"$fixture/race-$kind.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 && -f "$fixture/race-$kind.marker" && -d "$wt" ]]
+    git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+    case "$kind" in
+        tracked) [[ $(cat "$wt/a") == 'late edit' ]] ;;
+        ignored) [[ $(cat "$wt/local-only") == private-fixture-content ]]; assert_private "$fixture/race-$kind.log" ;;
+        index) [[ $(git -C "$wt" show :a) == 'captured edit' ]] ;;
+    esac
+done
+
 # The reported patch survives even when TMPDIR names a directory inside the
 # checkout being removed, directly or through an alias.
 for mode in direct alias; do

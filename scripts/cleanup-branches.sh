@@ -53,6 +53,8 @@ Modes:
   -h, --help              Show this help and exit.
 
 Never runs `git worktree prune`. Missing registrations are kept and reported.
+Dirty patches and protected state are rechecked before removal. Stop writers to
+the worktrees during cleanup; the check and removal cannot be atomic.
 Do not run with --confirm on a host where an Orbit drain is in progress.
 EOF
 }
@@ -2011,6 +2013,25 @@ for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
         failed_items+=("worktree: $p_path")
         failures=$((failures + 1))
         continue
+    fi
+
+    # Re-capture after the final inventory: a patch saved earlier may no
+    # longer represent the worktree, and ignored or staged files are never
+    # covered by it. Fail closed on errors as well as differences.
+    if ! check_ignored_files "$wt_canon" || [[ -s "$inventory_dir/ignored" ]]; then
+        echo "cleanup-branches: ignored files present or check failed before removal; keeping worktree: $wt_canon" >&2
+        failed_items+=("worktree: $wt_canon")
+        failures=$((failures + 1))
+        continue
+    fi
+    if [[ -n "$status_out" ]]; then
+        if ! save_worktree_patch "$wt_canon" "$inventory_dir/verify.patch" ||
+            ! cmp -s "$patch_file" "$inventory_dir/verify.patch"; then
+            echo "cleanup-branches: worktree changed since recovery capture; keeping worktree: $wt_canon" >&2
+            failed_items+=("worktree: $wt_canon")
+            failures=$((failures + 1))
+            continue
+        fi
     fi
 
     echo "Removing worktree: $wt_canon (branch: ${p_branch:-detached}, head: ${p_head:0:12})"
