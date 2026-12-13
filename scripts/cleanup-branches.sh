@@ -38,7 +38,8 @@ Modes:
   (no mode flags)         Dry run: classify worktrees and branches and print what
                           would be removed vs kept; change nothing.
   --write-plan <file>     Dry run and atomically write a pinned cleanup plan.
-                          Refuses an existing destination unless it is a plan file.
+                          Refuses an existing destination unless it is a complete,
+                          valid plan file for this repository.
   --plan <file>           Validate a pinned cleanup plan without deleting anything,
                           or apply it when combined with --confirm.
   --confirm               Remove positively owned, unchanged targets (from --plan
@@ -1319,18 +1320,16 @@ write_plan_file() {
         return 1
     fi
     # Never replace existing data (STD-03 R29): a destination may be created new,
-    # or replace a regular file that is itself a cleanup plan. Anything else
-    # (directory, symlink, unrelated file) is refused untouched.
+    # or replace a regular file that is positively a complete cleanup plan for this
+    # repository. A matching header alone is not ownership: the whole file must pass
+    # the strict plan validation (run in a subshell so the plan_* arrays about to be
+    # written are untouched). Anything else (directory, symlink, unrelated,
+    # malformed or truncated file) is refused untouched.
     local replace_existing=0
     if [[ -e "$dest" || -L "$dest" ]]; then
-        local first_line=""
-        if [[ -L "$dest" || ! -f "$dest" || ! -r "$dest" ]]; then
-            echo "cleanup-branches: plan destination exists and is not a plan file: $dest" >&2
-            return 1
-        fi
-        IFS= read -r first_line <"$dest" || true
-        if [[ "$first_line" != "cleanup-branches-plan-v1" ]]; then
-            echo "cleanup-branches: plan destination exists and is not a plan file: $dest" >&2
+        if [[ -L "$dest" || ! -f "$dest" || ! -r "$dest" ]] \
+            || ! (load_plan_file "$dest") >/dev/null 2>&1; then
+            echo "cleanup-branches: plan destination exists and is not a complete plan file for this repository: $dest" >&2
             return 1
         fi
         replace_existing=1
