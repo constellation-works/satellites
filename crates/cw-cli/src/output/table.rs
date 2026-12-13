@@ -219,12 +219,55 @@ impl Table {
         self.rows.is_empty()
     }
 
+    /// Render this table as aligned human output, fitting it to `width` and
+    /// painting coloured cells when `color` is [`Color::On`]. The output has
+    /// a header, one line per record, and ends each line with `\n`. With no
+    /// width, every column is shown without cuts. A table with no records
+    /// renders to an empty string.
+    ///
+    /// Use one [`Terminal`](crate::Terminal) decision for several tables and
+    /// join their rendered strings to build a multi-section view. Unlike
+    /// [`Sink::emit`](super::Sink::emit), this method returns text only: it
+    /// does not write a notice when columns are left out to fit.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use cw_app::Env;
+    /// use cw_cli::{Cell, Color, Column, Format, Probe, Role, Table, Terminal};
+    ///
+    /// let terminal = Terminal::decide(
+    ///     &Env::from_vars([("NO_COLOR", "1")]),
+    ///     "notes",
+    ///     Probe::terminal(Some(16)),
+    ///     Some(Format::Table),
+    /// );
+    /// let summary = Table::new([
+    ///     Column::new("ID"),
+    ///     Column::new("TITLE").truncatable(),
+    /// ])
+    /// .row([Cell::new("1"), Cell::new("abcdefghijklmnop")]);
+    /// let next = Table::new([Column::new("NEXT")])
+    ///     .row([Cell::new("review").role(Role::Warn)]);
+    /// let color = Color::of(terminal.color());
+    /// let view = format!(
+    ///     "{}{}",
+    ///     summary.render(terminal.width(), color),
+    ///     next.render(terminal.width(), color),
+    /// );
+    /// assert_eq!(view, "ID  TITLE\n1   abcdefghijk…\nNEXT\nreview\n");
+    /// ```
+    #[must_use]
+    pub fn render(&self, width: Option<usize>, color: Color) -> String {
+        self.render_with_notice(width, color).text
+    }
+
     /// The table as aligned lines with a header, fitted to `width` when one
     /// is given, each line ending in `\n`, and the columns left out to fit.
     /// A table with no records is nothing, not a lone header: stdout stays
     /// empty for a query that matched nothing (STD-01 R16), and the line
     /// saying so is the caller's, on stderr.
-    pub(crate) fn render(&self, width: Option<usize>, color: Color) -> Rendered {
+    pub(crate) fn render_with_notice(&self, width: Option<usize>, color: Color) -> Rendered {
         if self.rows.is_empty() {
             return Rendered::default();
         }
