@@ -50,9 +50,9 @@ impl Deadline {
     /// Sleep one backoff step for `attempt`, ending no later than the deadline.
     /// Returns `false` without sleeping once the deadline has passed.
     pub(crate) fn sleep_retry(self, attempt: u32) -> bool {
-        sleep_step(
-            self.left(),
+        self.wait_once(
             usize::try_from(attempt).ok(),
+            Instant::now(),
             std::thread::sleep,
         )
     }
@@ -69,7 +69,11 @@ impl Deadline {
     /// Nothing else here sets `busy_timeout`, which would replace it.
     pub(crate) fn install(self, conn: &mut Connection) -> rusqlite::Result<()> {
         conn.busy_handler(Some(move |count: i32| {
-            self.wait_once(count, Instant::now(), std::thread::sleep)
+            self.wait_once(
+                usize::try_from(count).ok(),
+                Instant::now(),
+                std::thread::sleep,
+            )
         }))
     }
 
@@ -77,9 +81,9 @@ impl Deadline {
         self.wait.saturating_sub(now.duration_since(self.started))
     }
 
-    /// One call of the busy handler: sleep a step and retry, or give up.
-    fn wait_once(self, count: i32, now: Instant, sleep: impl FnOnce(Duration)) -> bool {
-        sleep_step(self.left_at(now), usize::try_from(count).ok(), sleep)
+    /// Both SQLite busy callbacks and explicit checkpoint retries spend the same budget.
+    fn wait_once(self, index: Option<usize>, now: Instant, sleep: impl FnOnce(Duration)) -> bool {
+        sleep_step(self.left_at(now), index, sleep)
     }
 }
 
@@ -193,7 +197,7 @@ mod tests {
         ] {
             let now = deadline.started + Duration::from_millis(elapsed_ms);
             let mut requested = None;
-            let retry = deadline.wait_once(count, now, |delay| requested = Some(delay));
+            let retry = deadline.wait_once(Some(count), now, |delay| requested = Some(delay));
             assert_eq!(retry, expected_ms.is_some(), "elapsed {elapsed_ms} ms");
             assert_eq!(
                 requested,

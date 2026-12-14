@@ -28,7 +28,7 @@ const HOLD_ENV: &str = "CW_SQLITE_TEST_HOLD_WRITE";
 /// row inserted and not committed.
 const READY: &str = "cw-sqlite-test-child-holds-a-write";
 
-/// How long the second writer waits for a lock that will not be released.
+/// How long a write or checkpoint waits for a lock that will not be released.
 const SHORT_WAIT: Duration = Duration::from_millis(300);
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -125,13 +125,18 @@ fn a_blocked_write_gives_up_within_twice_its_lock_wait_by_the_clock() -> TestRes
         .write(|_| Ok::<_, Error>(()));
     let waited = started.elapsed();
     release(child)?;
-    let err = result.err().ok_or("the second writer did not wait")?;
+    assert_lock_deadline(result, waited)
+}
+
+// The wall-clock tests exercise the public <2x contract with enough margin
+// for scheduler stalls. The shared retry decision also has an exact 80 ms
+// cutoff test with simulated wake times (ORB-37184).
+#[track_caller]
+fn assert_lock_deadline(result: Result<(), Error>, waited: Duration) -> TestResult {
+    let err = result.err().ok_or("the blocked operation succeeded")?;
     assert!(matches!(err, Error::Locked { .. }), "{err:?}");
     assert_eq!(err.kind(), Kind::Busy);
     assert!(waited >= SHORT_WAIT, "gave up after {waited:?}");
-    // Keep the <2x public contract on the existing 300 ms contention
-    // fixture. The old 80 ms duplicate also measured scheduler stalls.
-    // The busy-handler test checks the exact 80 ms cutoff without sleeping.
     assert!(
         waited < SHORT_WAIT * 2,
         "waited {waited:?} for a {SHORT_WAIT:?} lock wait"
@@ -155,7 +160,6 @@ fn a_read_during_a_write_sees_the_last_committed_state() -> TestResult {
 
 #[test]
 fn a_blocked_checkpoint_gives_up_within_twice_its_lock_wait_by_the_clock() -> TestResult {
-    const WAIT: Duration = Duration::from_millis(80);
     let root = tempfile::tempdir()?;
     let path = root.path().join("store.db");
     let db = Db::new(&path, MIGRATIONS);
@@ -163,16 +167,9 @@ fn a_blocked_checkpoint_gives_up_within_twice_its_lock_wait_by_the_clock() -> Te
     let reader = db.read()?;
     let started = Instant::now();
     let result = Db::new(&path, MIGRATIONS)
-        .lock_wait(WAIT)
+        .lock_wait(SHORT_WAIT)
         .checkpoint_truncate();
     let waited = started.elapsed();
     drop(reader);
-    let err = result.err().ok_or("the blocked checkpoint did not fail")?;
-    assert!(matches!(err, Error::Locked { .. }), "{err:?}");
-    assert!(waited >= WAIT, "gave up after {waited:?}");
-    assert!(
-        waited < WAIT * 2,
-        "waited {waited:?} for a {WAIT:?} lock wait"
-    );
-    Ok(())
+    assert_lock_deadline(result, waited)
 }
