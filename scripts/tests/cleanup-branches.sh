@@ -30,8 +30,19 @@ dry_command() {
 plain=$(dry_command)
 [[ "$plain" == ./scripts/cleanup-branches.sh* && "$plain" != *--confirm* ]]
 [[ $(dry_command CONFIRM=1) == "$plain" ]]
-explicit=$(env -i PATH="$PATH" HOME="$HOME" make -n -f "$makefile" cleanup-branches CONFIRM=1)
+[[ $(dry_command MAKEFLAGS=CONFIRM=1) == "$plain" ]]
+[[ $(dry_command MAKEFLAGS='-- CONFIRM=1') == "$plain" ]]
+explicit=$(env -i PATH="$PATH" HOME="$HOME" make -n -f "$makefile" cleanup-branches-confirm)
 [[ "$explicit" == "./scripts/cleanup-branches.sh --confirm"* ]]
+
+assert_no_success() {
+    local rc=0
+    grep -F 'Wrote cleanup plan' "$1" >/dev/null || rc=$?
+    if [[ "$rc" -ne 1 ]]; then
+        echo "cleanup fixture: unexpected success or unreadable log $1 (grep $rc)" >&2
+        return 1
+    fi
+}
 
 assert_removed() {
     local rc=0
@@ -68,6 +79,8 @@ for case_name in mixed reversed; do
     (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
     printf 'index-only\n' >"$wt/a"
     git -C "$wt" add a
+    (cd "$repo" && "$script") >"$fixture/$case_name-dry.log" 2>&1
+    grep -q 'STAGED' "$fixture/$case_name-dry.log"
     if [[ "$case_name" == mixed ]]; then
         printf 'disk-only\n' >"$wt/a"
         expected=disk-only
@@ -544,6 +557,113 @@ git -C "$repo" show-ref --verify --quiet refs/heads/checked-out-later
 git -C "$repo" show-ref --verify --quiet refs/heads/invoking-later-br
 grep -q 'newly protected' "$fixture/adv-apply.log"
 
+# A linked checkout can be claimed externally but cannot claim itself.
+repo="$fixture/claim-checks"
+init_repo "$repo"
+wt="$fixture/claim-linked"
+git -C "$repo" worktree add -qb linked "$wt"
+owner_file="$(git -C "$wt" rev-parse --git-dir)/cleanup-branches.owner"
+for state in absent existing; do
+    rc=0
+    (cd "$wt" && "$script" --claim-worktree .) >"$fixture/self.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    grep -q 'refusing to claim invoking worktree' "$fixture/self.log"
+    if [[ "$state" == absent ]]; then
+        [[ ! -e "$owner_file" ]]
+        (cd "$repo" && "$script" --claim-worktree "$wt") >/dev/null
+        cp "$owner_file" "$fixture/owner-before"
+    else
+        cmp "$owner_file" "$fixture/owner-before"
+    fi
+done
+
+# Descendant refs do not establish the existence of their prefix.
+repo="$fixture/exact-ref"
+init_repo "$repo"
+git -C "$repo" branch feature/child
+rc=0
+(cd "$repo" && "$script" --claim-branch feature) >"$fixture/prefix.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'branch does not exist' "$fixture/prefix.log"
+rc=0
+git -C "$repo" config --local --get-regexp '^branch\.feature\.cleanup' >/dev/null || rc=$?
+[[ "$rc" -eq 1 ]]
+git -C "$repo" branch -d feature/child >/dev/null
+git -C "$repo" branch feature
+(cd "$repo" && "$script" --confirm) >"$fixture/prefix-confirm.log"
+git -C "$repo" show-ref --verify --quiet refs/heads/feature
+grep -q 'Keeping branch (UNOWNED): feature' "$fixture/prefix-confirm.log"
+
+# Preserve the old metadata and commit to isolate the verifier's refname check.
+(cd "$repo" && "$script" --claim-branch feature) >/dev/null
+plan="$fixture/prefix.plan"
+(cd "$repo" && "$script" --write-plan "$plan") >/dev/null
+git -C "$repo" update-ref -d refs/heads/feature HEAD
+git -C "$repo" branch feature/child
+rc=0
+(cd "$repo" && "$script" --plan "$plan") >"$fixture/prefix-validate.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -q 'planned branch no longer exists' "$fixture/prefix-validate.log"
+
+# A config failure preserves the ref and consumes its ownership. Recreate
+# with plumbing so the stale config is deliberately left in place.
+repo="$fixture/config-locked"
+init_repo "$repo"
+git -C "$repo" branch renew
+(cd "$repo" && "$script" --claim-branch renew) >/dev/null
+touch "$repo/.git/config.lock"
+rc=0
+(cd "$repo" && "$script" --confirm) >"$fixture/locked.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 && -f "$repo/.git/config.lock" ]]
+grep -q 'failed to clear ownership; keeping branch: renew' "$fixture/locked.log"
+git -C "$repo" show-ref --verify --quiet refs/heads/renew
+rm "$repo/.git/config.lock"
+git -C "$repo" update-ref -d refs/heads/renew HEAD
+git -C "$repo" branch renew
+(cd "$repo" && "$script" --confirm) >"$fixture/renew.log"
+git -C "$repo" show-ref --verify --quiet refs/heads/renew
+grep -q 'Keeping branch (UNOWNED): renew' "$fixture/renew.log"
+(cd "$repo" && "$script" --claim-branch renew && "$script" --confirm) >/dev/null
+assert_removed renew
+
+# Exercise repeated octal rows in both the saved and internal plans.
+repo="$fixture/repeated"
+init_repo "$repo"
+wt="$fixture/$(printf '%080d' 0)"
+for mode in explicit direct; do
+    git -C "$repo" worktree add -qb repeated "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch repeated) >/dev/null
+    if [[ "$mode" == explicit ]]; then
+        plan="$fixture/repeated.plan"
+        (cd "$repo" && "$script" --write-plan "$plan" && "$script" --plan "$plan") >/dev/null
+        # Reject extra bytes before the first removal, preserving the input.
+        for suffix in 'notes without newline' 'notes\n' '\000'; do
+            bad="$fixture/trailing.plan"
+            cp "$plan" "$bad"
+            printf '%b' "$suffix" >>"$bad"
+            cp "$bad" "$bad.orig"
+            for action in validate apply write; do
+                case "$action" in
+                    validate) args=(--plan "$bad") ;;
+                    apply) args=(--confirm --plan "$bad") ;;
+                    write) args=(--write-plan "$bad") ;;
+                esac
+                rc=0
+                (cd "$repo" && "$script" "${args[@]}") >"$bad.log" 2>&1 || rc=$?
+                [[ "$rc" -ne 0 && -d "$wt" ]]
+                git -C "$repo" show-ref --verify --quiet refs/heads/repeated
+                assert_no_success "$bad.log"
+                cmp "$bad" "$bad.orig"
+            done
+        done
+        (cd "$repo" && "$script" --confirm --plan "$plan") >/dev/null
+    else
+        (cd "$repo" && "$script" --confirm) >/dev/null
+    fi
+    [[ ! -e "$wt" ]]
+    assert_removed repeated
+done
+
 # 11b. --write-plan never replaces existing data (STD-03 R29): an unrelated file,
 #      a directory and a symlink are refused untouched; a new file validates; an
 #      earlier plan is also kept; use a fresh path for a new plan.
@@ -554,7 +674,7 @@ printf 'precious-data\n' >"$wp_file"
 rc=0
 (cd "$wp_repo" && "$script" --write-plan "$wp_file") >"$fixture/wp-file.log" 2>&1 || rc=$?
 [[ "$rc" -ne 0 && $(cat "$wp_file") == precious-data ]]
-! grep -q 'Wrote cleanup plan' "$fixture/wp-file.log"
+assert_no_success "$fixture/wp-file.log"
 
 wp_dir="$fixture/wp-dir"
 mkdir "$wp_dir"
@@ -562,13 +682,14 @@ printf 'keep\n' >"$wp_dir/existing"
 rc=0
 (cd "$wp_repo" && "$script" --write-plan "$wp_dir") >"$fixture/wp-dir.log" 2>&1 || rc=$?
 [[ "$rc" -ne 0 && $(ls -A "$wp_dir") == existing ]]
-! grep -q 'Wrote cleanup plan' "$fixture/wp-dir.log"
+assert_no_success "$fixture/wp-dir.log"
 
 wp_link="$fixture/wp-link"
 ln -s "$wp_file" "$wp_link"
 rc=0
 (cd "$wp_repo" && "$script" --write-plan "$wp_link") >"$fixture/wp-link.log" 2>&1 || rc=$?
 [[ "$rc" -ne 0 && -L "$wp_link" && $(cat "$wp_file") == precious-data ]]
+assert_no_success "$fixture/wp-link.log"
 
 # A matching header is not ownership: malformed, truncated and unrelated data that
 # begin with the plan header are preserved byte-for-byte (ORB-36760).
@@ -581,7 +702,7 @@ for wp_content in \
     $'cleanup-branches-plan-v1' \
     $'cleanup-branches-plan-v1\nrepo_common_dir_hash=deadbeef\nend\n' \
     $'cleanup-branches-plan-v1\nrepo_common_dir_hash=deadbeef\nprecious notes\n' \
-    "$(head -n -1 "$wp_valid")" \
+    "$(sed '$d' "$wp_valid")" \
     "$(cat "$wp_valid")"$'\nprecious notes\n'; do
     wp_case=$((wp_case + 1))
     wp_hdr="$fixture/wp-hdr-$wp_case"
@@ -591,7 +712,7 @@ for wp_content in \
     (cd "$wp_repo" && "$script" --write-plan "$wp_hdr") >"$wp_hdr.log" 2>&1 || rc=$?
     [[ "$rc" -ne 0 ]]
     cmp -s "$wp_hdr" "$wp_hdr.orig"
-    ! grep -q 'Wrote cleanup plan' "$wp_hdr.log"
+    assert_no_success "$wp_hdr.log"
 done
 # A complete plan for a different repository is not this repository's to replace.
 wp_other_repo="$fixture/write-plan-other"
@@ -603,7 +724,7 @@ rc=0
 (cd "$wp_repo" && "$script" --write-plan "$wp_other") >"$fixture/wp-other.log" 2>&1 || rc=$?
 [[ "$rc" -ne 0 ]]
 cmp -s "$wp_other" "$wp_other.orig"
-! grep -q 'Wrote cleanup plan' "$fixture/wp-other.log"
+assert_no_success "$fixture/wp-other.log"
 
 wp_new="$fixture/wp-new.plan"
 (cd "$wp_repo" && "$script" --write-plan "$wp_new") >"$fixture/wp-new.log" 2>&1
@@ -613,6 +734,7 @@ cp "$wp_new" "$wp_new.orig"
 rc=0
 (cd "$wp_repo" && "$script" --write-plan "$wp_new") >"$fixture/wp-existing.log" 2>&1 || rc=$?
 [[ "$rc" -ne 0 ]]
+assert_no_success "$fixture/wp-existing.log"
 cmp -s "$wp_new" "$wp_new.orig"
 (cd "$wp_repo" && "$script" --plan "$wp_new") >/dev/null
 
@@ -636,7 +758,7 @@ for mode in fail link; do
         RACE_DEST="$race_dest" RACE_MODE="$mode" "$script" --write-plan "$race_dest") \
         >"$fixture/wp-race-$mode.log" 2>&1 || rc=$?
     [[ "$rc" -ne 0 && $(cat "$race_dest") == 'competing data' ]]
-    ! grep -q 'Wrote cleanup plan' "$fixture/wp-race-$mode.log"
+    assert_no_success "$fixture/wp-race-$mode.log"
 done
 [[ -z $(ls -A "$fixture" | grep '^\.cleanup-branches-plan') ]]
 [[ -z $(ls -A "$wp_dir" | grep '^\.cleanup-branches-plan') ]]
