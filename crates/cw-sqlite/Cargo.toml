@@ -1,6 +1,6 @@
 [package]
 name = "cw-sqlite"
-version.workspace = true
+version = "0.1.1"
 description = "One private SQLite database for a CLI: a writer or a reader per call, fixed pragmas, one write transaction, append-only migrations."
 readme = "README.md"
 keywords = ["sqlite", "migrations", "wal", "cli"]
@@ -19,7 +19,7 @@ test-support = ["dep:tempfile"]
 [dependencies]
 cw-base.workspace = true
 cw-fs.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["serialize"] }
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 

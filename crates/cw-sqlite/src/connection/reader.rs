@@ -13,7 +13,8 @@ use crate::migration;
 use crate::migration::Step;
 
 /// A read-only, `query_only` connection, from [`crate::Db::read`] or the
-/// strict [`crate::Db::read_strict`]. It dereferences to the [`Connection`].
+/// strict [`crate::Db::read_strict`] or [`crate::Db::read_snapshot`].
+/// It dereferences to the [`Connection`].
 ///
 /// It holds one read transaction from the moment its schema version was
 /// checked until it is dropped, so every statement through it reads the
@@ -241,6 +242,41 @@ fn open_as(
     let immutable = how == Open::Immutable;
     // Only the main file alone has no fallback; see `open_resolved`.
     let may_fall_back = how != Open::Immutable;
+    let query = match how {
+        Open::ReadOnlyIndex => "?readonly_shm=1",
+        Open::SharedIndex => "",
+        Open::Immutable => "?immutable=1",
+    };
+    let uri = format!("file:{}{query}", uri_path(real));
+    let conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    );
+    begin(conn, path, migrations, deadline, immutable, may_fall_back)
+}
+
+pub(super) fn from_copy(
+    conn: Connection,
+    path: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+) -> Result<Reader> {
+    let reader = begin(Ok(conn), path, migrations, deadline, false, false)
+        .map_err(|attempt| attempt.into_error(path))?;
+    refuse_if_empty(path, reader)
+}
+
+fn begin(
+    conn: rusqlite::Result<Connection>,
+    path: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+    immutable: bool,
+    may_fall_back: bool,
+) -> Result<Reader, Attempt> {
     let sqlite = |action| {
         move |error: rusqlite::Error| {
             if may_fall_back && is_wal_unreadable(&error) {
@@ -250,20 +286,7 @@ fn open_as(
             }
         }
     };
-    let query = match how {
-        Open::ReadOnlyIndex => "?readonly_shm=1",
-        Open::SharedIndex => "",
-        Open::Immutable => "?immutable=1",
-    };
-    let uri = format!("file:{}{query}", uri_path(real));
-    let mut conn = Connection::open_with_flags(
-        uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(sqlite("open"))?;
+    let mut conn = conn.map_err(sqlite("open"))?;
     // A reader that closes last must not try to checkpoint: that would take
     // the database's exclusive lock, and a read-only connection could not
     // write the pages anyway.
