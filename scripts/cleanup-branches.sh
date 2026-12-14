@@ -50,6 +50,8 @@ Modes:
                           unique commits in recovery refs, save unstaged edits as
                           patches, re-verify targets before deletion, and delete
                           branches with compare-and-set (DESTRUCTIVE).
+                          A failed ownership cleanup retains the branch. Check
+                          its state before making a fresh claim.
   --claim-worktree <path> Record positive ownership for a linked worktree
                           (repeatable; refuses protected or ambiguous targets).
   --claim-branch <name>   Record positive ownership for a local branch
@@ -265,7 +267,7 @@ oct_encode() {
         printf '%s' "-"
         return 0
     fi
-    printf '%s' "$val" | od -An -to1 | tr -s ' \t\n\r' ',' | sed 's/^,//; s/,$//'
+    printf '%s' "$val" | od -An -v -to1 | tr -s ' \t\n\r' ',' | sed 's/^,//; s/,$//'
 }
 
 oct_decode() {
@@ -931,6 +933,12 @@ read_branch_owner() {
         return 0
     fi
 
+    if [[ -e "$common_git_dir/cleanup-revoked-$f_token" || -L "$common_git_dir/cleanup-revoked-$f_token" ]]; then
+        br_owner_state="unowned"
+        br_owner_reason="revoked cleanup token"
+        return 0
+    fi
+
     br_owner_state="owned"
     br_owner_label=$f_owner
     br_owner_token=$f_token
@@ -979,6 +987,32 @@ write_branch_owner() {
     return 0
 }
 
+# Revoke before touching config. A failed write (including config.lock)
+# leaves the token unusable even if someone independently recreates the ref.
+# A fresh explicit claim gets a new token.
+revoke_branch_owner() {
+    local branch=$1 token=$2 key
+    local marker="$common_git_dir/cleanup-revoked-$token"
+    mkdir "$marker" || return 1
+    git config --file "$repo_config_file" --unset-all "branch.$branch.cleanupToken" "^$token$" </dev/null || return 1
+    for key in cleanupOwner cleanupRef; do
+        git config --file "$repo_config_file" --unset-all "branch.$branch.$key" </dev/null || return 1
+    done
+    read_branch_owner "$branch"
+    [[ "$br_owner_state" == unowned && "$br_owner_reason" == "no owner record" ]] || return 1
+    rmdir "$marker"
+}
+
+# Git matches descendants of a ref prefix too. Only the exact full name
+# identifies the requested branch, both at claim and at deletion time.
+inspect_branch_ref() {
+    local full="refs/heads/$1" out="$inventory_dir/branch-ref" name end
+    local format='%(refname)%1f%(objectname)%1f%(objecttype)%1f%(symref)%1fEND'
+    git for-each-ref --format "$format" "$full" </dev/null >"$out" || return 1
+    IFS=$'\037' read -r name ref_oid ref_type ref_sym end <"$out" || return 1
+    [[ "$name" == "$full" && "$end" == END ]]
+}
+
 # Handle --claim-worktree and --claim-branch mode.
 if [[ "$claim_mode" -eq 1 ]]; then
     claim_owner=${owner_arg:-$owner_label_default}
@@ -1004,6 +1038,10 @@ if [[ "$claim_mode" -eq 1 ]]; then
         done
         if [[ "$matched_idx" -lt 0 ]]; then
             echo "cleanup-branches: path is not a registered worktree: $target_wt" >&2
+            exit 1
+        fi
+        if [[ "$target_canon" == "$invoking_path" ]]; then
+            echo "cleanup-branches: refusing to claim invoking worktree: $target_wt" >&2
             exit 1
         fi
         if [[ "$matched_idx" -eq 0 || "$target_canon" == "$primary_canon" ]]; then
@@ -1043,17 +1081,11 @@ if [[ "$claim_mode" -eq 1 ]]; then
             echo "cleanup-branches: invalid branch name: $target_br" >&2
             exit 1
         fi
-        ref_out="$inventory_dir/claim-ref"
-        if ! git for-each-ref --format '%(objectname)%1f%(objecttype)%1f%(symref)%1fEND' "refs/heads/$target_br" </dev/null >"$ref_out"; then
-            echo "cleanup-branches: failed to inspect branch: $target_br" >&2
+        if ! inspect_branch_ref "$target_br"; then
+            echo "cleanup-branches: branch does not exist or cannot be inspected: $target_br" >&2
             exit 1
         fi
-        r_oid="" r_type="" r_sym="" r_end=""
-        if ! IFS=$'\037' read -r r_oid r_type r_sym r_end <"$ref_out" || [[ "$r_end" != "END" ]]; then
-            echo "cleanup-branches: branch does not exist: $target_br" >&2
-            exit 1
-        fi
-        if [[ -n "$r_sym" || "$r_type" != "commit" ]] || ! is_valid_oid "$r_oid"; then
+        if [[ -n "$ref_sym" || "$ref_type" != "commit" ]] || ! is_valid_oid "$ref_oid"; then
             echo "cleanup-branches: refusing to claim non-commit or symbolic branch: $target_br" >&2
             exit 1
         fi
@@ -1555,8 +1587,13 @@ load_plan_file() {
     local saw_header=0
     local saw_repo_hash=0
     local saw_end=0
-
+    # Bash read skips NULs and can leave a partial final line at EOF.
+    # Account for every byte, including each required line terminator.
+    local LC_ALL=C
+    local size consumed=0
+    size=$(wc -c <"$src") || return 1
     while IFS= read -r line; do
+        consumed=$((consumed + ${#line} + 1))
         line_no=$((line_no + 1))
         if [[ "$saw_end" -eq 1 ]]; then
             echo "cleanup-branches: plan file has trailing content after end (line $line_no): $src" >&2
@@ -1679,6 +1716,10 @@ load_plan_file() {
         esac
     done <"$src"
 
+    if [[ -n "$line" || "$consumed" -ne "$size" ]]; then
+        echo "cleanup-branches: unterminated or binary content in plan: $src" >&2
+        return 1
+    fi
     if [[ "$saw_header" -ne 1 || "$saw_repo_hash" -ne 1 || "$saw_end" -ne 1 ]]; then
         echo "cleanup-branches: truncated or incomplete plan file: $src" >&2
         return 1
@@ -1872,22 +1913,16 @@ verify_planned_branch() {
         fi
     done
 
-    local ref_file="$inventory_dir/br-verify"
-    if ! git for-each-ref --format '%(objectname)%1f%(objecttype)%1f%(symref)%1fEND' "refs/heads/$p_branch" </dev/null >"$ref_file"; then
-        verify_err="failed to inspect branch ref"
+    if ! inspect_branch_ref "$p_branch"; then
+        verify_err="planned branch no longer exists or cannot be inspected"
         return 1
     fi
-    local l_oid="" l_type="" l_sym="" l_end=""
-    if ! IFS=$'\037' read -r l_oid l_type l_sym l_end <"$ref_file" || [[ "$l_end" != "END" ]]; then
-        verify_err="planned branch no longer exists"
-        return 1
-    fi
-    if [[ -n "$l_sym" || "$l_type" != "commit" ]]; then
+    if [[ -n "$ref_sym" || "$ref_type" != "commit" ]]; then
         verify_err="planned branch became symbolic or non-commit ref"
         return 1
     fi
-    if [[ "$l_oid" != "$p_oid" ]]; then
-        verify_err="planned branch moved (expected $p_oid, found $l_oid)"
+    if [[ "$ref_oid" != "$p_oid" ]]; then
+        verify_err="planned branch moved (expected $p_oid, found $ref_oid)"
         return 1
     fi
 
@@ -2280,6 +2315,13 @@ for ((i = 0; i < ${#plan_br_names[@]}; i++)); do
         continue
     fi
 
+    if ! revoke_branch_owner "$p_branch" "$p_token"; then
+        echo "cleanup-branches: failed to clear ownership; keeping branch: $p_branch" >&2
+        failed_items+=("branch: $p_branch")
+        failures=$((failures + 1))
+        continue
+    fi
+
     echo "Deleting branch: $p_branch (tip: ${p_oid:0:12})"
     if ! git update-ref -d "refs/heads/$p_branch" "$p_oid" </dev/null; then
         echo "cleanup-branches: compare-and-set delete failed for branch at $p_oid (ref may have moved); keeping branch: $p_branch" >&2
@@ -2287,12 +2329,6 @@ for ((i = 0; i < ${#plan_br_names[@]}; i++)); do
         failures=$((failures + 1))
         continue
     fi
-
-    # Remove ownership metadata only after the ref was actually deleted so a
-    # later manually created branch with the same name starts unowned.
-    git config --file "$repo_config_file" --unset-all "branch.$p_branch.cleanupOwner" </dev/null 2>/dev/null || true
-    git config --file "$repo_config_file" --unset-all "branch.$p_branch.cleanupToken" </dev/null 2>/dev/null || true
-    git config --file "$repo_config_file" --unset-all "branch.$p_branch.cleanupRef" </dev/null 2>/dev/null || true
 done
 
 if [[ "$saved_patches" -gt 0 ]]; then
