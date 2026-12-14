@@ -114,7 +114,7 @@ fn release(held: child::Owned) -> TestResult {
 }
 
 #[test]
-fn a_second_writer_waits_the_lock_wait_then_fails_locked() -> TestResult {
+fn a_blocked_write_gives_up_within_twice_its_lock_wait_by_the_clock() -> TestResult {
     let root = tempfile::tempdir()?;
     let path = root.path().join("store.db");
     insert(&Db::new(&path, MIGRATIONS), 1)?;
@@ -129,33 +129,12 @@ fn a_second_writer_waits_the_lock_wait_then_fails_locked() -> TestResult {
     assert!(matches!(err, Error::Locked { .. }), "{err:?}");
     assert_eq!(err.kind(), Kind::Busy);
     assert!(waited >= SHORT_WAIT, "gave up after {waited:?}");
-    // Deadline: the wait plus a margin a busy runner stays within.
+    // Keep the <2x public contract on the existing 300 ms contention
+    // fixture. The old 80 ms duplicate also measured scheduler stalls.
+    // The busy-handler test checks the exact 80 ms cutoff without sleeping.
     assert!(
-        waited < SHORT_WAIT + Duration::from_secs(3),
-        "waited {waited:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_blocked_write_gives_up_within_twice_its_lock_wait_by_the_clock() -> TestResult {
-    const WAIT: Duration = Duration::from_millis(80);
-    let root = tempfile::tempdir()?;
-    let path = root.path().join("store.db");
-    insert(&Db::new(&path, MIGRATIONS), 1)?;
-    let child = hold_in_child(&path)?;
-    let started = Instant::now();
-    let result = Db::new(&path, MIGRATIONS)
-        .lock_wait(WAIT)
-        .write(|_| Ok::<_, Error>(()));
-    let waited = started.elapsed();
-    release(child)?;
-    let err = result.err().ok_or("the blocked writer did not wait")?;
-    assert!(matches!(err, Error::Locked { .. }), "{err:?}");
-    assert!(waited >= WAIT, "gave up after {waited:?}");
-    assert!(
-        waited < WAIT * 2,
-        "waited {waited:?} for a {WAIT:?} lock wait"
+        waited < SHORT_WAIT * 2,
+        "waited {waited:?} for a {SHORT_WAIT:?} lock wait"
     );
     Ok(())
 }

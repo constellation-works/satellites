@@ -39,7 +39,7 @@ impl Deadline {
 
     /// What is left of the wait; zero once the deadline has passed.
     pub(crate) fn left(self) -> Duration {
-        self.wait.saturating_sub(self.started.elapsed())
+        self.left_at(Instant::now())
     }
 
     /// Whether the deadline has passed.
@@ -50,7 +50,11 @@ impl Deadline {
     /// Sleep one backoff step for `attempt`, ending no later than the deadline.
     /// Returns `false` without sleeping once the deadline has passed.
     pub(crate) fn sleep_retry(self, attempt: u32) -> bool {
-        sleep_step(self.left(), usize::try_from(attempt).ok())
+        sleep_step(
+            self.left(),
+            usize::try_from(attempt).ok(),
+            std::thread::sleep,
+        )
     }
 
     /// Make this deadline `conn`'s busy handler, in place of SQLite's own.
@@ -64,12 +68,18 @@ impl Deadline {
     /// SQLite frees when the connection closes or the handler is replaced.
     /// Nothing else here sets `busy_timeout`, which would replace it.
     pub(crate) fn install(self, conn: &mut Connection) -> rusqlite::Result<()> {
-        conn.busy_handler(Some(move |count: i32| self.wait_once(count)))
+        conn.busy_handler(Some(move |count: i32| {
+            self.wait_once(count, Instant::now(), std::thread::sleep)
+        }))
+    }
+
+    fn left_at(self, now: Instant) -> Duration {
+        self.wait.saturating_sub(now.duration_since(self.started))
     }
 
     /// One call of the busy handler: sleep a step and retry, or give up.
-    fn wait_once(self, count: i32) -> bool {
-        sleep_step(self.left(), usize::try_from(count).ok())
+    fn wait_once(self, count: i32, now: Instant, sleep: impl FnOnce(Duration)) -> bool {
+        sleep_step(self.left_at(now), usize::try_from(count).ok(), sleep)
     }
 }
 
@@ -106,7 +116,7 @@ impl DeadlineSlot {
                 }
                 wait.saturating_sub(started.elapsed())
             };
-            sleep_step(left, usize::try_from(count).ok())
+            sleep_step(left, usize::try_from(count).ok(), std::thread::sleep)
         }))?;
         Ok(Self {
             epoch,
@@ -149,7 +159,7 @@ impl Drop for DeadlineOverride<'_> {
 
 /// Sleep one step for retry `index`, capped at `left`; returns `false` when
 /// `left` is zero.
-fn sleep_step(left: Duration, index: Option<usize>) -> bool {
+fn sleep_step(left: Duration, index: Option<usize>, sleep: impl FnOnce(Duration)) -> bool {
     if left.is_zero() {
         return false;
     }
@@ -158,6 +168,38 @@ fn sleep_step(left: Duration, index: Option<usize>) -> bool {
         .or(STEPS_MS.last())
         .copied()
         .unwrap_or(1);
-    std::thread::sleep(Duration::from_millis(step).min(left));
+    sleep(Duration::from_millis(step).min(left));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::Deadline;
+
+    #[test]
+    fn busy_retries_charge_elapsed_time_even_after_oversleep_or_a_count_reset() {
+        // Independent samples of setup and late wakes at the handler boundary.
+        // SQLite resets count for a new lock, but the call deadline stands.
+        let deadline = Deadline::after(Duration::from_millis(80));
+        for (elapsed_ms, count, expected_ms) in [
+            (5, 0, Some(1)),
+            (63, 5, Some(16)),
+            (76, 6, Some(4)),
+            (79, 0, Some(1)),
+            (80, 1, None),
+            (195, 0, None),
+        ] {
+            let now = deadline.started + Duration::from_millis(elapsed_ms);
+            let mut requested = None;
+            let retry = deadline.wait_once(count, now, |delay| requested = Some(delay));
+            assert_eq!(retry, expected_ms.is_some(), "elapsed {elapsed_ms} ms");
+            assert_eq!(
+                requested,
+                expected_ms.map(Duration::from_millis),
+                "elapsed {elapsed_ms} ms"
+            );
+        }
+    }
 }
