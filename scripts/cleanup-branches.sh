@@ -1648,8 +1648,12 @@ load_plan_file() {
                     echo "cleanup-branches: malformed keep-wt record in plan (line $line_no): $src" >&2
                     return 1
                 fi
-                plan_kept_wt_paths+=("${kept_path%$'\001'}")
-                plan_kept_wt_reasons+=("${kept_reason%$'\001'}")
+                # Keep the suffix removal separate from array append. Bash 3.2
+                # mis-expands this pattern when nested inside an array assignment.
+                kept_path=${kept_path%$'\001'}
+                kept_reason=${kept_reason%$'\001'}
+                plan_kept_wt_paths+=("$kept_path")
+                plan_kept_wt_reasons+=("$kept_reason")
                 ;;
             br)
                 if [[ -z "$f5" || -n "$f6" ]]; then
