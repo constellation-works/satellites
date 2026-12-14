@@ -59,6 +59,41 @@ assert_private() {
     fi
 }
 
+assert_preview_kept() {
+    local path=$1 reason=$2 log=$3
+    awk -v path="$path" -v reason="$reason" '
+        /^Worktrees to remove:$/ { section = "remove"; next }
+        /^Worktrees kept:$/ { section = "keep"; next }
+        /^Branches to remove:$/ { section = ""; next }
+        index($0, "  " path "  ") == 1 {
+            if (section == "remove") removable = 1
+            if (section == "keep" && index($0, "[" reason "]")) kept = 1
+        }
+        END { exit !(kept && !removable) }
+    ' "$log"
+}
+
+assert_file_keep() {
+    local wt=$1 reason=$2 log=$3
+    local plan="$log.plan"
+    (cd "$repo" && "$script") >"$log-dry.log" 2>&1
+    assert_preview_kept "$wt" "$reason" "$log-dry.log"
+    (cd "$repo" && "$script" --write-plan "$plan") >"$log-write.log" 2>&1
+    assert_preview_kept "$wt" "$reason" "$log-write.log"
+    (cd "$repo" && "$script" --plan "$plan") >"$log-validate.log" 2>&1
+    grep -Fq "  $wt  [$reason]" "$log-validate.log"
+    local mode rc
+    local -a apply_opts
+    for mode in fresh pinned; do
+        apply_opts=(--confirm)
+        if [[ "$mode" == pinned ]]; then apply_opts+=(--plan "$plan"); fi
+        rc=0
+        (cd "$repo" && "$script" "${apply_opts[@]}") >"$log-$mode.log" 2>&1 || rc=$?
+        [[ "$rc" -ne 0 ]]
+        grep -Fq "keeping worktree ($reason): $wt" "$log-$mode.log"
+    done
+}
+
 init_repo() {
     local repo=$1
     local default_branch=${2:-main}
@@ -89,10 +124,7 @@ for case_name in mixed reversed; do
         printf 'untracked\n' >"$wt/untracked"
         expected=base
     fi
-    rc=0
-    (cd "$repo" && "$script" --confirm) >"$fixture/$case_name.log" 2>&1 || rc=$?
-    [[ "$rc" -ne 0 ]]
-    grep -q 'staged changes or index check failure; keeping worktree' "$fixture/$case_name.log"
+    assert_file_keep "$wt" 'STAGED: staged changes or index check failure' "$fixture/$case_name"
     [[ -d "$wt" ]]
     [[ $(git -C "$wt" show :a) == index-only ]]
     [[ $(cat "$wt/a") == "$expected" ]]
@@ -117,19 +149,14 @@ for case_name in ignored-clean ignored-dirty; do
     if [[ "$case_name" == ignored-dirty ]]; then
         printf 'changed\n' >"$wt/a"
     fi
-    (cd "$repo" && "$script") >"$fixture/$case_name-dry.log" 2>&1
-    grep -q 'IGNORED' "$fixture/$case_name-dry.log"
-    rc=0
-    (cd "$repo" && "$script" --confirm) >"$fixture/$case_name.log" 2>&1 || rc=$?
-    [[ "$rc" -ne 0 ]]
-    grep -q 'ignored files present; keeping worktree' "$fixture/$case_name.log"
+    assert_file_keep "$wt" 'IGNORED: ignored files present' "$fixture/$case_name"
     [[ -d "$wt" && -f "$wt/local-only" ]]
     [[ $(cat "$wt/local-only") == private-fixture-content ]]
     git -C "$repo" show-ref --verify --quiet refs/heads/candidate
     if [[ "$case_name" == ignored-dirty ]]; then
         [[ $(cat "$wt/a") == changed ]]
     fi
-    assert_private "$fixture/$case_name-dry.log" "$fixture/$case_name.log"
+    assert_private "$fixture/$case_name-"*.log "$fixture/$case_name.plan"
 done
 
 # 3. Ordinary unstaged changes on owned worktrees still save a usable patch, allow removal,
@@ -152,6 +179,77 @@ git -C "$repo" branch candidate
 (cd "$repo" && "$script" --confirm) >"$fixture/unstaged-recreated.log" 2>&1
 git -C "$repo" show-ref --verify --quiet refs/heads/candidate
 grep -q 'Keeping branch (UNOWNED): candidate' "$fixture/unstaged-recreated.log"
+
+# A pinned plan binds file contents as well as the dirty/clean disposition.
+# Rewrite existing edits to the same size so porcelain alone cannot detect it.
+repo="$fixture/pinned-files"
+init_repo "$repo"
+printf 'local-only\n' >"$repo/.gitignore"
+git -C "$repo" add .gitignore
+git -C "$repo" commit -qm ignore
+for kind in tracked-new tracked-edit untracked-new untracked-edit ignored-new staged-new unchanged; do
+    wt="$fixture/pinned-$kind"
+    git -C "$repo" worktree add -qb "$kind" "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch "$kind") >/dev/null
+done
+printf 'old\n' >"$fixture/pinned-tracked-edit/a"
+printf 'old\n' >"$fixture/pinned-untracked-edit/new"
+printf 'recover this\n' >"$fixture/pinned-unchanged/a"
+recover_file=$'binary\tfile'
+printf '\000binary\377\n' >"$fixture/pinned-unchanged/$recover_file"
+cp "$fixture/pinned-unchanged/$recover_file" "$fixture/recover-expected"
+pinned_plan="$fixture/pinned-files.plan"
+(cd "$repo" && "$script" --write-plan "$pinned_plan") >"$fixture/pinned-write.log" 2>&1
+(cd "$repo" && "$script" --plan "$pinned_plan") >/dev/null
+
+# An old plan (no file fingerprint) cannot authorize either mode.
+legacy_plan="$fixture/pinned-legacy.plan"
+awk 'NR == 1 { $0 = "cleanup-branches-plan-v1" } $1 == "wt" { NF-- } { print }' "$pinned_plan" >"$legacy_plan"
+for mode in validate apply; do
+    plan_opts=(--plan "$legacy_plan")
+    if [[ "$mode" == apply ]]; then plan_opts+=(--confirm); fi
+    rc=0
+    (cd "$repo" && "$script" "${plan_opts[@]}") >"$fixture/legacy-$mode.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    grep -q 'plan has no file fingerprints' "$fixture/legacy-$mode.log"
+    [[ -d "$fixture/pinned-unchanged" ]]
+done
+
+printf 'new\n' >"$fixture/pinned-tracked-new/a"
+printf 'new\n' >"$fixture/pinned-tracked-edit/a"
+printf 'new\n' >"$fixture/pinned-untracked-new/new"
+printf 'new\n' >"$fixture/pinned-untracked-edit/new"
+printf 'private-fixture-content\n' >"$fixture/pinned-ignored-new/local-only"
+printf 'new\n' >"$fixture/pinned-staged-new/a"
+git -C "$fixture/pinned-staged-new" add a
+rc=0
+(cd "$repo" && "$script" --plan "$pinned_plan") >"$fixture/pinned-validate.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -Fq "  $fixture/pinned-unchanged  [FRESH]" "$fixture/pinned-validate.log"
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$pinned_plan") >"$fixture/pinned-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+for kind in tracked-new tracked-edit untracked-new untracked-edit ignored-new staged-new; do
+    wt="$fixture/pinned-$kind"
+    grep -F "  $wt  [STALE:" "$fixture/pinned-validate.log" | grep -Fq 'file state changed'
+    grep -F "keeping worktree: $wt" "$fixture/pinned-apply.log" | grep -Fq 'file state changed'
+    [[ -d "$wt" ]]
+    git -C "$repo" show-ref --verify --quiet "refs/heads/$kind"
+    case "$kind" in
+        tracked-*) [[ $(cat "$wt/a") == new ]] ;;
+        untracked-*) [[ $(cat "$wt/new") == new ]] ;;
+        ignored-new) [[ $(cat "$wt/local-only") == private-fixture-content ]] ;;
+        staged-new) [[ $(git -C "$wt" show :a) == new ]] ;;
+    esac
+done
+assert_private "$fixture/pinned-"*.log "$pinned_plan"
+[[ ! -e "$fixture/pinned-unchanged" ]]
+assert_removed unchanged
+patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$fixture/pinned-apply.log")
+[[ -f "$patch" ]]
+git -C "$repo" apply "$patch"
+[[ $(cat "$repo/a") == 'recover this' ]]
+cmp -s "$fixture/recover-expected" "$repo/$recover_file"
 
 # Change each kind of protected state after capture, on the next worktree
 # inventory. The shim runs synchronously so this does not depend on timing.
@@ -697,11 +795,11 @@ wp_valid="$fixture/wp-valid.plan"
 (cd "$wp_repo" && "$script" --write-plan "$wp_valid") >/dev/null
 wp_case=0
 for wp_content in \
-    $'cleanup-branches-plan-v1\nprecious notes\n' \
-    $'cleanup-branches-plan-v1\n' \
-    $'cleanup-branches-plan-v1' \
-    $'cleanup-branches-plan-v1\nrepo_common_dir_hash=deadbeef\nend\n' \
-    $'cleanup-branches-plan-v1\nrepo_common_dir_hash=deadbeef\nprecious notes\n' \
+    $'cleanup-branches-plan-v2\nprecious notes\n' \
+    $'cleanup-branches-plan-v2\n' \
+    $'cleanup-branches-plan-v2' \
+    $'cleanup-branches-plan-v2\nrepo_common_dir_hash=deadbeef\nend\n' \
+    $'cleanup-branches-plan-v2\nrepo_common_dir_hash=deadbeef\nprecious notes\n' \
     "$(sed '$d' "$wp_valid")" \
     "$(cat "$wp_valid")"$'\nprecious notes\n'; do
     wp_case=$((wp_case + 1))

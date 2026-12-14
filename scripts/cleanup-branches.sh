@@ -16,9 +16,9 @@
 # - Unique (unmerged) commits on owned detached worktrees or owned branches are
 #   preserved in verified recovery refs under refs/cleanup-recovery/... before
 #   deletion.
-# - Supports pinned two-phase plans (--write-plan / --confirm --plan) and runs
-#   direct --confirm through the same pinned-plan verifier and compare-and-set
-#   branch deletion (`git update-ref -d <ref> <expected_oid>`).
+# - Pins each removable worktree's recoverable file changes, HEAD, and identity.
+#   Direct --confirm uses the same verifier as --confirm --plan and deletes
+#   branches with compare-and-set (`git update-ref -d <ref> <expected_oid>`).
 # - Never prompts or reads stdin; --confirm is the only confirmation flag.
 #
 # WARNING: Do not run with --confirm on a host where an Orbit drain is in
@@ -43,7 +43,8 @@ Modes:
                           Requires an absent destination and Perl; use a fresh
                           path for each plan. Existing files are never replaced.
   --plan <file>           Validate a pinned cleanup plan without deleting anything,
-                          or apply it when combined with --confirm.
+                          or apply it when combined with --confirm. Plans without
+                          file fingerprints must be recreated at a fresh path.
   --confirm               Remove positively owned, unchanged targets (from --plan
                           when supplied, or from a fresh pinned plan): preserve
                           unique commits in recovery refs, save unstaged edits as
@@ -59,8 +60,9 @@ Modes:
   -h, --help              Show this help and exit.
 
 Never runs `git worktree prune`. Missing registrations are kept and reported.
-Dirty patches and protected state are rechecked before removal. Stop writers to
-the worktrees during cleanup; the check and removal cannot be atomic.
+Staged or ignored files keep the worktree in preview and apply. File changes
+since planning make a removal stale. Stop writers to the worktrees during
+cleanup; the final check and removal cannot be atomic.
 Do not run with --confirm on a host where an Orbit drain is in progress.
 EOF
 }
@@ -222,9 +224,10 @@ repo_config_file="$common_git_dir/config"
 # Keep scratch files and recovery patches in the physical common Git directory.
 inventory_dir=$(mktemp -d "$common_git_dir/cleanup-branches-inv.XXXXXX")
 trap 'rm -rf "$inventory_dir"' EXIT
+worktree_patch="$inventory_dir/worktree.patch"
 
-sample_oid=$(git hash-object -t blob /dev/null </dev/null)
-zero_oid=${sample_oid//[0-9a-f]/0}
+empty_blob_oid=$(git hash-object --stdin </dev/null)
+zero_oid=${empty_blob_oid//[0-9a-f]/0}
 
 hash_string() {
     printf '%s' "$1" | git hash-object --stdin
@@ -329,7 +332,7 @@ is_protected_branch() {
 # Patches must not depend on user Git config (diff.external, textconv drivers,
 # color.diff, diff.noprefix, diff.mnemonicPrefix). GIT_EXTERNAL_DIFF is covered
 # by --no-ext-diff.
-patch_diff_opts=(--no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/)
+patch_diff_opts=(--no-ext-diff --no-textconv --no-color --no-renames --full-index --src-prefix=a/ --dst-prefix=b/)
 
 # A worktree patch records a submodule only as a gitlink: uncommitted bytes
 # inside an initialized submodule, its new commits and its ignored files are not
@@ -342,7 +345,7 @@ check_submodules_captured() {
     local rec="" mode="" rest="" sha="" rel_path="" sub=""
     local index_list="$inventory_dir/submodule-index.$$.${#dir}"
     if ! git -C "$dir" ls-files -s -z </dev/null >"$index_list"; then
-        echo "cleanup-branches: failed to list submodules; keeping worktree: $dir" >&2
+        worktree_keep_reason="UNREADABLE: failed to list submodules"
         return 1
     fi
     local -a gitlinks=()
@@ -362,21 +365,21 @@ check_submodules_captured() {
         rel_path=${entry#*$'\t'}
         sub="$dir/$rel_path"
         if [[ -L "$sub" ]]; then
-            echo "cleanup-branches: submodule path is a symlink; keeping worktree: $dir" >&2
+            worktree_keep_reason="SUBMODULE: submodule path is a symlink"
             return 1
         fi
         # An uninitialized submodule has no checkout of its own to lose.
         [[ -e "$sub/.git" ]] || continue
-        if ! status_out=$(git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
-            echo "cleanup-branches: failed to read submodule status; keeping worktree: $dir" >&2
+        if ! status_out=$(GIT_OPTIONAL_LOCKS=0 git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
+            worktree_keep_reason="UNREADABLE: failed to read submodule status"
             return 1
         fi
         if [[ "$status_out" != $'\001' ]]; then
-            echo "cleanup-branches: submodule has changes the patch cannot capture; keeping worktree: $dir" >&2
+            worktree_keep_reason="SUBMODULE: submodule has changes the patch cannot capture"
             return 1
         fi
         if ! head_oid=$(git -C "$sub" rev-parse --verify -q HEAD </dev/null 2>/dev/null) || [[ "$head_oid" != "$sha" ]]; then
-            echo "cleanup-branches: submodule is not at the recorded commit; keeping worktree: $dir" >&2
+            worktree_keep_reason="SUBMODULE: submodule is not at the recorded commit"
             return 1
         fi
         if ! check_submodules_captured "$sub"; then
@@ -386,28 +389,13 @@ check_submodules_captured() {
     return 0
 }
 
-save_worktree_patch() {
+write_worktree_patch() {
     local wt_path=$1
-    local patch_file=$2
-    local base=""
-    if git -C "$wt_path" rev-parse --verify -q HEAD </dev/null >/dev/null 2>&1; then
-        base="HEAD"
-    else
-        base=$(git -C "$wt_path" hash-object -t tree /dev/null </dev/null) || return 1
-    fi
+    local base=$2
+    local patch_file=$3
 
-    check_submodules_captured "$wt_path" || return 1
-
-    # A single worktree patch cannot preserve staged contents or staging state.
-    # Refuse errors as well as differences rather than risk removing the tree.
-    local staged_rc=0
-    git -C "$wt_path" diff --cached --quiet --no-ext-diff --ignore-submodules=none "$base" -- </dev/null || staged_rc=$?
-    if [[ "$staged_rc" -ne 0 ]]; then
-        echo "cleanup-branches: staged changes or index check failure; keeping worktree: $wt_path" >&2
-        return 1
-    fi
-
-    if ! git -C "$wt_path" diff "${patch_diff_opts[@]}" --binary "$base" </dev/null >"$patch_file"; then
+    if ! GIT_OPTIONAL_LOCKS=0 git -C "$wt_path" diff "${patch_diff_opts[@]}" --binary \
+        --ignore-submodules=none "$base" -- </dev/null >"$patch_file"; then
         return 1
     fi
 
@@ -419,24 +407,47 @@ save_worktree_patch() {
     local rel_path=""
     while IFS= read -r -d '' rel_path; do
         [[ -n "$rel_path" ]] || continue
-        if [[ -d "$wt_path/$rel_path" && ! -L "$wt_path/$rel_path" ]]; then
-            echo "cleanup-branches: cannot capture untracked directory as patch: $wt_path/$rel_path" >&2
+        # Git treats a lone '-' as stdin in --no-index mode.
+        if [[ "$rel_path" == - || ( ! -f "$wt_path/$rel_path" && ! -L "$wt_path/$rel_path" ) ]]; then
             return 1
         fi
         local diff_rc=0
         (cd "$wt_path" && git diff "${patch_diff_opts[@]}" --no-index --binary -- /dev/null "$rel_path" </dev/null) >>"$patch_file" || diff_rc=$?
-        if [[ "$diff_rc" -gt 1 ]]; then
+        if [[ "$diff_rc" -ne 1 ]]; then
             return 1
         fi
     done <"$untracked_list"
-
-    [[ -s "$patch_file" ]]
+    return 0
 }
 
-# Ignored files are not included in the patch. Never print their paths or
-# contents; their ownership and recoverability cannot be inferred here.
-check_ignored_files() {
-    git -C "$1" ls-files --others --ignored --exclude-standard -z </dev/null >"$inventory_dir/ignored"
+# Capture the same bytes for planning, validation, and recovery. An empty
+# patch represents a clean worktree. Unsafe states have a shared keep reason.
+capture_worktree_files() {
+    local wt_path=$1
+    local base=$2
+    worktree_keep_reason=""
+    worktree_patch_hash=""
+
+    # A worktree patch cannot preserve the index or ignored files. Never
+    # disclose paths or contents discovered by these checks.
+    if ! git -C "$wt_path" diff --cached --quiet --no-ext-diff --ignore-submodules=none "$base" -- </dev/null 2>/dev/null; then
+        worktree_keep_reason="STAGED: staged changes or index check failure"
+        return 1
+    fi
+    if ! git -C "$wt_path" ls-files --others --ignored --exclude-standard -z </dev/null >"$inventory_dir/ignored" 2>/dev/null; then
+        worktree_keep_reason="UNREADABLE: failed to check ignored files"
+        return 1
+    fi
+    if [[ -s "$inventory_dir/ignored" ]]; then
+        worktree_keep_reason="IGNORED: ignored files present"
+        return 1
+    fi
+    check_submodules_captured "$wt_path" 2>/dev/null || return 1
+    if ! write_worktree_patch "$wt_path" "$base" "$worktree_patch" 2>/dev/null ||
+        ! worktree_patch_hash=$(git hash-object --stdin <"$worktree_patch"); then
+        worktree_keep_reason="UNRECOVERABLE: failed to capture worktree files as a patch"
+        return 1
+    fi
 }
 
 # Resolve a linked worktree's admin directory under <common_git_dir>/worktrees/<id>.
@@ -1125,6 +1136,9 @@ build_fresh_plan() {
     plan_wt_owners=()
     plan_wt_tokens=()
     plan_wt_owner_hashes=()
+    plan_wt_patch_hashes=()
+    plan_kept_wt_paths=()
+    plan_kept_wt_reasons=()
 
     plan_br_names=()
     plan_br_oids=()
@@ -1347,6 +1361,19 @@ build_fresh_plan() {
             fi
         fi
 
+        if ! capture_worktree_files "$wt_canon" "$wt_head"; then
+            kept_wt_paths+=("$wt_path")
+            kept_wt_branches+=("$wt_branch")
+            kept_wt_reasons+=("$worktree_keep_reason")
+            kept_wt_is_issue+=(1)
+            plan_kept_wt_paths+=("$wt_path")
+            plan_kept_wt_reasons+=("$worktree_keep_reason")
+            if [[ -n "$wt_branch" ]]; then
+                kept_checked_out_branches+=("$wt_branch")
+            fi
+            continue
+        fi
+
         local wt_path_hash=""
         wt_path_hash=$(hash_string "$wt_canon")
         plan_wt_paths+=("$wt_canon")
@@ -1358,6 +1385,7 @@ build_fresh_plan() {
         plan_wt_owners+=("$wt_owner_label")
         plan_wt_tokens+=("$wt_owner_token")
         plan_wt_owner_hashes+=("$wt_owner_hash")
+        plan_wt_patch_hashes+=("$worktree_patch_hash")
     done
 
     # Classify local branches.
@@ -1464,7 +1492,8 @@ build_fresh_plan() {
     return 0
 }
 
-# Atomically write plan_wt_* and plan_br_* to a pinned plan file.
+# Atomically write the pinned plan, including informational file-related keeps.
+plan_header=cleanup-branches-plan-v2
 write_plan_file() {
     local dest=$1
     local dest_dir=""
@@ -1482,11 +1511,11 @@ write_plan_file() {
     local tmp_plan=""
     tmp_plan=$(mktemp "$dest_dir/.cleanup-branches-plan.tmp.XXXXXX") || return 1
     {
-        printf 'cleanup-branches-plan-v1\n'
+        printf '%s\n' "$plan_header"
         printf 'repo_common_dir_hash=%s\n' "$repo_common_dir_hash"
         local i=0
         for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
-            printf 'wt %s %s %s %s %s %s %s %s %s\n' \
+            printf 'wt %s %s %s %s %s %s %s %s %s %s\n' \
                 "$(oct_encode "${plan_wt_paths[i]}")" \
                 "${plan_wt_path_hashes[i]}" \
                 "$(oct_encode "${plan_wt_gitdirs[i]}")" \
@@ -1495,7 +1524,13 @@ write_plan_file() {
                 "$(oct_encode "${plan_wt_branches[i]}")" \
                 "${plan_wt_owners[i]}" \
                 "${plan_wt_tokens[i]}" \
-                "${plan_wt_owner_hashes[i]}"
+                "${plan_wt_owner_hashes[i]}" \
+                "${plan_wt_patch_hashes[i]}"
+        done
+        for ((i = 0; i < ${#plan_kept_wt_paths[@]}; i++)); do
+            printf 'keep-wt %s %s\n' \
+                "$(oct_encode "${plan_kept_wt_paths[i]}")" \
+                "$(oct_encode "${plan_kept_wt_reasons[i]}")"
         done
         for ((i = 0; i < ${#plan_br_names[@]}; i++)); do
             printf 'br %s %s %s %s\n' \
@@ -1538,6 +1573,9 @@ load_plan_file() {
     plan_wt_owners=()
     plan_wt_tokens=()
     plan_wt_owner_hashes=()
+    plan_wt_patch_hashes=()
+    plan_kept_wt_paths=()
+    plan_kept_wt_reasons=()
 
     plan_br_names=()
     plan_br_oids=()
@@ -1562,7 +1600,11 @@ load_plan_file() {
             return 1
         fi
         if [[ "$line_no" -eq 1 ]]; then
-            if [[ "$line" != "cleanup-branches-plan-v1" ]]; then
+            if [[ "$line" == "cleanup-branches-plan-v1" ]]; then
+                echo "cleanup-branches: plan has no file fingerprints; write a new plan at a fresh path: $src" >&2
+                return 1
+            fi
+            if [[ "$line" != "$plan_header" ]]; then
                 echo "cleanup-branches: invalid or unsupported plan header: $src" >&2
                 return 1
             fi
@@ -1591,15 +1633,15 @@ load_plan_file() {
             continue
         fi
 
-        local rec_kind="" f2="" f3="" f4="" f5="" f6="" f7="" f8="" f9="" f10="" f_extra=""
-        IFS=' ' read -r rec_kind f2 f3 f4 f5 f6 f7 f8 f9 f10 f_extra <<< "$line"
+        local rec_kind="" f2="" f3="" f4="" f5="" f6="" f7="" f8="" f9="" f10="" f11="" f_extra=""
+        IFS=' ' read -r rec_kind f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f_extra <<< "$line"
         if [[ -z "$rec_kind" ]]; then
             echo "cleanup-branches: blank line in plan file (line $line_no): $src" >&2
             return 1
         fi
         case "$rec_kind" in
             wt)
-                if [[ -z "$f10" || -n "$f_extra" ]]; then
+                if [[ -z "$f11" || -n "$f_extra" ]]; then
                     echo "cleanup-branches: malformed wt record in plan (line $line_no): $src" >&2
                     return 1
                 fi
@@ -1616,7 +1658,8 @@ load_plan_file() {
                     echo "cleanup-branches: empty required wt field in plan (line $line_no)" >&2
                     return 1
                 fi
-                if ! is_valid_oid "$f3" || ! is_valid_oid "$f6" || ! is_valid_oid "$f9" || ! is_valid_oid "$f10"; then
+                if ! is_valid_oid "$f3" || ! is_valid_oid "$f6" || ! is_valid_oid "$f9" ||
+                    ! is_valid_oid "$f10" || ! is_valid_oid "$f11"; then
                     echo "cleanup-branches: invalid OID/hash in wt plan record (line $line_no)" >&2
                     return 1
                 fi
@@ -1633,6 +1676,21 @@ load_plan_file() {
                 plan_wt_owners+=("$f8")
                 plan_wt_tokens+=("$f9")
                 plan_wt_owner_hashes+=("$f10")
+                plan_wt_patch_hashes+=("$f11")
+                ;;
+            keep-wt)
+                local kept_path="" kept_reason=""
+                if [[ -n "$f4" ]] || ! kept_path=$(oct_decode "$f2") || ! kept_reason=$(oct_decode "$f3") ||
+                    [[ "$kept_path" == $'\001' || "$kept_reason" == $'\001' ]]; then
+                    echo "cleanup-branches: malformed keep-wt record in plan (line $line_no): $src" >&2
+                    return 1
+                fi
+                # Keep the suffix removal separate from array append. Bash 3.2
+                # mis-expands this pattern when nested inside an array assignment.
+                kept_path=${kept_path%$'\001'}
+                kept_reason=${kept_reason%$'\001'}
+                plan_kept_wt_paths+=("$kept_path")
+                plan_kept_wt_reasons+=("$kept_reason")
                 ;;
             br)
                 if [[ -z "$f5" || -n "$f6" ]]; then
@@ -1670,17 +1728,18 @@ load_plan_file() {
 }
 
 # Verify a single planned worktree against current live state.
-# Sets verify_err (empty if fresh), verify_live_canon.
+# Sets verify_err (empty if fresh), verify_live_canon, and captures the patch.
 verify_planned_worktree() {
-    local p_path=$1
-    local p_path_hash=$2
-    local p_gitdir=$3
-    local p_id=$4
-    local p_head=$5
-    local p_branch=$6
-    local p_owner=$7
-    local p_token=$8
-    local p_owner_hash=$9
+    local planned=$1
+    local p_path=${plan_wt_paths[planned]}
+    local p_path_hash=${plan_wt_path_hashes[planned]}
+    local p_gitdir=${plan_wt_gitdirs[planned]}
+    local p_id=${plan_wt_ids[planned]}
+    local p_head=${plan_wt_heads[planned]}
+    local p_branch=${plan_wt_branches[planned]}
+    local p_owner=${plan_wt_owners[planned]}
+    local p_token=${plan_wt_tokens[planned]}
+    local p_owner_hash=${plan_wt_owner_hashes[planned]}
     verify_err=""
     verify_live_canon=""
 
@@ -1795,6 +1854,15 @@ verify_planned_worktree() {
     local live_commit=""
     if ! live_commit=$(git -C "$l_canon" rev-parse --verify -q 'HEAD^{commit}' </dev/null 2>/dev/null) || [[ "$live_commit" != "$p_head" ]]; then
         verify_err="planned worktree HEAD commit changed (expected $p_head, found ${live_commit:-unreadable})"
+        return 1
+    fi
+
+    if ! capture_worktree_files "$l_canon" "$p_head"; then
+        verify_err="planned worktree file state changed or cannot be verified ($worktree_keep_reason)"
+        return 1
+    fi
+    if [[ "$worktree_patch_hash" != "${plan_wt_patch_hashes[planned]}" ]]; then
+        verify_err="planned worktree file state changed since planning"
         return 1
     fi
 
@@ -1940,25 +2008,8 @@ print_dry_run_report() {
             local head_oid=${plan_wt_heads[i]}
             local marks=()
 
-            local status_rc=0
-            local status_out=""
-            status_out=$(git -C "$wt_path" status --porcelain --untracked-files=normal </dev/null 2>/dev/null) || status_rc=$?
-            if [[ "$status_rc" -ne 0 ]]; then
-                marks+=("UNREADABLE")
-            elif [[ -n "$status_out" ]]; then
+            if [[ "${plan_wt_patch_hashes[i]}" != "$empty_blob_oid" ]]; then
                 marks+=("DIRTY")
-            fi
-
-            local staged_rc=0
-            git -C "$wt_path" diff --cached --quiet --no-ext-diff --ignore-submodules=none HEAD -- </dev/null 2>/dev/null || staged_rc=$?
-            if [[ "$staged_rc" -ne 0 ]]; then
-                marks+=("STAGED")
-            fi
-
-            if ! check_ignored_files "$wt_path" 2>/dev/null; then
-                marks+=("UNREADABLE")
-            elif [[ -s "$inventory_dir/ignored" ]]; then
-                marks+=("IGNORED")
             fi
 
             if ! is_merged_commit "$head_oid"; then
@@ -2038,27 +2089,27 @@ print_dry_run_report() {
 if [[ "$confirm" -eq 0 && -n "$plan_path" ]]; then
     load_plan_file "$plan_path" || exit 1
     stale_count=0
+    fresh_plan_wt=()
     echo "Validating plan (dry run; pass --confirm --plan to apply): $plan_path"
     echo "Planned worktrees:"
     if [[ "${#plan_wt_paths[@]}" -eq 0 ]]; then
         echo "  (none)"
     else
         for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
-            if verify_planned_worktree \
-                "${plan_wt_paths[i]}" \
-                "${plan_wt_path_hashes[i]}" \
-                "${plan_wt_gitdirs[i]}" \
-                "${plan_wt_ids[i]}" \
-                "${plan_wt_heads[i]}" \
-                "${plan_wt_branches[i]}" \
-                "${plan_wt_owners[i]}" \
-                "${plan_wt_tokens[i]}" \
-                "${plan_wt_owner_hashes[i]}"; then
+            if verify_planned_worktree "$i"; then
                 echo "  ${plan_wt_paths[i]}  [FRESH]"
+                fresh_plan_wt[i]=1
             else
-                echo "  ${plan_wt_paths[i]}  [STALE: $verify_err]"
+                echo "  ${plan_wt_paths[i]}  [STALE: $verify_err; keeping worktree]"
+                fresh_plan_wt[i]=0
                 stale_count=$((stale_count + 1))
             fi
+        done
+    fi
+    if [[ "${#plan_kept_wt_paths[@]}" -gt 0 ]]; then
+        echo "Worktrees kept when planning:"
+        for ((i = 0; i < ${#plan_kept_wt_paths[@]}; i++)); do
+            echo "  ${plan_kept_wt_paths[i]}  [${plan_kept_wt_reasons[i]}]"
         done
     fi
     echo "Planned branches:"
@@ -2068,7 +2119,7 @@ if [[ "$confirm" -eq 0 && -n "$plan_path" ]]; then
         for ((i = 0; i < ${#plan_br_names[@]}; i++)); do
             planned_wt_for_br=""
             for ((j = 0; j < ${#plan_wt_branches[@]}; j++)); do
-                if [[ "${plan_wt_branches[j]}" == "${plan_br_names[i]}" ]]; then
+                if [[ "${fresh_plan_wt[j]}" -eq 1 && "${plan_wt_branches[j]}" == "${plan_br_names[i]}" ]]; then
                     planned_wt_for_br=${plan_wt_paths[j]}
                     break
                 fi
@@ -2117,6 +2168,11 @@ failed_items=()
 
 if [[ -n "$plan_path" ]]; then
     load_plan_file "$plan_path" || exit 1
+    for ((i = 0; i < ${#plan_kept_wt_paths[@]}; i++)); do
+        echo "cleanup-branches: keeping worktree (${plan_kept_wt_reasons[i]}): ${plan_kept_wt_paths[i]}" >&2
+        failed_items+=("worktree (${plan_kept_wt_reasons[i]}): ${plan_kept_wt_paths[i]}")
+        failures=$((failures + 1))
+    done
 else
     build_fresh_plan || exit 1
     if ! write_plan_file "$inventory_dir/auto.plan"; then
@@ -2163,18 +2219,11 @@ saved_patches=0
 
 for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
     p_path=${plan_wt_paths[i]}
-    p_path_hash=${plan_wt_path_hashes[i]}
-    p_gitdir=${plan_wt_gitdirs[i]}
     p_id=${plan_wt_ids[i]}
     p_head=${plan_wt_heads[i]}
     p_branch=${plan_wt_branches[i]}
-    p_owner=${plan_wt_owners[i]}
-    p_token=${plan_wt_tokens[i]}
-    p_owner_hash=${plan_wt_owner_hashes[i]}
 
-    if ! verify_planned_worktree \
-        "$p_path" "$p_path_hash" "$p_gitdir" "$p_id" \
-        "$p_head" "$p_branch" "$p_owner" "$p_token" "$p_owner_hash"; then
+    if ! verify_planned_worktree "$i"; then
         echo "cleanup-branches: $verify_err; keeping worktree: $p_path" >&2
         failed_items+=("worktree: $p_path")
         failures=$((failures + 1))
@@ -2182,28 +2231,7 @@ for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
     fi
     wt_canon=$verify_live_canon
 
-    status_rc=0
-    status_out=$(git -C "$wt_canon" status --porcelain --untracked-files=normal </dev/null 2>/dev/null) || status_rc=$?
-    if [[ "$status_rc" -ne 0 ]]; then
-        echo "cleanup-branches: failed to read worktree status; keeping worktree: $wt_canon" >&2
-        failed_items+=("worktree: $wt_canon")
-        failures=$((failures + 1))
-        continue
-    fi
-
-    if ! check_ignored_files "$wt_canon"; then
-        echo "cleanup-branches: failed to check ignored files; keeping worktree: $wt_canon" >&2
-        failed_items+=("worktree: $wt_canon")
-        failures=$((failures + 1))
-        continue
-    elif [[ -s "$inventory_dir/ignored" ]]; then
-        echo "cleanup-branches: ignored files present; keeping worktree: $wt_canon" >&2
-        failed_items+=("worktree: $wt_canon")
-        failures=$((failures + 1))
-        continue
-    fi
-
-    if [[ -n "$status_out" ]]; then
+    if [[ -s "$worktree_patch" ]]; then
         if [[ -z "$patch_dir" ]]; then
             if ! patch_dir=$(mktemp -d "$common_git_dir/cleanup-branches-patches.XXXXXX"); then
                 echo "cleanup-branches: failed to create patch directory; keeping dirty worktree: $wt_canon" >&2
@@ -2216,7 +2244,7 @@ for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
         label=${p_branch:-detached}
         safe_label=${label//[^A-Za-z0-9._-]/_}
         patch_file="$patch_dir/$(printf '%03d' "$patch_idx")-${safe_label}.patch"
-        if ! save_worktree_patch "$wt_canon" "$patch_file"; then
+        if ! cp "$worktree_patch" "$patch_file" || ! cmp -s "$worktree_patch" "$patch_file"; then
             rm -f "$patch_file"
             echo "cleanup-branches: failed to save uncommitted changes; keeping dirty worktree: $wt_canon" >&2
             failed_items+=("worktree: $wt_canon")
@@ -2225,16 +2253,6 @@ for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
         fi
         saved_patches=$((saved_patches + 1))
         echo "Saved dirty worktree patch: $patch_file (worktree: $wt_canon, branch: $label)"
-    else
-        # Even for an apparently clean tree, confirm index check passes.
-        staged_rc=0
-        git -C "$wt_canon" diff --cached --quiet --no-ext-diff --ignore-submodules=none HEAD -- </dev/null || staged_rc=$?
-        if [[ "$staged_rc" -ne 0 ]]; then
-            echo "cleanup-branches: staged changes or index check failure; keeping worktree: $wt_canon" >&2
-            failed_items+=("worktree: $wt_canon")
-            failures=$((failures + 1))
-            continue
-        fi
     fi
 
     # Preserve unique commits on detached checkouts before removing the worktree.
@@ -2247,48 +2265,31 @@ for ((i = 0; i < ${#plan_wt_paths[@]}; i++)); do
         fi
     fi
 
-    # Final pre-remove freshness re-verification.
-    if ! verify_planned_worktree \
-        "$p_path" "$p_path_hash" "$p_gitdir" "$p_id" \
-        "$p_head" "$p_branch" "$p_owner" "$p_token" "$p_owner_hash"; then
+    # A patch saved earlier may no longer represent the worktree. Recheck the
+    # pinned state and the saved copy after the final worktree inventory.
+    if ! verify_planned_worktree "$i"; then
         echo "cleanup-branches: $verify_err before removal; keeping worktree: $p_path" >&2
         failed_items+=("worktree: $p_path")
         failures=$((failures + 1))
         continue
     fi
 
-    # Re-capture after the final inventory: a patch saved earlier may no
-    # longer represent the worktree, and ignored or staged files are never
-    # covered by it. Fail closed on errors as well as differences.
-    if ! check_ignored_files "$wt_canon" || [[ -s "$inventory_dir/ignored" ]]; then
-        echo "cleanup-branches: ignored files present or check failed before removal; keeping worktree: $wt_canon" >&2
-        failed_items+=("worktree: $wt_canon")
-        failures=$((failures + 1))
-        continue
-    fi
-    if [[ -n "$status_out" ]]; then
-        if ! save_worktree_patch "$wt_canon" "$inventory_dir/verify.patch" ||
-            ! cmp -s "$patch_file" "$inventory_dir/verify.patch"; then
-            echo "cleanup-branches: worktree changed since recovery capture; keeping worktree: $wt_canon" >&2
+    remove_opts=()
+    if [[ -s "$worktree_patch" ]]; then
+        if ! cmp -s "$patch_file" "$worktree_patch"; then
+            echo "cleanup-branches: recovery patch cannot be verified; keeping worktree: $wt_canon" >&2
             failed_items+=("worktree: $wt_canon")
             failures=$((failures + 1))
             continue
         fi
+        remove_opts+=(--force)
     fi
 
     echo "Removing worktree: $wt_canon (branch: ${p_branch:-detached}, head: ${p_head:0:12})"
-    if [[ -n "$status_out" ]]; then
-        if ! git worktree remove --force "$wt_canon" </dev/null; then
-            echo "cleanup-branches: failed to remove worktree: $wt_canon" >&2
-            failed_items+=("worktree: $wt_canon")
-            failures=$((failures + 1))
-        fi
-    else
-        if ! git worktree remove "$wt_canon" </dev/null; then
-            echo "cleanup-branches: failed to remove worktree: $wt_canon" >&2
-            failed_items+=("worktree: $wt_canon")
-            failures=$((failures + 1))
-        fi
+    if ! git worktree remove ${remove_opts[@]+"${remove_opts[@]}"} "$wt_canon" </dev/null; then
+        echo "cleanup-branches: failed to remove worktree: $wt_canon" >&2
+        failed_items+=("worktree: $wt_canon")
+        failures=$((failures + 1))
     fi
 done
 
