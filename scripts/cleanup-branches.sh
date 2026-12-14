@@ -593,6 +593,37 @@ read_worktree_rebase() {
     return 0
 }
 
+# Find the admin directory from its registered path when the checkout cannot
+# be resolved. An incomplete inventory cannot establish a unique match.
+find_registered_gitdir() {
+    local wt_path=$1 entry gd_raw reg_path
+    local matches=0 incomplete=0
+    registered_gitdir=""
+    [[ -d "$common_git_dir/worktrees" ]] || return 1
+    for entry in "$common_git_dir"/worktrees/*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        if [[ ! -d "$entry" || -L "$entry" || ! -f "$entry/gitdir" || -L "$entry/gitdir" || ! -r "$entry/gitdir" ]]; then
+            incomplete=1
+            continue
+        fi
+        if ! gd_raw=$(cat "$entry/gitdir" && printf '\001'); then
+            incomplete=1
+            continue
+        fi
+        gd_raw=${gd_raw%$'\001'}
+        gd_raw=${gd_raw%$'\n'}
+        case "$gd_raw" in
+            */.git) reg_path=${gd_raw%/.git} ;;
+            *) incomplete=1; continue ;;
+        esac
+        if [[ "$reg_path" == "$wt_path" ]]; then
+            matches=$((matches + 1))
+            registered_gitdir=$entry
+        fi
+    done
+    [[ "$matches" -eq 1 && "$incomplete" -eq 0 ]]
+}
+
 # Load full live worktree inventory into live_wt_* arrays.
 load_live_worktrees() {
     local out_file="$inventory_dir/wt-live"
@@ -666,21 +697,16 @@ load_live_worktrees() {
             rebase_gitdir=$common_git_dir
         elif [[ -n "$resolved_gd_path" ]]; then
             rebase_gitdir=$resolved_gd_path
-        elif [[ -n "$canon" ]]; then
-            local actual_gd=""
-            if actual_gd=$(git -C "$canon" rev-parse --git-dir </dev/null 2>/dev/null && printf '\001'); then
-                actual_gd=${actual_gd%$'\001'}
-                actual_gd=${actual_gd%$'\n'}
-                if [[ "$actual_gd" != /* ]]; then
-                    actual_gd="$canon/$actual_gd"
-                fi
-                local actual_canon=""
-                if actual_canon=$(canonical_path "$actual_gd"); then
-                    rebase_gitdir=${actual_canon%$'\001'}
-                fi
+        fi
+        if [[ "$idx" -ne 0 && -z "$rebase_gitdir" ]]; then
+            if find_registered_gitdir "$rec_path"; then
+                rebase_gitdir=$registered_gitdir
             fi
         fi
         read_worktree_rebase "$rebase_gitdir"
+        if [[ -z "$rebase_gitdir" ]]; then
+            wt_rebase_unknown=1
+        fi
         live_wt_rebase_branches+=("$wt_rebase_branch")
         live_wt_in_rebase+=("$wt_in_rebase")
         live_wt_rebase_unknown+=("$wt_rebase_unknown")
@@ -1479,7 +1505,7 @@ build_fresh_plan() {
         fi
         if [[ "$rebase_unknown" -eq 1 ]]; then
             kept_br_names+=("$branch")
-            kept_br_reasons+=("AMBIGUOUS: a worktree has an unreadable in-progress rebase state")
+            kept_br_reasons+=("AMBIGUOUS: a worktree's rebase state cannot be determined")
             kept_br_is_issue+=(1)
             continue
         fi
@@ -1908,7 +1934,7 @@ verify_planned_branch() {
             return 1
         fi
         if [[ "${live_wt_rebase_unknown[i]}" -eq 1 ]]; then
-            verify_err="branch may be in use by in-progress rebase in worktree ${live_wt_paths[i]} (unreadable rebase head-name)"
+            verify_err="branch may be in use by in-progress rebase in worktree ${live_wt_paths[i]} (rebase state cannot be determined)"
             return 1
         fi
     done

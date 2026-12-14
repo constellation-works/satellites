@@ -961,6 +961,56 @@ rc=0
 grep -q 'in use by in-progress rebase' "$fixture/rebase-plan-apply.log"
 grep -q 'keeping branch: planned-br' "$fixture/rebase-plan-apply.log"
 
+# A missing registration still has rebase state in its admin directory. Test
+# a fresh confirmation and a plan made before the branch enters a rebase.
+for mode in fresh pinned; do
+    repo="$fixture/missing-rebase-$mode"
+    wt="$fixture/missing-rebase-$mode-wt"
+    init_repo "$repo"
+    git -C "$repo" branch feature
+    (cd "$repo" && "$script" --claim-branch feature) >/dev/null
+    git -C "$repo" worktree add -q "$wt" feature
+    printf 'feature-change\n' >"$wt/a"
+    git -C "$wt" commit -qam feature-change
+    feature_tip=$(git -C "$repo" rev-parse refs/heads/feature)
+    if [[ "$mode" == pinned ]]; then
+        git -C "$repo" worktree remove "$wt"
+        (cd "$repo" && "$script" --write-plan "$fixture/missing-rebase.plan") >/dev/null
+        git -C "$repo" worktree add -q "$wt" feature
+    fi
+    printf 'main-change\n' >"$repo/a"
+    git -C "$repo" commit -qam main-change
+    rc=0
+    git -C "$wt" rebase main >"$fixture/missing-rebase-$mode-start.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    mv "$wt" "$wt-moved"
+    git -C "$repo" worktree list --porcelain >"$fixture/missing-rebase-$mode-porcelain"
+    grep -q '^prunable ' "$fixture/missing-rebase-$mode-porcelain"
+    opts=(--confirm)
+    if [[ "$mode" == pinned ]]; then opts+=(--plan "$fixture/missing-rebase.plan"); fi
+    rc=0
+    (cd "$repo" && "$script" "${opts[@]}") >"$fixture/missing-rebase-$mode.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    [[ $(git -C "$repo" rev-parse refs/heads/feature) == "$feature_tip" ]]
+    grep -qi 'keeping branch.*feature' "$fixture/missing-rebase-$mode.log"
+    grep -q 'in use by in-progress rebase' "$fixture/missing-rebase-$mode.log"
+done
+
+# A duplicate registration makes the admin directory ambiguous. Neither a
+# fresh confirmation nor an older plan may delete a potentially used branch.
+admin_root="$repo/.git/worktrees"
+admin_dir="$admin_root/$(basename "$wt")"
+cp -R "$admin_dir" "$admin_root/duplicate"
+for mode in fresh pinned; do
+    opts=(--confirm)
+    if [[ "$mode" == pinned ]]; then opts+=(--plan "$fixture/missing-rebase.plan"); fi
+    rc=0
+    (cd "$repo" && "$script" "${opts[@]}") >"$fixture/ambiguous-rebase-$mode.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    [[ $(git -C "$repo" rev-parse refs/heads/feature) == "$feature_tip" ]]
+    grep -q 'rebase state cannot be determined' "$fixture/ambiguous-rebase-$mode.log"
+done
+
 # 13. Claiming protected targets is refused.
 rc=0
 (cd "$repo" && "$script" --claim-worktree "$repo") >/dev/null 2>&1 || rc=$?
