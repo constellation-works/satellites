@@ -25,7 +25,7 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 ## Development
 
-`make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks) on Linux and macOS.
+`make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks). CI runs it on Linux for every change and on macOS too, except on a pull request that changes only portable files (Markdown and the Rust sources the [`changes` job](.github/workflows/ci.yml) lists). Branch pushes and manual runs always include macOS; on a branch, a newer push replaces a macOS run that is still waiting for a runner.
 `make ci-fast` is the pre-handoff gate and does not compile.
 
 ## License
