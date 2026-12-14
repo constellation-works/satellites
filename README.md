@@ -1,4 +1,9 @@
-# satellites
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/relay-lockup-dark.svg" />
+    <img src="docs/assets/relay-lockup-light.svg" alt="Satellites" width="340" />
+  </picture>
+</h1>
 
 General-purpose Rust crates spun out of [Orbit](https://github.com/constellation-works/orbit)
 and the rest of the constellation-works tools, packaged for anyone to use. Each crate stands on
