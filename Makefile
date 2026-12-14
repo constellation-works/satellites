@@ -1,4 +1,4 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches cleanup-branches-confirm
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches cleanup-branches-confirm
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
@@ -32,12 +32,13 @@ endef
 help:
 	@echo "satellites make targets"
 	@echo ""
-	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, crate-keywords, dependency-direction, mcp-private-runtime, source-style"
 	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make hostile-env-test The tests under a hostile HOME, TMPDIR and XDG_*"
 	@echo "  make standards-check  Run the vendored standards check (docs/standards/check.sh)"
 	@echo "  make architecture-map    Check ARCHITECTURE.md maps every crate and top-level module"
+	@echo "  make crate-keywords   Check keyword length before publishing to crates.io"
 	@echo "  make dependency-direction  Check which kit crates each crate may depend on"
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
@@ -137,6 +138,11 @@ standards-check:
 architecture-map:
 	./scripts/check-architecture-map.sh
 
+# Cargo's dry run can succeed with keywords the registry rejects.
+crate-keywords:
+	@metadata=$$($(CARGO) metadata $(LOCKED) --no-deps --format-version 1) && \
+		printf '%s\n' "$$metadata" | jq -e 'all(.packages[]; .name as $$name | all(.keywords[]; if length >= 20 then error("\($$name) keyword must be under 20 characters: \(.)") else true end))' >/dev/null
+
 # The kit crates depend on each other only as the script's table allows,
 # cw-base names no file, environment or process API, and cw-cli asks about
 # terminal state only in src/terminal/. No compile. The file, environment and
@@ -161,7 +167,7 @@ source-style:
 	./scripts/check-source-style.sh
 
 # Pre-handoff gate for agents: no compile (STD-04 R12).
-ci-fast: fmt-check standards-check architecture-map dependency-direction mcp-private-runtime source-style
+ci-fast: fmt-check standards-check architecture-map crate-keywords dependency-direction mcp-private-runtime source-style
 
 ci-lint: clippy doc deny
 
