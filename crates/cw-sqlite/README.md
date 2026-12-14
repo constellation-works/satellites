@@ -13,6 +13,7 @@ writer.checkpoint_truncate()?;  // outside-transaction PRAGMA wal_checkpoint(TRU
 db.checkpoint_truncate()?;      // open existing DB and truncate its persisted -wal
 let conn = db.read()?;          // read-only; writes no row (may create/rebuild WAL sidecars in a writable dir)
 let conn = db.read_strict()?;   // read-only (readonly_shm=1 + sidecar check, or WalUnavailable; see Strict readers)
+let conn = db.read_snapshot()?; // also reads writable checkpointed stores missing sidecars
 db.preflight()?;                // is the store newer than this build? read-only main (immutable=1) and -wal; no -shm, creates/changes nothing
 db.check()?;                    // PRAGMA quick_check, for a doctor command
 ```
@@ -43,6 +44,26 @@ Sized for a command-line tool: there is no pool, and each call opens its own con
 
 Conventions the example shows, with no code here: `STRICT` tables, RFC 3339 UTC text
 timestamps, JSON in text columns with a `json_valid` check.
+
+## Checkpointed snapshots
+
+Use `Db::read_snapshot` for a read-only command that must also work after a
+checkpoint and removal of one or both sidecars. The reader checks private
+files, refuses a rollback journal and checks the schema in the same transaction
+as the rows. It never marks the source immutable.
+
+With both sidecars present, a shared SQLite main-file lock prevents last-close
+deletion during the handoff to `read_strict`. Its WAL visibility and same-process
+shared-index restrictions still apply. With missing sidecars, the database
+must be writable for an exclusive SQLite lock. While holding it, the reader
+rechecks the files, refuses a nonempty WAL with `Error::WalUnavailable` and
+copies the checkpointed image into memory. Only that private image has its
+WAL header translated for SQLite deserialization. The lock is released before
+returning. Later commits do not change this reader's rows.
+
+Allow one database image of memory and a pause for the copy. Lock contention
+is bounded by `lock_wait`. Use `read_strict` if the command must never request
+a writable file handle or copy the database.
 
 ## Errors
 

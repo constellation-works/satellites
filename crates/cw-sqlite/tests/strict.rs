@@ -142,6 +142,8 @@ fn a_strict_read_beside_a_live_writer_in_another_process_changes_no_file() -> Te
     drop(reader);
 
     assert_eq!(snapshot(root.path())?, before);
+    assert_eq!(count(&db.read_snapshot()?)?, 2);
+    assert_eq!(snapshot(root.path())?, before);
     assert!(writer.finish(Instant::now() + Duration::from_secs(10))?);
     Ok(())
 }
@@ -370,5 +372,98 @@ fn child_holds_a_writer() -> TestResult {
     drop(out);
     child::until_stdin_closes()?;
     drop(writer);
+    Ok(())
+}
+
+#[test]
+fn checkpointed_snapshots_are_private_and_stable_across_a_later_write() -> TestResult {
+    for missing in [&["-wal", "-shm"][..], &["-wal"], &["-shm"]] {
+        let root = tempfile::tempdir()?;
+        let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+        insert(&db, 1)?;
+        db.checkpoint_truncate()?;
+        for suffix in missing {
+            std::fs::remove_file(sidecar(&db, suffix))?;
+        }
+        let before = snapshot(root.path())?;
+        let reader = db.read_snapshot()?;
+        assert_eq!(reader.version(), 1);
+        assert!(!reader.immutable());
+        assert_eq!(count(&reader)?, 1);
+        assert!(reader.execute("INSERT INTO t VALUES (7)", []).is_err());
+        assert_eq!(snapshot(root.path())?, before);
+        let older = Db::new(db.path(), &[]);
+        assert!(matches!(
+            older.read_snapshot(),
+            Err(Error::Incompatible { .. })
+        ));
+        assert_eq!(snapshot(root.path())?, before);
+        insert(&db, 2)?;
+        assert_eq!(count(&reader)?, 1);
+        assert_eq!(count(&db.read_snapshot()?)?, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_never_substitutes_main_for_committed_wal_pages() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+    insert(&db, 1)?;
+    commit_and_leave_wal(&db, 2)?;
+    let before = snapshot(root.path())?;
+    assert_eq!(count(&db.read_snapshot()?)?, 2);
+    assert_eq!(snapshot(root.path())?, before);
+    std::fs::remove_file(sidecar(&db, "-shm"))?;
+    let before = snapshot(root.path())?;
+    assert!(matches!(
+        db.read_snapshot(),
+        Err(Error::WalUnavailable { .. })
+    ));
+    assert_eq!(snapshot(root.path())?, before);
+    Ok(())
+}
+
+#[test]
+fn snapshots_refuse_missing_files_rollback_journals_and_unsafe_paths() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+    assert!(matches!(db.read_snapshot(), Err(Error::Missing { .. })));
+    assert!(names(root.path())?.is_empty());
+    insert(&db, 1)?;
+    db.checkpoint_truncate()?;
+    std::fs::remove_file(sidecar(&db, "-shm"))?;
+    std::fs::remove_file(sidecar(&db, "-wal"))?;
+    let journal = sidecar(&db, "-journal");
+    cw_fs::create_new(&journal, b"recovery")?;
+    let before = snapshot(root.path())?;
+    assert!(matches!(db.read_snapshot(), Err(Error::NotWal { .. })));
+    assert_eq!(snapshot(root.path())?, before);
+    std::fs::remove_file(journal)?;
+    for suffix in ["-wal", "-shm"] {
+        let link = sidecar(&db, suffix);
+        std::os::unix::fs::symlink(db.path(), &link)?;
+        assert!(matches!(db.read_snapshot(), Err(Error::File(_))));
+        std::fs::remove_file(link)?;
+    }
+    std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o644))?;
+    assert!(matches!(db.read_snapshot(), Err(Error::File(_))));
+    Ok(())
+}
+
+#[test]
+fn snapshot_copy_respects_another_connections_lock() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS).lock_wait(Duration::ZERO);
+    cw_fs::create_new(db.path(), &[])?;
+    let other = cw_sqlite::rusqlite::Connection::open(db.path())?;
+    other.execute_batch("CREATE TABLE t(v); BEGIN; SELECT * FROM t")?;
+    // A shared SQLite lock allows the initial inspection, but excludes the
+    // upgrade. Reading the main file without a lock would wrongly succeed.
+    let before = snapshot(root.path())?;
+    assert!(matches!(db.read_snapshot(), Err(Error::Locked { .. })));
+    assert_eq!(snapshot(root.path())?, before);
+    other.execute_batch("COMMIT")?;
+    assert_eq!(count(&db.read_snapshot()?)?, 0);
     Ok(())
 }

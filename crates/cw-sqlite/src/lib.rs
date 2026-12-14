@@ -41,10 +41,10 @@
 //!
 //! - [`db`]: [`Db`], the database a project names once, and what it does:
 //!   [`Db::write`], [`Db::open_writer`], [`Db::checkpoint_truncate`],
-//!   [`Db::read`], [`Db::read_strict`], [`Db::preflight`], [`Db::check`].
+//!   [`Db::read`], [`Db::read_strict`], [`Db::read_snapshot`], [`Db::preflight`], [`Db::check`].
 //! - [`connection`]: [`Writer`], the owned read-write connection
 //!   [`Db::open_writer`] returns; [`Reader`], the read-only connection
-//!   [`Db::read`] and [`Db::read_strict`] return; and how both kinds of connection are opened.
+//!   [`Db::read`], [`Db::read_strict`] and [`Db::read_snapshot`] return.
 //! - [`migration`]: [`Step`], one append-only schema step (with optional
 //!   `foreign_keys` and WAL `TRUNCATE` checkpoint guards).
 //! - [`error`]: the typed [`Error`] all of them fail with.

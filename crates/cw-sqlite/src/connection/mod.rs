@@ -121,6 +121,7 @@ mod file;
 mod pragma;
 mod preflight;
 mod reader;
+mod snapshot;
 mod wal;
 mod writer;
 
@@ -130,6 +131,7 @@ pub(crate) use pragma::{get as get_pragma, set as set_pragma};
 pub(crate) use preflight::preflight;
 pub use reader::Reader;
 pub(crate) use reader::{open as open_reader, open_strict as open_strict_reader};
+pub(crate) use snapshot::open as open_snapshot;
 pub use writer::Writer;
 pub(crate) use writer::{
     CheckpointAttempt, checkpoint_truncate, open as open_writer,

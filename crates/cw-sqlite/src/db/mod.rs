@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::connection::{
     Deadline, Reader, Writer, checkpoint_truncate, open_existing_writer, open_reader,
-    open_strict_reader, open_writer, open_writer_handle, preflight,
+    open_snapshot, open_strict_reader, open_writer, open_writer_handle, preflight,
 };
 use crate::error::{Error, Result, ended_transaction};
 use crate::migration;
@@ -240,6 +240,25 @@ impl Db {
     /// [`Error::Sqlite`] otherwise.
     pub fn read_strict(&self) -> Result<Reader> {
         open_strict_reader(&self.path, self.migrations, Deadline::after(self.lock_wait))
+    }
+
+    /// Read one checked snapshot without creating missing WAL sidecars.
+    ///
+    /// With both sidecars present this uses [`Db::read_strict`] under a
+    /// shared main-file lock, including its same-process index restrictions.
+    /// Otherwise, for a writable, checkpointed database with no WAL bytes,
+    /// briefly exclude other SQLite connections while copying the main file
+    /// into memory. The read-only copy costs one database image and holds
+    /// no source lock after opening. Neither route assumes an immutable file.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Db::read_strict`], plus [`Error::Locked`] on contention,
+    /// [`Error::NotWal`] for a rollback journal and [`Error::Sqlite`] if
+    /// the image cannot be allocated. A nonempty WAL without an index
+    /// returns [`Error::WalUnavailable`] rather than serving stale data.
+    pub fn read_snapshot(&self) -> Result<Reader> {
+        open_snapshot(&self.path, self.migrations, Deadline::after(self.lock_wait))
     }
 
     /// Whether the database is newer than this build, decided without
