@@ -1,14 +1,8 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches cleanup-branches-confirm
 
 CARGO ?= cargo
-# `make cleanup-branches CONFIRM=1` passes `--confirm`; default is a dry run.
-# Set `PLAN=<path>` to write (dry run) or apply (`CONFIRM=1`) a pinned plan.
-# Environment variables cannot authorize deletion.
-ifeq ($(origin CONFIRM),command line)
-override cleanup_confirm := $(CONFIRM)
-else
-override cleanup_confirm :=
-endif
+# GNU Make labels assignments from inherited MAKEFLAGS as command line.
+# Only the separate confirmation goal selects destructive cleanup.
 export PLAN
 # Every build uses the committed Cargo.lock as is; a stale lock fails instead
 # of being rewritten (STD-05 R23).
@@ -49,10 +43,12 @@ help:
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Everything above; what CI runs"
 	@echo "  make build | fmt | clean"
-	@echo "  make cleanup-branches  Dry run. Add CONFIRM=1 on the command line to remove only owned, unchanged targets (DESTRUCTIVE)."
-	@echo "                         Never run during an Orbit drain. PLAN=<file> writes or applies a pinned plan."
-	@echo "                         Staged changes or ignored files keep the worktree and return failure."
-	@echo "                         Save unique commits as recovery refs and unstaged edits and untracked files as patches."
+	@echo "  make cleanup-branches          Preview owned targets. PLAN=<fresh file> writes a new plan."
+	@echo "                                 STAGED and IGNORED mark retained worktrees. Preview succeeds."
+	@echo "  make cleanup-branches-confirm  DESTRUCTIVE. PLAN=<file> applies a saved plan. CONFIRM=1 has no effect."
+	@echo "                                 Staged or ignored files keep the worktree and fail confirmed cleanup."
+	@echo "                                 Save unique commits as recovery refs and unstaged edits and untracked files as patches."
+	@echo "                                 Never run during an Orbit drain."
 
 build:
 	$(CARGO) build --workspace $(LOCKED)
@@ -175,12 +171,11 @@ ci: ci-fast ci-lint test hostile-env-test
 clean:
 	$(CARGO) clean
 
-# Destructive with CONFIRM=1: removes only positively owned, unchanged targets
-# after saving recovery refs for unique commits and patches for unstaged
-# edits and untracked files. Staged or ignored files keep the tree and fail cleanup.
+# Preview succeeds for staged and ignored files. Confirmation retains those
+# trees and fails. Save unique commits and patch unstaged and untracked files
+# before removing eligible targets. Never confirm during an Orbit drain.
 cleanup-branches:
-ifeq ($(cleanup_confirm),1)
-	./scripts/cleanup-branches.sh --confirm $${PLAN:+--plan "$$PLAN"}
-else
 	./scripts/cleanup-branches.sh $${PLAN:+--write-plan "$$PLAN"}
-endif
+
+cleanup-branches-confirm:
+	./scripts/cleanup-branches.sh --confirm $${PLAN:+--plan "$$PLAN"}
