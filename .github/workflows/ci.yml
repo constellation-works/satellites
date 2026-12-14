@@ -2,16 +2,72 @@ name: ci
 on:
   push: { branches: [main, agent-main] }
   pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  ci:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Both: the crates here are cross-platform by contract.
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # Inspect both sides of the merge diff. Any uncertainty keeps native CI.
+  changes:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      portable: ${{ steps.detect.outputs.portable }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: detect
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          # Only ordinary text, pure core modules and tests qualify. In particular,
+          # inspect removed lines and both sides of moves, without interpreting filenames.
+          def portable(header, filename):
+              old_mode, new_mode, old, new, status = header[1:].split()
+              if status not in (b"A", b"M", b"D") or {old_mode, new_mode} - {b"100644", b"000000"}:
+                  return False
+              path = filename.decode()
+              if re.fullmatch(r"(?:docs/|npm/)?[^/\n]+\.md|docs/.+\.md", path):
+                  return True
+              if not re.fullmatch(r"crates/(?:[\w-]+-core/src/(?:app|format)/|cw-base/src/|[\w-]+/(?:src/)?tests/)[\w./-]+\.rs", path):
+                  return False
+              risk = re.compile(r"macos|darwin|apple|unix|windows|linux|cfg(?:!|\s*\((?!test\)))|target_|unsafe|libc|nix::|osstr|objc|mach_|spawn|exec|temp|daemon|pty|tty|waitpid|unicode_normalization|extern|process|command|shell|signal|socket|thread|timeout|path|file|dir|lock|permission|symlink|sqlite|sandbox|std::os|\b(?:fs|env|io)\b|include_|#\[link", re.I)
+              if risk.search(path):
+                  return False
+              for oid in (old, new):
+                  if oid.strip(b"0"):
+                      source = git("cat-file", "blob", oid).decode()
+                      if "\0" in source or risk.search(source):
+                          return False
+              return True
+
+          base = os.environ["BASE"]
+          if not re.fullmatch(r"[0-9a-f]{40}", base):
+              raise ValueError("missing PR base")
+          raw = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, "HEAD", "--")
+          items = raw.split(b"\0")[:-1]
+          skip = bool(items) and len(items) % 2 == 0 and all(
+              portable(h, p) for h, p in zip(items[::2], items[1::2])
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("portable=" + str(skip).lower(), file=output)
+          PY
+  linux:
+    name: ci (ubuntu-latest)
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
     # A hard wall-clock bound outside the process (STD-03 R22); nextest's
     # per-test timeouts are the inner bound.
     timeout-minutes: 30
@@ -22,7 +78,7 @@ jobs:
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.
-    steps:
+    steps: &checks
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1
         with: { toolchain: "1.96.0", components: "rustfmt, clippy" }
@@ -30,3 +86,17 @@ jobs:
       - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
         with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }
       - run: make ci
+  macos:
+    # Native file handling and process behavior differ from Linux.
+    name: ci (macos-latest)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.portable != 'true') && github.event.action != 'closed' }}
+    # Coalesce only branch pushes. Keep Linux per commit and isolate release runs.
+    concurrency:
+      group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
+      cancel-in-progress: false
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      STANDARDS_STRICT: "1"
+    steps: *checks
