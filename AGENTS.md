@@ -25,7 +25,11 @@ crates, published for anyone to use.
 ## Gates
 
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
-- `make ci` runs in CI on Linux and macOS.
+- `make ci` runs in CI on Linux for every change. The macOS job also runs, except on a pull
+  request that changes only portable files: the `changes` job in `.github/workflows/ci.yml`
+  defines that set and is the rule to follow. Branch pushes and manual runs always include
+  macOS; on a branch, a newer push replaces a macOS run still waiting for a runner, and a run
+  already in progress is not cancelled.
 
 ## Tests
 
