@@ -2,7 +2,7 @@
 title: cw-supervise — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-10
+updated_date: 2026-12-14
 status: Accepted
 feature: cw-supervise
 doc_role: design
@@ -15,7 +15,7 @@ The reasons are in the [overview](1_overview.md), and the choices in the [decisi
 
 ## 1. The crate
 
-`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror` and on `rustix` for process and group calls. The `libc` boundaries are `src/signal/` for signal actions and `src/run/group/darwin.rs` for macOS group membership. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
+`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror`, on `rustix` for process and group calls, and on `libc`. The `libc` boundaries are `src/signal/` for signal actions and `src/run/group/darwin.rs` for macOS group membership. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
 
 ## 2. One call
 
