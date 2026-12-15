@@ -8,15 +8,15 @@ This directory holds read-only copies of the standards this repository adopts fr
 
 | Standard | Version | Title | Rules |
 |---|---|---|---|
-| STD-02 | 14 | Architecture and errors — layering, boundaries, typed errors, failure semantics, idiom and naming, logging, and test layout, as a common core with language subgroups | [STD-02-architecture-and-errors/STD-02.md](STD-02-architecture-and-errors/STD-02.md) |
+| STD-02 | 16 | Architecture and errors — layering, boundaries, typed errors, failure semantics, idiom and naming, logging, and test layout, as a common core with language subgroups | [STD-02-architecture-and-errors/STD-02.md](STD-02-architecture-and-errors/STD-02.md) |
 | STD-03 | 3 | Concurrency and process safety — locks, channels, durable writes, state evolution, subprocess lifecycles, destructive operations, remote effects, test containment and resource bounds | [STD-03-concurrency-and-process-safety/STD-03.md](STD-03-concurrency-and-process-safety/STD-03.md) |
-| STD-04 | 3 | Testing and verification — test design, hermetic tests, honest gates, docs as contracts, and evidence-based verification conduct | [STD-04-testing-and-verification/STD-04.md](STD-04-testing-and-verification/STD-04.md) |
-| STD-05 | 1 | Security boundaries — authority, filesystem containment, child environments, redaction, local network surfaces, supply chain and consent | [STD-05-security-boundaries/STD-05.md](STD-05-security-boundaries/STD-05.md) |
-| STD-12 | 11 | Language and source style — names, layout and idiom, as a common core with one subgroup per language | [STD-12-source-style/STD-12.md](STD-12-source-style/STD-12.md) |
+| STD-04 | 6 | Testing and verification — test design, hermetic tests, honest gates, docs as contracts, and evidence-based verification conduct | [STD-04-testing-and-verification/STD-04.md](STD-04-testing-and-verification/STD-04.md) |
+| STD-05 | 3 | Security boundaries — authority, filesystem containment, child environments, redaction, local network surfaces, supply chain and consent | [STD-05-security-boundaries/STD-05.md](STD-05-security-boundaries/STD-05.md) |
+| STD-12 | 12 | Language and source style — names, layout and idiom, as a common core with one subgroup per language | [STD-12-source-style/STD-12.md](STD-12-source-style/STD-12.md) |
 
 Each standard is a directory. `STD-nn.md` holds its rules, where they apply and how to deviate: read it first. `why.md` explains each rule, `checks.md` names what enforces it, `exemplars.md` gives worked examples, `CHANGELOG.md` records its versions, and `rules.toml` indexes its rules.
 
-Source: `https://github.com/constellation-works/constellation-hub.git` at commit `f87be4799141d404259b6cefa150eafe0e696c83`; `canon.lock` records each standard's pin.
+Source: `https://github.com/constellation-works/constellation-hub.git` at commit `f90805cff14f87f13e87a30ad17cd4f8047f2ef1`; `canon.lock` records each standard's pin.
 
 ## Normative
 
