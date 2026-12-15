@@ -2,7 +2,7 @@
 title: cw-kit — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-12
+updated_date: 2026-12-14
 status: Accepted
 feature: cw-kit
 doc_role: design
@@ -39,7 +39,7 @@ No files, no environment, no processes; `scripts/check-dependency-direction.sh` 
 
 ## 3. cw-fs
 
-Depends on `cw-base`, `tempfile`, and on `rustix` for Unix. Locks use the standard library's `File::try_lock` (`flock` on Unix, `LockFileEx` on Windows), so `fs2` and `fs4` are not in the tree.
+Depends on `cw-base`, `thiserror`, `tempfile`, and on `rustix` for Unix. Locks use the standard library's `File::try_lock` (`flock` on Unix, `LockFileEx` on Windows), so `fs2` and `fs4` are not in the tree.
 
 Calls: `write_atomic`, `create_new`, `append`, `read` and `read_tail` (both capped), `list`, `remove`, `create_private_dir`, `inspect_file`, `inspect_dir`, `stage_copy` with `StagedDir::publish`, `read_consistent`, and `Lock::acquire(path, label, wait)`. `stage_copy` copies a private tree into an editable sibling that one atomic exchange publishes, and `read_consistent` retries a read that a publication raced; both were added after the proposal and are described in the [cw-fs README](../../../crates/cw-fs/README.md#directory-generations). A failed publish is a `PublishError` of its own, not an `Error`.
 
@@ -52,12 +52,12 @@ Where the five copies differed:
 | Never-replace create | `persist_noclobber` | scribe, orbit-research |
 | Opening a file to read | `lstat`, then open (`O_NOFOLLOW`, `O_NONBLOCK`, `O_CLOEXEC` on Unix; ordinary `OpenOptions` on native Windows), then check the descriptor. On native Windows, the pre-open `lstat` rejects a symlink already present at the final path component; descriptor metadata checks that the opened target is a regular file. Because the open has no enforced no-follow option, a symlink installed after the pathname check can be followed, and the descriptor check cannot tell that the target was reached through a link. On Unix, a link, FIFO, socket, device or directory is refused without blocking | nebula; orbit and orbit-research in part |
 | Reading | Always capped; the caller states the cap | nebula, scribe |
-| Mode check on load | Any group or other bit is refused, with the `chmod` that fixes it in the error | scribe. [STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R9 requires only "not writable"; the kit creates everything owner-only (§R8), so anything wider was changed by someone else |
+| Mode check on load | Any group or other bit is refused, with the `chmod` that fixes it in the error | scribe. [STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R9 requires only "not group- or world-writable"; the kit creates everything owner-only (§R8), so anything wider was changed by someone else |
 | Finder files | `.DS_Store` and `._*` are not listed and never count as state | scribe |
 | Lock mechanism | An OS advisory lock on a file that is never deleted, so the kernel releases it when the holder dies ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R6) | all five |
 | Lock file safety | Opened via `open_regular` (pre-open `lstat` and descriptor type checks on every platform, with `O_NOFOLLOW`, `O_NONBLOCK`, `O_CLOEXEC` on Unix and `OpenOptions` on native Windows); on Unix, owner, mode and single hard-link checks (`nlink() == 1`, checked before and after taking the lock) also run, and are skipped on native Windows | orbit (ORB-12029, ORB-11953), nebula |
 | Waiting | A deadline is required. Polling starts at 1 ms and doubles to 20 ms | orbit (ORB-15797), which doubles from 1 ms to 10 ms; the kit stops at 20 ms. orbit-research's two unbounded locks have no equivalent |
-| Holder record | One JSON line (pid, time, label; STD-03 §R7), written after acquiring and cleared on release. Diagnostic and fail-open: a failure to write it leaves the lock held and is reported by `Lock::holder_error()` | orbit, nebula. The template left it |
+| Holder record | One JSON line (pid, start time on Linux, time, label; STD-03 §R7 requires pid, time and label), written after acquiring and cleared on release. Diagnostic and fail-open: a failure to write it leaves the lock held and is reported by `Lock::holder_error()` | orbit, nebula. The template left it |
 | Naming the holder in a timeout | Only when the recorded process is alive, as far as the platform can tell: Linux checks PID and `/proc/<pid>/stat` start time (refusing exited processes, zombies, reused PIDs, and records without a start time); macOS and other Unix record no start time and check only PID existence (signal 0), so an unreaped zombie or reused PID may be named; native Windows never names a holder, this process included (the holder's lock covers the record and there is no liveness probe). Nothing decides ownership from the record | the template, whose audit found a timeout naming a finished process |
 | Two threads of one process | The second waits like another process: every acquire opens the lock file again, and the lock belongs to the open file | all five |
 | The same thread acquiring twice | Refused at once with `Error::Reentrant`, from a per-thread record keyed by device and inode on Unix (catching any spelling of the same file) and by `std::path::absolute` path as spelled elsewhere (so on native Windows another spelling of the same file waits out the deadline and fails with `Error::Locked`). Without it the thread waits out its own deadline | new. Orbit hit this as a deadlock (ORB-10988); orbit and nebula count depth instead (see [section 11](#11-adoption)) |
@@ -69,7 +69,7 @@ Left out: shared locks, writer priority and the directory lock (orbit only); des
 
 ## 4. cw-sqlite
 
-Depends on `cw-base`, `cw-fs`, `rusqlite` (bundled). It re-exports `rusqlite`, so a project names one version, and only its store crate names it at all; four projects had been on three versions.
+Depends on `cw-base`, `cw-fs`, `rusqlite` (bundled), `thiserror`, and on `rustix` for Unix (`tempfile` only behind `test-support`). It re-exports `rusqlite`, so a project names one version, and only its store crate names it at all; four projects had been on three versions.
 
 Calls: `Db::new(path, MIGRATIONS).lock_wait(wait)`, then `db.write(|tx| …)`, `db.read()`, `db.read_strict()`, `db.read_snapshot()`, `db.open_writer()`, `db.preflight()`, `db.check()`, `db.checkpoint_truncate()`.
 
@@ -103,7 +103,7 @@ Left out: a reader pool, forward-compatible read-only opens and per-feature ledg
 
 ## 5. cw-app
 
-Depends on `cw-base`, `cw-fs`, `serde`, `serde_json`, `getrandom`, `thiserror`, `time`. It holds the runtime that the template had built inside its core.
+Depends on `cw-base`, `cw-fs`, `serde`, `serde_json`, `getrandom`, `thiserror`, `time`, and on `rustix` on Unix. It holds the runtime that the template had built inside its core.
 
 **The `App` trait.** A program supplies one `App` with its `State` (what composition built: the store, the config), `Command`, `Outcome`, `Error: Into<cw_base::Error>`, and four functions: `audit(&Command) -> Option<AuditMeta>` (`None`: read-only; otherwise single-record or itemized), `subject(ctx, &Command)` (the record a mutating command is aimed at, resolved before it runs; default `None`), `run(ctx, Command)`, and `target(&Outcome)`.
 
@@ -130,7 +130,7 @@ Depends on `cw-base`, `cw-fs`, `serde`, `serde_json`, `getrandom`, `thiserror`, 
 
 ## 6. cw-cli
 
-Depends on `cw-base`, `cw-app`, `clap`, `tracing-subscriber`, `unicode-width`, and on `rustix` for the terminal size on Unix.
+Depends on `cw-base`, `cw-app`, `clap`, `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `unicode-width`, and on `rustix` for the terminal size on Unix.
 
 | Folder | Holds | Choice between copies |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ The terminal decision lives in `src/terminal/` only, and the dependency script f
 
 ## 7. cw-mcp
 
-Depends on `cw-base`, `cw-app`, `rmcp`, `tokio`, `schemars`. Orbit's server is about 14,000 lines, about 2,000 of them general; this crate is that part.
+Depends on `cw-base`, `cw-app`, `rmcp`, `tokio`, `schemars`, `serde`, `serde_json`, and `thiserror`. Orbit's server is about 14,000 lines, about 2,000 of them general; this crate is that part.
 
 - **Transport.** Stdio only. Orbit's TCP listener and SSH proxy are its own.
 - **Runtime.** A private `tokio` runtime, so the crate's API is synchronous. Each call runs the tool's synchronous function on a blocking thread, and a panic becomes an error result. `scripts/check-mcp-private-runtime.sh` keeps `rmcp` and `tokio` out of the crate's public API, so a project depends on neither.
