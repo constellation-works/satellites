@@ -104,6 +104,14 @@ refs = ["scribe standard-42", "ORB-32340"]
 check = "local"
 partial = true
 
+[R55]
+state = "live"
+cluster = "Layering and structure"
+added = { version = 15, date = "2026-12-12" }
+origin = "direction"
+refs = ["scribe standard-50", "ORB-35927"]
+check = "review"
+
 [R36]
 state = "live"
 cluster = "Idiom and naming"
@@ -214,6 +222,15 @@ changed = { version = 2, date = "2026-09-26" }
 origin = "incident"
 refs = ["ORB-11735", "ORB-11731", "ORB-12640"]
 check = "local"
+
+[R56]
+state = "live"
+cluster = "Logging, contracts, and size"
+added = { version = 16, date = "2026-12-13" }
+origin = "unrecorded"
+refs = ["ORB-28599"]
+check = "review"
+moved_from = ["STD-08 §R11"]
 
 [R1]
 state = "live"
