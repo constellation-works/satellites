@@ -179,3 +179,23 @@ Left out: NDJSON streaming, log files and rotation, and a pager.
 
 `cargo run -p cw-cli --example note -- list` runs a two-command program on the crate; the
 example's header lists more to try.
+
+## Shell completions
+
+Mount the shared subcommand on the root clap command and handle it immediately
+following parsing. Pass the same command tree, including global arguments, and
+finish the sink as for other output:
+
+```rust,ignore
+let command = app_command().subcommand(cw_cli::completion::command());
+let matches = command.clone().get_matches();
+if cw_cli::completion::handle(&matches, &command, &mut sink) {
+    sink.finish()?;
+    return Ok(());
+}
+```
+
+`completions bash`, `completions zsh` and `completions fish` print static shell
+scripts to stdout regardless of the output format. Hidden commands and options
+are omitted; visible aliases, flags, global options and possible values come
+from the mounted command tree. Invalid shell names are clap usage errors.

@@ -257,13 +257,17 @@ impl<O: Write, E: Write> Sink<O, E> {
         }
     }
 
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) {
+        if let Err(error) = self.out.write_all(bytes) {
+            self.out.fail(error);
+        }
+    }
+
     fn write_out(&mut self, text: &str) {
         // The latch returns no error but `Interrupted`, which `write_all`
         // retries, and keeps any failure for `finish`. Anything else that
         // reaches here is kept the same way.
-        if let Err(error) = self.out.write_all(text.as_bytes()) {
-            self.out.fail(error);
-        }
+        self.write_bytes(text.as_bytes());
     }
 
     /// Write the JSON form indented, as `serde_json::to_string_pretty` writes
