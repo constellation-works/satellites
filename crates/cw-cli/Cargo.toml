@@ -1,6 +1,6 @@
 [package]
 name = "cw-cli"
-version.workspace = true
+version = "0.1.1"
 description = "What every command line repeats: one terminal decision, a payload-only stdout sink with borderless tables, error rendering with exit codes, logging to stderr and grouped root help."
 readme = "README.md"
 keywords = ["cli", "terminal", "output", "table", "help"]

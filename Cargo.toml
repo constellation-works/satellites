@@ -19,7 +19,7 @@ cw-supervise = { path = "crates/cw-supervise", version = "0.1.0" }
 cw-git = { path = "crates/cw-git", version = "0.1.0" }
 cw-sqlite = { path = "crates/cw-sqlite", version = "0.1.1" }
 cw-app = { path = "crates/cw-app", version = "0.1.0" }
-cw-cli = { path = "crates/cw-cli", version = "0.1.0" }
+cw-cli = { path = "crates/cw-cli", version = "0.1.1" }
 cw-mcp = { path = "crates/cw-mcp", version = "0.1.0" }
 
 # cw-cli builds clap without `color` and `wrap_help`: both make clap ask the
