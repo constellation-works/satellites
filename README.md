@@ -23,9 +23,9 @@ Add the crate you need to your Rust project. For example, to use the file and lo
 | [cw-testkit](crates/cw-testkit) | Test isolation for command-line tools: private temp roots, a child command with a cleared environment, and a golden-file harness | [0.1.0](https://crates.io/crates/cw-testkit/0.1.0) |
 | [cw-supervise](crates/cw-supervise) | Run a child process in its own group with a required deadline, a polite-then-forced stop, a sweep on every exit path and capped output | [0.1.0](https://crates.io/crates/cw-supervise/0.1.0) |
 | [cw-git](crates/cw-git) | Bounded Git calls for one repository, with sealed and operator profiles and typed object reads | [0.1.0](https://crates.io/crates/cw-git/0.1.0) |
-| [cw-sqlite](crates/cw-sqlite) | One private SQLite database: a writer or a reader per call, fixed pragmas, one write transaction, append-only migrations | [0.1.0](https://crates.io/crates/cw-sqlite/0.1.0) |
+| [cw-sqlite](crates/cw-sqlite) | One private SQLite database: a writer or a reader per call, fixed pragmas, one write transaction, append-only migrations | [0.1.1](https://crates.io/crates/cw-sqlite/0.1.1) |
 | [cw-app](crates/cw-app) | The one path from a CLI or MCP surface to a program's commands: the command context, the environment captured once, and an append-only audit log | [0.1.0](https://crates.io/crates/cw-app/0.1.0) |
-| [cw-cli](crates/cw-cli) | What every command line repeats: one terminal decision, a payload-only stdout with borderless tables, errors with exit codes, logging to stderr, grouped root help | [0.1.1](https://crates.io/crates/cw-cli/0.1.1) |
+| [cw-cli](crates/cw-cli) | What every command line repeats: one terminal decision, a payload-only stdout with borderless tables, errors with exit codes, logging to stderr, grouped root help | [0.1.0](https://crates.io/crates/cw-cli/0.1.0) |
 | [cw-mcp](crates/cw-mcp) | A stdio MCP server over a list of typed, synchronous tools: input schemas derived from the input types, structured results, one mapping from an error to a tool error | [0.1.0](https://crates.io/crates/cw-mcp/0.1.0) |
 | — | A cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt) | Design proposed: [overview](docs/design/process-sandbox/1_overview.md) |
 
