@@ -45,12 +45,12 @@ Taking over a signal and giving it back means `sigaction`, which Rust reaches on
 
 ### Decision
 
-A `signal/` module in `cw-supervise` holds every `unsafe` block, each a single system call with its safety comment, through `libc`. The alternative is the `signal-hook` crate, whose call to set a flag is safe. By its own documentation its handler stays installed once registered and the default action is not restored, and it cannot tell whether a signal was ignored before. So it cannot keep two rules of the design: give the action back, and leave an ignored signal ignored.
+A `signal/` module in `cw-supervise` holds the signal-handling `unsafe` blocks, each a single system call with its safety comment, through `libc`. The macOS process-group probe also uses `unsafe` in `run/group/darwin.rs`. The alternative is the `signal-hook` crate, whose call to set a flag is safe. By its own documentation its handler stays installed once registered and the default action is not restored, and it cannot tell whether a signal was ignored before. So it cannot keep two rules of the design: give the action back, and leave an ignored signal ignored.
 
 ### Consequences
 
 - The rules of the design hold exactly, and `nohup` keeps working.
-- Cost: `unsafe` in a crate that advertised none. It is confined to one module, and the handler does one atomic store.
+- Cost: `unsafe` in a crate that advertised none. Signal-handling `unsafe` is confined to `signal/`, and the handler does one atomic store.
 - The crate's README and docs change to say where the `unsafe` is.
 
 ## An interrupted run is its own outcome, and the signal is delivered again
