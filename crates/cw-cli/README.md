@@ -3,8 +3,8 @@
 What every command line repeats: one terminal decision, a sink whose stdout carries only the
 payload, error rendering with the exit code from its kind, logging to stderr, and grouped
 root help. Mechanism only: it is parameterised by the program's name, names no command,
-record or error code, and reads no environment variable itself; the program passes the
-snapshot `cw_app::Env::capture()` took.
+record or error code of its own except the shared `completions` subcommand, and reads no
+environment variable itself; the program passes the snapshot `cw_app::Env::capture()` took.
 
 | Item | What it does |
 |---|---|

@@ -16,9 +16,12 @@
 //!   names, `warn` by default, never fatal.
 //! - [`help`]: [`help::grouped`] root help and the
 //!   [`help::check_summaries`] check a program's test calls.
+//! - [`completion`]: [`completion::command`], the shared `completions`
+//!   subcommand printing static shell completions for bash, zsh and fish.
 //!
-//! The crate names no command, record or error code, and reads no variable
-//! itself: a program passes its name and the captured environment.
+//! The crate names no command, record or error code of its own except the
+//! shared `completions` subcommand, and reads no variable itself: a program
+//! passes its name and the captured environment.
 //!
 //! ```
 //! use cw_app::Env;
