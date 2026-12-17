@@ -2,7 +2,7 @@
 title: cw-supervise — Decisions
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-12
+updated_date: 2026-12-16
 status: Accepted
 feature: cw-supervise
 doc_role: decisions
@@ -44,7 +44,7 @@ A new small crate sized for what scribe and orbit-office need. A port would brin
 
 ### Decision
 
-The parked `cw-sandbox` task (ORB-18147) scoped Orbit's supervision alongside the sandbox. It is not rescoped by this crate; a comment on it says it should build on this crate when taken up. The later [process-sandbox](../process-sandbox/1_overview.md) proposal does: it hands the confined command to this crate.
+The `cw-sandbox` task (ORB-18147) is in `someday`; its original scope put Orbit's supervision alongside the sandbox. It is not rescoped by this crate; a comment on it says it should build on this crate when taken up. The later [process-sandbox](../process-sandbox/1_overview.md) proposal does: it hands the confined command to this crate.
 
 ## The crate refuses on Windows
 
