@@ -179,6 +179,7 @@ the exit code from its kind, logging to standard error, and grouped root
 help. May import `cw-base` and `cw-app`.
 
 ```
+completion.rs
 error/
 help/
 logging/
@@ -186,6 +187,7 @@ output/
 terminal/
 ```
 
+- `completion.rs` — static shell completion generation from the program command tree.
 - `error/` — how a failure is shown and what the process exits with, and
   the typed error this crate fails with.
 - `help/` — the root help, grouped, and the check that keeps its summaries

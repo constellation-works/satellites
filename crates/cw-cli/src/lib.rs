@@ -41,6 +41,7 @@
 //! # Ok::<(), cw_cli::Error>(())
 //! ```
 
+pub mod completion;
 pub mod error;
 pub mod help;
 pub mod logging;
