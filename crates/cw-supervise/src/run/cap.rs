@@ -21,7 +21,11 @@ impl Cap {
         }
     }
 
-    /// Keep the first `limit` bytes; past them, stop the group.
+    /// Keep the first `limit` bytes; after the cap is crossed, attempt a
+    /// final `SIGKILL` sweep of the process group. The run reports
+    /// [`End::OutputLimit`](crate::End::OutputLimit) unless a held stop signal
+    /// takes precedence as [`End::Interrupted`](crate::End::Interrupted).
+    /// Check [`Outcome::swept`](crate::Outcome::swept) to verify cleanup.
     #[must_use]
     pub const fn kill(limit: usize) -> Self {
         Self {
@@ -49,7 +53,11 @@ pub enum Overflow {
     /// Keep reading and discarding, and mark the stream truncated. The child
     /// runs on to its exit or its deadline.
     Truncate,
-    /// Stop the whole group at once; the run ends with
-    /// [`End::OutputLimit`](crate::End::OutputLimit).
+    /// Attempt a final `SIGKILL` sweep of the whole group after the cap is
+    /// crossed. This requests cleanup but does not guarantee it. The run
+    /// reports [`End::OutputLimit`](crate::End::OutputLimit) unless a held
+    /// stop signal takes precedence as
+    /// [`End::Interrupted`](crate::End::Interrupted). Check
+    /// [`Outcome::swept`](crate::Outcome::swept) to verify cleanup.
     Kill,
 }

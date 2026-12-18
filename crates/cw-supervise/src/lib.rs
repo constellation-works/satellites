@@ -96,9 +96,10 @@
 //!   for a command-line tool, where the process exits soon after; a
 //!   long-lived caller that runs children which escape their group pays a
 //!   thread and a descriptor per escaped pipe.
-//! - The grace after `SIGTERM` ends as soon as the leader exits, as the
-//!   design decided: a descendant still shutting down then gets `SIGKILL`
-//!   before the rest of the grace. This is deliberate.
+//! - The grace after `SIGTERM` waits at most the configured duration and ends
+//!   early when the leader exits. The run then attempts a final `SIGKILL`
+//!   sweep, waits up to 2 s for the leader and tries a nonblocking reap;
+//!   [`Outcome::swept`] reports whether cleanup was verified.
 //! - Each run reserves one of 64 slots before spawn. A full pool fails
 //!   with [`Error::Spawn`] ([`std::io::ErrorKind::WouldBlock`]). One worker
 //!   serves the process lifetime. If startup fails, supervision stays
