@@ -116,8 +116,8 @@
 //! [`Error::Unsupported`]; there is no weaker fallback that would let a
 //! caller believe a group was swept.
 //!
-//! The crate uses `libc` for POSIX signal actions in `signal/` and for macOS
-//! group membership in `run/group/darwin.rs`.
+//! The crate uses `libc` for POSIX signal actions and masks in `signal/` and
+//! for macOS group membership in `run/group/darwin.rs`.
 
 #![deny(unsafe_code)]
 
@@ -125,7 +125,10 @@ pub mod env;
 pub mod error;
 pub mod run;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[expect(unsafe_code, reason = "POSIX signal actions require the libc boundary")]
+#[expect(
+    unsafe_code,
+    reason = "POSIX signal actions and masks require the libc boundary"
+)]
 mod signal;
 
 pub use error::Error;

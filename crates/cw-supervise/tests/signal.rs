@@ -15,7 +15,7 @@ mod support;
 
 use cw_supervise::{End, Error, Outcome, Run, StopSignal};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, waitid};
 use std::env;
 use std::io;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -60,6 +60,11 @@ impl Helper {
                 child,
                 root: root.to_owned(),
             })
+    }
+
+    fn start_with_blocked(case: &str, root: &Path, signal: Signal) -> io::Result<Self> {
+        let _restore = fixture::block_for_spawn(signal)?;
+        Self::start(case, root)
     }
 
     fn signal(&self, signal: Signal) -> io::Result<()> {
@@ -155,6 +160,15 @@ fn a_child_stopped_at_the_deadline_handles_term_during_grace() -> TestResult {
     run_helper("stopped")
 }
 
+#[test]
+fn a_blocked_process_signal_after_run_reaches_the_caller_instead_of_the_collector() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut helper = Helper::start_with_blocked("after_run", root.path(), Signal::USR1)?;
+    let status = helper.wait()?;
+    assert!(status.success(), "helper failed in after_run: {status}");
+    Ok(())
+}
+
 /// Entry point launched by Helper::start with its own signal dispositions.
 #[test]
 #[ignore = "entry point for the isolated signal test helper"]
@@ -170,6 +184,7 @@ fn signal_helper() -> TestResult {
         "concurrent" => concurrent(),
         "pending" => already_pending(),
         "stopped" => stopped_at_deadline(),
+        "after_run" => after_run(),
         case => Err(format!("unknown signal fixture: {case}").into()),
     }
 }
@@ -433,6 +448,51 @@ fn stopped_at_deadline() -> TestResult {
     assert_eq!(std::fs::read("term")?, b"term");
     assert!(elapsed < deadline + grace, "the grace expired: {elapsed:?}");
     Ok(())
+}
+
+fn after_run() -> TestResult {
+    let baseline = thread_count()?;
+    fixture::set(Signal::USR1, libc::SIG_DFL)?;
+    fixture::unblock(Signal::USR1)?;
+    let outcome = Run::new(Command::new("/usr/bin/true"), WAIT).run()?;
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success()),
+        "{outcome:?}"
+    );
+    assert!(outcome.swept, "{outcome:?}");
+    assert!(
+        !fixture::is_blocked(Signal::USR1)?,
+        "Run::run left SIGUSR1 blocked on the caller"
+    );
+    wait_for_idle_threads(baseline)?;
+    fixture::block(Signal::USR1)?;
+    kill_process(getpid(), Signal::USR1)?;
+    fixture::wait_for(Signal::USR1, WAIT)?;
+    Ok(())
+}
+
+fn thread_count() -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(std::fs::read_dir("/proc/self/task")?.count())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(0)
+    }
+}
+
+fn wait_for_idle_threads(baseline: usize) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        poll(|| Ok((thread_count()? <= baseline + 1).then_some(())))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = baseline;
+        thread::sleep(Duration::from_millis(50));
+        Ok(())
+    }
 }
 
 fn read_pid(path: &Path) -> io::Result<Pid> {

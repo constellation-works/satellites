@@ -15,7 +15,7 @@ The reasons are in the [overview](1_overview.md), and the choices in the [decisi
 
 ## 1. The crate
 
-`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror`, on `rustix` for process and group calls, and on `libc`. The `libc` boundaries are `src/signal/` for signal actions and `src/run/group/darwin.rs` for macOS group membership. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
+`crates/cw-supervise` in this repository. Synchronous, on standard-library threads. It depends on `thiserror`, on `rustix` for process and group calls, and on `libc`. The `libc` boundaries are `src/signal/` for signal actions and masks and `src/run/group/darwin.rs` for macOS group membership. Linux and macOS only: on any other platform, Unix included, every run returns `Error::Unsupported`. It depends on no other kit crate.
 
 ## 2. One call
 
@@ -62,7 +62,7 @@ orbit-office's Linux `/proc` scan after a kill is left out. What it guarded is "
 
 Before spawn each run reserves one of 64 slots. The guard signals the group and then the leader while the PID is held. After up to two seconds it calls `try_wait` even if the exit probe missed. A status ends ownership. Observing `ECHILD` disarms signalling and ends ownership without a status. A pending wait or any other wait error transfers the handle into the reserved slot, including on early return and unwind.
 
-One process-lifetime thread scans every pending slot once per pass with nonblocking waits and parks for up to 20 ms between active passes. A transfer wakes it. A stalled child or recurring wait error retains one slot without delaying other children. The worker never signals. Collection frees capacity and cannot revise a returned outcome. The pool refuses excess runs before spawn with `Error::Spawn` and `WouldBlock`. Worker startup failure is cached and prevents spawning. The [timing decision](4_decisions.md#late-leader-collection) scopes the exception to STD-03@3 §R13 while preserving §R22.
+One process-lifetime thread starts with all blockable signals masked so it stays out of signal delivery, and scans every pending slot once per pass with nonblocking waits and parks for up to 20 ms between active passes. A transfer wakes it. A stalled child or recurring wait error retains one slot without delaying other children. The worker never signals. Collection frees capacity and cannot revise a returned outcome. The pool refuses excess runs before spawn with `Error::Spawn` and `WouldBlock`. Worker startup failure is cached and prevents spawning. The [timing decision](4_decisions.md#late-leader-collection) scopes the exception to STD-03@3 §R13 while preserving §R22.
 
 - A descendant that calls `setsid` or daemonizes is not swept. It can keep a reader or stdin-writer thread blocked, with its pipe, after the run returns, until it closes the pipe. Orbit's supervisor is the reference if a consumer needs this.
 - A stopped member of the group is continued during the polite stop so it can act on the pending `SIGTERM`; a running member can observe `SIGCONT` if it handles that signal. This narrows the scope's non-goal for stopped descendants; it does not remove the `setsid` limit.

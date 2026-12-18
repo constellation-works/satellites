@@ -3,7 +3,7 @@
 Run a child process within bounds: in its own process group, with a required deadline, a
 polite-then-forced stop, a sweep of the whole group on every exit path, and capped output.
 Runs synchronously on standard-library threads. The crate uses `libc` for POSIX signal
-actions in `src/signal/` and for macOS group membership in `src/run/group/darwin.rs`.
+actions and masks in `src/signal/` and for macOS group membership in `src/run/group/darwin.rs`.
 
 ```rust
 use cw_supervise::{Cap, End, Run, env};
