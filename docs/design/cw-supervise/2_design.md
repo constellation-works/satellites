@@ -47,7 +47,7 @@ Only `End::Exited` carries an `ExitStatus`. It is produced only when the leader 
 | Past the cap | The caller chooses per stream: `Cap::truncate` keeps the prefix and keeps draining, `Cap::kill` keeps the prefix and stops the group. Both return the prefix | both |
 | Caps | Per stream, per call; neither tool had a per-call stderr cap | new |
 | Grace after `SIGTERM` | 1 s by default, per call; ends as soon as the leader exits. `SIGKILL` follows either way, so survival is never inferred (STD-03 §R12) | scribe |
-| Sweep and reap | For every spawned child, attempt `SIGKILL` to the group while the leader is unreaped, including on clean exit; wait at most 2 s, then try a nonblocking reap (STD-03 §R13, §R14). A pending leader transfers to the background collector. `Outcome::swept` is true only when group cleanup is verified and the leader is reaped; later collection cannot change it. No group signal is sent after the reap | both |
+| Sweep and reap | For every spawned child, attempt `SIGKILL` to the group while the leader is unreaped, including on clean exit; wait at most 2 s, then try a nonblocking reap (STD-03 §R13, §R14). A pending leader transfers to the background collector. For a spawned child, `Outcome::swept` is true when the final `SIGKILL` reached the group or no live members were found, and the leader was reaped. It is also true when a held signal prevented spawn; later collection cannot change it. No group signal is sent after the reap | both |
 | A pipe still held after the sweep attempt | The readers get up to 2 s; then the run returns what was read with `complete: false`. The held pipe does not change `End`, so `End::Exited` still carries the real status | new |
 | Interrupted read | Retried | orbit-office |
 | Spawn failure | Typed, with the program and the `io::Error`, so "not installed" (`ErrorKind::NotFound`) is distinguishable | orbit-office |
@@ -56,9 +56,11 @@ Only `End::Exited` carries an `ExitStatus`. It is produced only when the leader 
 | Panic or early return | A drop guard attempts the group sweep and bounded reap; a still-pending leader transfers to the background collector | both |
 | Cleanup that fails or cannot be verified | Cleanup stays bounded. `Outcome::swept` is false when an outcome is returned; if a required exit status is missing, the run returns `Error::Spawn` | new |
 
-On the normal return path, the readers drain for up to 2 s after the sweep attempt
-and bounded reap, before the run releases its signal hold. A collector-owned leader
-can outlive that run boundary while the collector retries the wait without signalling.
+On the normal return path for a spawned child, the readers drain for up to 2 s after
+the sweep attempt and bounded reap, before the run releases its signal hold. A
+pre-spawn interruption or error can release an acquired hold without a child to sweep
+or reap. A collector-owned leader can outlive that run boundary while the collector
+retries the wait without signalling.
 
 orbit-office's Linux `/proc` scan after a kill is left out. What it guarded is "nothing still holds the pipes when the call returns", and the readers reaching end of file show that on both platforms; `complete: false` reports when they did not.
 

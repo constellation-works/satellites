@@ -63,10 +63,12 @@ impl State {
 }
 
 /// The first live run installs the handlers. The last restores the actions
-/// and sends the held signal again after every run has attempted its final
-/// group sweep and bounded leader reap, and drained output on the normal path.
-/// A leader still pending after the reap wait has transferred to the
-/// background collector and may outlive this signal-hold boundary.
+/// and sends the held signal again after runs that spawned a child have
+/// attempted their final group sweep and bounded leader reap, and drained
+/// output on the normal path. A pre-spawn interruption or error releases any
+/// acquired hold without a child to sweep or reap. A leader still pending after
+/// the reap wait has transferred to the background collector and may outlive
+/// this signal-hold boundary.
 pub(super) struct Hold {
     active: bool,
 }
