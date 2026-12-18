@@ -2,7 +2,7 @@
 title: cw-supervise — Decisions
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-16
+updated_date: 2026-12-18
 status: Accepted
 feature: cw-supervise
 doc_role: decisions
@@ -11,7 +11,7 @@ summary: The choices behind cw-supervise - a small crate rather than a port of O
 
 # cw-supervise — Decisions
 
-The operator approved the first five entries in the umbrella's scope on 2026-11-21, each with a recommendation, and the last three are decisions that scope recorded as made in its own text. All are built. This file summarises each choice and its reason; the questions as put, the recommendations and the operator's own words stay in the umbrella scope (`docs/design/cw-supervise/1_scope.md`, section "Settled by Daniel", constellation repository, pinned at `0651d3d`) and are not copied here. The [design](2_design.md) says what the code does. The later choices about held stop signals are in [supervise-parent-signal](../supervise-parent-signal/4_decisions.md).
+The operator approved the first five entries in the umbrella's scope on 2026-11-21, each with a recommendation, and the next three are decisions that scope recorded as made in its own text. All are built. This file summarises each choice and its reason; the questions as put, the recommendations and the operator's own words stay in the umbrella scope (`docs/design/cw-supervise/1_scope.md`, section "Settled by Daniel", constellation repository, pinned at `0651d3d`) and are not copied here. The [design](2_design.md) says what the code does. The later choices about held stop signals are in [supervise-parent-signal](../supervise-parent-signal/4_decisions.md).
 
 ## A small crate, not a port of Orbit's supervisor
 
@@ -89,3 +89,13 @@ The crate sets the process group and the stdio on the caller's command. scribe's
 ### Decision
 
 `env::allow` is mechanism with no list of its own. The seven hand-written lists shared only `PATH` and `HOME`, and which names a child gets is each tool's decision under [STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10 and §R11.
+
+## Late leader collection
+
+### Decision
+
+Waive only the before-return timing in STD-03@3 §R13 for cw-supervise leaders still pending after the bounded final wait. The guard attempts the group and leader sweep before returning on every path. It waits up to two seconds after the final kill attempt and always tries a nonblocking reap unless collection elsewhere is known. When that wait yields neither status nor `ECHILD`, the caller may return before collection. This includes an inconclusive wait error. The separate reader drain retains its own two-second bound.
+
+### Consequences
+
+STD-03@3 §R22 rules out waiting indefinitely for a delayed or refused kill. One shared worker retains and polls each late child until collection, `ECHILD` or supervisor process exit. It never signals. Reserving one of 64 slots before spawning bounds both outstanding ownership and scan work, even when no child exits. This ceiling suits command-line callers and avoids a new thread per timeout. A full pool refuses the run before spawn. Pending cleanup cannot yield a verified sweep or a clean exit.

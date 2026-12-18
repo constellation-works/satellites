@@ -17,8 +17,9 @@ use std::io;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The child could not be started, its supervision could not be set up
-    /// (signal handling, pipes or threads), or its exit status could not
-    /// be collected because the leader was reaped elsewhere.
+    /// (signal handling, pipes, threads or collector capacity), or a
+    /// required exit status could not be collected. Exhausting the 64
+    /// reservations returns [`io::ErrorKind::WouldBlock`] before spawn.
     ///
     /// `source.kind()` tells "not installed" ([`io::ErrorKind::NotFound`])
     /// from "not allowed" or any other failure.

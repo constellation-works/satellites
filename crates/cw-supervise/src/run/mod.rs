@@ -141,15 +141,17 @@ impl Run {
     }
 
     /// Start the child and supervise it to the end, including the sweep,
-    /// reap and drain. If a stop signal is already held, return
+    /// bounded reap and drain. A shared collector retains late leaders
+    /// (see [`Outcome::swept`]). If a stop signal is already held, return
     /// [`End::Interrupted`] without starting a child.
     ///
     /// # Errors
     ///
     /// [`Error::Spawn`], keeping the program and the operating-system error,
     /// when the child or its supervision could not be started (including
-    /// signal handling, pipes and threads), or when its exit status could
-    /// not be collected because it was reaped elsewhere. A group that was
+    /// signal handling, pipes, threads and collector capacity), or when
+    /// a required exit status could not be collected. A full collector
+    /// returns [`std::io::ErrorKind::WouldBlock`] before spawn. A group that was
     /// started is swept before returning the error.
     /// [`Error::Unsupported`] on a platform other than Linux and macOS.
     pub fn run(self) -> Result<Outcome, Error> {

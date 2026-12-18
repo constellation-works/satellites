@@ -10,6 +10,12 @@ decision = "docs/design/audit-host-identity/4_decisions.md"
 kind = "waiver"
 scope = "cw-app audit host identity on Windows only"
 
+[[adopt.deviation]]
+rule = "STD-03@3 §R13"
+decision = "docs/design/cw-supervise/4_decisions.md"
+kind = "waiver"
+scope = "cw-supervise before-return reap timing only for leaders still pending after the bounded final wait"
+
 [[adopt.declined]]
 standard = "STD-01"
 version = 6

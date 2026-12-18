@@ -76,9 +76,15 @@ environment. The crate ships no list of names.
   the run returns, until it closes the pipe. The crate is sized for command-line tools.
 - The grace after `SIGTERM` ends as soon as the leader exits, deliberately, as the design
   decided.
-- When cleanup fails or cannot be verified, the run returns with `Outcome::swept` false
-  rather than waiting without bound; a leader left unreaped then stays a zombie until the
-  caller exits. On macOS a group signal refused with `EPERM` after the leader exits counts
+- Before spawn, each run reserves one of 64 slots shared with late children.
+  Exhaustion returns `Error::Spawn` with `WouldBlock`. One worker serves the process
+  lifetime. Failure to start that worker prevents this and future spawns.
+- After attempting `SIGKILL`, the guard waits up to 2 s and tries a nonblocking
+  reap even after a missed exit probe. On normal return, error or unwind the worker
+  retains any pending child and polls without signalling until collection or process
+  exit. A stalled child keeps its slot. Unverified cleanup leaves `Outcome::swept`
+  false. A missing required status returns `Error::Spawn`.
+- On macOS a group signal refused with `EPERM` after the leader exits counts
   as swept only when a group snapshot confirms the unreaped leader was its sole member
   and the reap succeeds. If another member appears or the probe cannot confirm membership,
   `swept` remains false. A successful group signal can leave members alive that the
