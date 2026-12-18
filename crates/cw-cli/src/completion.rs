@@ -66,6 +66,12 @@ fn visible_tree(command: &Command) -> Command {
     if let Some(about) = command.get_about() {
         visible = visible.about(about.clone());
     }
+    if let Some(version) = command.get_version() {
+        visible = visible.version(version.to_owned());
+    }
+    if let Some(version) = command.get_long_version() {
+        visible = visible.long_version(version.to_owned());
+    }
     for alias in command.get_visible_aliases() {
         visible = visible.visible_alias(alias.to_owned());
     }

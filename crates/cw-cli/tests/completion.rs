@@ -12,6 +12,12 @@ fn cli() -> Command {
                 .global(true)
                 .action(ArgAction::SetTrue),
         )
+        .arg(
+            Arg::new("private")
+                .long("private-flag")
+                .hide(true)
+                .action(ArgAction::SetTrue),
+        )
         .subcommand(
             Command::new("list").about("List notes").arg(
                 Arg::new("order")
@@ -25,31 +31,52 @@ fn cli() -> Command {
 
 #[test]
 fn generates_each_shell_from_the_real_tree() -> Result<(), Box<dyn std::error::Error>> {
-    for shell in ["bash", "zsh", "fish"] {
-        let command = cli();
-        let matches = command
-            .clone()
-            .try_get_matches_from(["notes", "completions", shell])?;
-        let terminal = Terminal::decide(
-            &Env::from_vars([] as [(&str, &str); 0]),
-            "notes",
-            Probe::piped(),
-            Some(Format::Json),
-        );
-        let mut sink = Sink::new(terminal, Vec::new(), Vec::new());
-        assert!(completion::handle(&matches, &command, &mut sink));
-        sink.finish()?;
-        let (output, errors) = sink.into_parts();
-        let script = String::from_utf8(output)?;
-        assert!(!script.is_empty() && script.contains("notes"), "{shell}");
-        for visible in ["list", "verbose", "newest", "oldest"] {
-            assert!(script.contains(visible), "{shell}: missing {visible}");
+    for command in [
+        cli().version("0.6.0").mut_subcommand("list", |child| {
+            child.version("1.0.0").disable_version_flag(true).arg(
+                Arg::new("list-version")
+                    .long("list-version")
+                    .action(ArgAction::Version),
+            )
+        }),
+        cli(),
+        cli().version("0.6.0").disable_version_flag(true),
+    ] {
+        for shell in ["bash", "zsh", "fish"] {
+            let matches = command
+                .clone()
+                .try_get_matches_from(["notes", "completions", shell])?;
+            let terminal = Terminal::decide(
+                &Env::from_vars([] as [(&str, &str); 0]),
+                "notes",
+                Probe::piped(),
+                Some(Format::Json),
+            );
+            let mut sink = Sink::new(terminal, Vec::new(), Vec::new());
+            assert!(completion::handle(&matches, &command, &mut sink));
+            sink.finish()?;
+            let (output, errors) = sink.into_parts();
+            let script = String::from_utf8(output)?;
+            assert!(!script.is_empty() && script.contains("notes"), "{shell}");
+            for visible in ["list", "verbose", "newest", "oldest"] {
+                assert!(script.contains(visible), "{shell}: missing {visible}");
+            }
+            assert!(
+                !script.contains("secret"),
+                "{shell}: hidden command exposed"
+            );
+            assert!(errors.is_empty());
+            assert!(!script.contains("private-flag"), "{shell}");
+            if command.get_version().is_some() && !command.is_disable_version_flag_set() {
+                assert!(
+                    script.replace("list-version", "").contains("version"),
+                    "{shell}"
+                );
+                assert!(script.contains("list-version"), "{shell}");
+            } else {
+                assert!(!script.contains("version"), "{shell}");
+            }
         }
-        assert!(
-            !script.contains("secret"),
-            "{shell}: hidden command exposed"
-        );
-        assert!(errors.is_empty());
     }
     Ok(())
 }
