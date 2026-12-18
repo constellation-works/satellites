@@ -19,6 +19,9 @@ thread_local! {
 
 const LIMIT: Duration = Duration::from_secs(5);
 
+// `/bin/true` is absent on macOS; this path exists on both Linux and macOS.
+const TRUE: &str = "/usr/bin/true";
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_refused_group_signal_with_a_live_descendant_is_unswept() -> io::Result<()> {
@@ -58,7 +61,7 @@ fn pid(group: &Group) -> io::Result<Pid> {
 
 #[test]
 fn missed_exit_still_collects_waitable_leader() -> io::Result<()> {
-    let mut group = fixture("/bin/true", &[])?;
+    let mut group = fixture(TRUE, &[])?;
     let pid = pid(&group)?;
     assert!(group.wait_for_leader(Instant::now() + LIMIT));
     group.miss_exit = true;
@@ -81,7 +84,7 @@ fn missed_exit_still_collects_waitable_leader() -> io::Result<()> {
 
 #[test]
 fn external_collection_disarms_signals() -> io::Result<()> {
-    let mut group = fixture("/bin/true", &[])?;
+    let mut group = fixture(TRUE, &[])?;
     assert!(group.wait_for_leader(Instant::now() + LIMIT));
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
     assert!(waitid(WaitId::Pid(pid(&group)?), options)?.is_some());
@@ -143,7 +146,7 @@ fn stalled_leader_keeps_capacity_without_blocking_other_exits() -> io::Result<()
         Err(io::Error::other("injected setup failure"))
     }
     assert!(fail_setup(second).is_err());
-    let run = || Run::new(Command::new("/bin/true"), LIMIT).run();
+    let run = || Run::new(Command::new(TRUE), LIMIT).run();
     assert!(matches!(run(), Err(Error::Spawn { source, .. })
         if source.kind() == io::ErrorKind::WouldBlock));
     assert!(started.elapsed() < LIMIT);
