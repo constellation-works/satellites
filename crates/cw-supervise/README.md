@@ -40,7 +40,8 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
   working directory and inherited descriptors stay the caller's; nothing is closed.
 - **When the watcher sees a deadline or held stop signal**, it attempts `SIGTERM` followed by
   `SIGCONT`, waits up to the grace (ending early once the leader exits), then attempts
-  a `SIGKILL` sweep followed by a bounded leader wait and nonblocking reap.
+  a `SIGKILL` sweep followed by a bounded leader wait and, unless `ECHILD`
+  already showed the leader was reaped elsewhere, a nonblocking reap.
 - **The supervisor holds default stop signals.** During a run, `SIGINT`, `SIGTERM`
   and `SIGHUP` with default actions are recorded. A signal already recorded at a
   pre-spawn check prevents that run from starting a child. A signal recorded after the
@@ -57,7 +58,8 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
   collector and can outlive this boundary. If the process continues and the run returns an
   interrupted outcome, the caller should treat it as failed without retrying.
 - **Every spawned child gets a final sweep attempt**, a clean exit included: `SIGKILL`
-  to the group while its leader is unreaped, then a wait of at most 2 s and a
+  to the group while its leader is unreaped, then a wait of at most 2 s and,
+  unless `ECHILD` already showed the leader was reaped elsewhere, a
   nonblocking reap. No group signal is sent after the reap. A pending leader transfers
   to the background collector, which retries collection without signalling. For a
   returned outcome for a spawned child, `Outcome::swept` is true when the final `SIGKILL`
@@ -97,12 +99,14 @@ environment. The crate ships no list of names.
   the run returns, until it closes the pipe. The crate is sized for command-line tools.
 - The grace after `SIGTERM` waits at most the configured duration and ends early when
   the leader exits. The run then attempts the final `SIGKILL` sweep, waits up to 2 s for
-  the leader and tries a nonblocking reap; `Outcome::swept` reports whether cleanup was
+  the leader and, unless `ECHILD` already showed the leader was reaped elsewhere,
+  tries a nonblocking reap; `Outcome::swept` reports whether cleanup was
   verified.
 - Before spawn, each run reserves one of 64 slots shared with late children.
   Exhaustion returns `Error::Spawn` with `WouldBlock`. One worker serves the process
   lifetime. Failure to start that worker prevents this and future spawns.
-- After attempting `SIGKILL`, the guard waits up to 2 s and tries a nonblocking
+- After attempting `SIGKILL`, the guard waits up to 2 s and, unless `ECHILD`
+  already showed the leader was reaped elsewhere, tries a nonblocking
   reap even after a missed exit probe. On normal return, error or unwind the worker
   retains any pending child and polls without signalling until collection or process
   exit. A stalled child keeps its slot. Unverified cleanup leaves `Outcome::swept`

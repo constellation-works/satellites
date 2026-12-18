@@ -137,7 +137,8 @@ impl Run {
     /// How long the group has between the polite stop and the final `SIGKILL`
     /// sweep at the deadline or on a held stop signal. The wait ends when the
     /// leader exits or the grace expires; the run then attempts the sweep and
-    /// waits up to 2 s for the leader before a nonblocking reap. Check
+    /// waits up to 2 s for the leader before a nonblocking reap, unless
+    /// `ECHILD` already showed the leader was reaped elsewhere. Check
     /// [`Outcome::swept`] to verify cleanup. A grace, like a deadline, longer
     /// than about ten years is treated as ten years.
     pub fn grace(mut self, grace: Duration) -> Self {

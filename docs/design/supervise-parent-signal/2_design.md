@@ -33,7 +33,7 @@ A program need not ask for any of this. There is no switch to turn it off: a pro
 When the watch loop sees a held signal:
 
 1. The watch loop sees the held signal. The supervisor attempts the polite stop on the group (section 4), then waits up to the grace, ending early if the leader exits.
-2. The supervisor attempts a final `SIGKILL` sweep and waits up to 2 s for the leader, then makes a nonblocking reap attempt. If the leader is still pending, its `Child` handle is transferred to the shared collector, which polls for exit without sending further signals. `Outcome::swept` records whether the final sweep condition was met (section 3).
+2. The supervisor attempts a final `SIGKILL` sweep and waits up to 2 s for the leader, then, unless `ECHILD` already showed the leader was reaped elsewhere, makes a nonblocking reap attempt. If the leader is still pending, its `Child` handle is transferred to the shared collector, which polls for exit without sending further signals. `Outcome::swept` records whether the final sweep condition was met (section 3).
 3. Output readers drain for up to 2 s. Only after this drain does the run finish its signal hold. When the last run finishes, the supervisor restores the previous signal actions and sends the recorded signal to its own process (section 1).
 4. If the supervising process continues (for example, because another run remains live or the signal is blocked), `run` returns `End::Interrupted` with the captured output. That outcome reports why the run stopped, not whether cleanup was verified. At the last-run boundary the signal can be re-delivered before the collector has reaped a pending leader; if the default action ends the supervising process, `run` does not return and collection ends with the process.
 

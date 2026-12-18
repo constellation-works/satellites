@@ -45,7 +45,8 @@
 //! - **When the watcher sees a deadline or held stop signal** it attempts
 //!   `SIGTERM` followed by `SIGCONT`, waits up to the grace (ending early once
 //!   the leader exits), then attempts a `SIGKILL` sweep followed by a bounded
-//!   leader wait and nonblocking reap.
+//!   leader wait and, unless `ECHILD` already showed the leader was reaped
+//!   elsewhere, a nonblocking reap.
 //! - **The supervisor holds default stop signals.** During a run,
 //!   `SIGINT`, `SIGTERM` and `SIGHUP` with default actions are recorded. A
 //!   signal already recorded at a pre-spawn check prevents that run from
@@ -66,7 +67,8 @@
 //!   should treat it as failed without retrying.
 //! - **Every spawned child gets a final sweep attempt**, a clean exit
 //!   included: `SIGKILL` to the group while its leader is unreaped, then a
-//!   bounded wait and nonblocking reap. No group signal is sent after the
+//!   bounded wait and, unless `ECHILD` already showed the leader was reaped
+//!   elsewhere, a nonblocking reap. No group signal is sent after the
 //!   reap, so a reused process id is never hit. A drop guard attempts the same
 //!   sweep and bounded reap on a panic or an early return. For a returned
 //!   outcome for a spawned child, [`Outcome::swept`] is true when the final
@@ -98,14 +100,16 @@
 //!   thread and a descriptor per escaped pipe.
 //! - The grace after `SIGTERM` waits at most the configured duration and ends
 //!   early when the leader exits. The run then attempts a final `SIGKILL`
-//!   sweep, waits up to 2 s for the leader and tries a nonblocking reap;
+//!   sweep, waits up to 2 s for the leader and, unless `ECHILD` already
+//!   showed the leader was reaped elsewhere, tries a nonblocking reap;
 //!   [`Outcome::swept`] reports whether cleanup was verified.
 //! - Each run reserves one of 64 slots before spawn. A full pool fails
 //!   with [`Error::Spawn`] ([`std::io::ErrorKind::WouldBlock`]). One worker
 //!   serves the process lifetime. If startup fails, supervision stays
 //!   unavailable for this process.
-//! - After the final `SIGKILL` attempt the caller waits up to 2 s and
-//!   tries a nonblocking reap even if the exit probe missed. The worker
+//! - After the final `SIGKILL` attempt the caller waits up to 2 s and,
+//!   unless `ECHILD` already showed the leader was reaped elsewhere, tries
+//!   a nonblocking reap even if the exit probe missed. The worker
 //!   retains pending children and polls without signalling until collection
 //!   or process exit. Each stalled child keeps its slot. Unverified cleanup
 //!   leaves [`Outcome::swept`] false. A missing required status fails the run
