@@ -19,12 +19,13 @@ fn report(out: &mut impl std::io::Write, label: &str, outcome: &Outcome) -> std:
     let end = match &outcome.end {
         End::Exited(status) => format!("exited ({status})"),
         End::TimedOut => String::from("timed out"),
-        End::OutputLimit => String::from("stopped at the output cap"),
+        End::OutputLimit => String::from("output cap reached"),
         End::Interrupted(signal) => format!("interrupted by {}", signal.name()),
     };
     writeln!(
         out,
-        "{label}: {end}; stdout {} bytes{}, stderr {:?}",
+        "{label}: {end}; cleanup verified: {}; stdout {} bytes{}, stderr {:?}",
+        outcome.swept,
         outcome.stdout.bytes.len(),
         if outcome.stdout.truncated {
             " (truncated)"

@@ -31,7 +31,7 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
 | `End` | `Exited(ExitStatus)`, `TimedOut`, `OutputLimit` or `Interrupted(StopSignal)` |
 | `StopSignal` | `Interrupt` (`SIGINT`), `Terminate` (`SIGTERM`) or `Hangup` (`SIGHUP`) |
 | `Captured` | `bytes`, `truncated` (more than the cap was written), `complete` (read to its end) |
-| `Cap` | `truncate(n)`: keep `n` bytes, drain the rest; `kill(n)`: keep `n` bytes, stop the group |
+| `Cap` | `truncate(n)`: keep `n` bytes, drain the rest; `kill(n)`: keep `n` bytes and request a final group sweep; check `Outcome::swept` to verify cleanup |
 
 ## Guarantees
 
@@ -95,8 +95,10 @@ environment. The crate ships no list of names.
   caller's action.
 - Such a descendant can keep a reader (or stdin writer) thread blocked, with its pipe, after
   the run returns, until it closes the pipe. The crate is sized for command-line tools.
-- The grace after `SIGTERM` ends as soon as the leader exits, deliberately, as the design
-  decided.
+- The grace after `SIGTERM` waits at most the configured duration and ends early when
+  the leader exits. The run then attempts the final `SIGKILL` sweep, waits up to 2 s for
+  the leader and tries a nonblocking reap; `Outcome::swept` reports whether cleanup was
+  verified.
 - Before spawn, each run reserves one of 64 slots shared with late children.
   Exhaustion returns `Error::Spawn` with `WouldBlock`. One worker serves the process
   lifetime. Failure to start that worker prevents this and future spawns.

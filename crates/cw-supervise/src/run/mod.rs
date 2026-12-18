@@ -11,10 +11,13 @@
 //! command.arg("-u");
 //! let outcome = Run::new(command, Duration::from_secs(10)) // the deadline is required
 //!     .stdin("b\na\nb\n")                                  // default: none, the child reads EOF
-//!     .stdout(Cap::kill(1 << 20))                          // stop the group past 1 MiB
+//!     .stdout(Cap::kill(1 << 20))                          // request a group sweep past 1 MiB
 //!     .grace(Duration::from_millis(500))                   // default 1 s
 //!     .run()?;
 //! assert_eq!(outcome.stdout.bytes, b"a\nb\n");
+//! if !outcome.swept {
+//!     eprintln!("group cleanup was not verified");
+//! }
 //! # Ok(())
 //! # }
 //! ```
@@ -131,10 +134,12 @@ impl Run {
         self
     }
 
-    /// How long the group has between the polite stop and `SIGKILL` at
-    /// the deadline or on a held stop signal. The wait ends early when the
-    /// leader exits, and a `SIGKILL` sweep is attempted either way. A grace,
-    /// like a deadline, longer than about ten years is treated as ten years.
+    /// How long the group has between the polite stop and the final `SIGKILL`
+    /// sweep at the deadline or on a held stop signal. The wait ends when the
+    /// leader exits or the grace expires; the run then attempts the sweep and
+    /// waits up to 2 s for the leader before a nonblocking reap. Check
+    /// [`Outcome::swept`] to verify cleanup. A grace, like a deadline, longer
+    /// than about ten years is treated as ten years.
     pub fn grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
         self
