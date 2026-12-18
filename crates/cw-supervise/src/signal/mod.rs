@@ -63,7 +63,10 @@ impl State {
 }
 
 /// The first live run installs the handlers. The last restores the actions
-/// and sends the held signal again, after all supervised groups are swept.
+/// and sends the held signal again after every run has attempted its final
+/// group sweep and bounded leader reap, and drained output on the normal path.
+/// A leader still pending after the reap wait has transferred to the
+/// background collector and may outlive this signal-hold boundary.
 pub(super) struct Hold {
     active: bool,
 }

@@ -14,9 +14,10 @@ pub struct Outcome {
     /// What the child wrote to stderr; empty and complete when the run was
     /// [`combined`](crate::Run::combined).
     pub stderr: Captured,
-    /// The leader was reaped and the final `SIGKILL` reached the group or
-    /// no live members were found. Also `true` if a held signal prevented
-    /// the child from starting.
+    /// For a spawned child, the final `SIGKILL` reached the group or no live
+    /// members were found, and the leader was reaped. This is the verification
+    /// result of the cleanup attempt, not a record that cleanup was attempted.
+    /// Also `true` if a held signal prevented the child from starting.
     ///
     /// `false` when cleanup failed or could not be verified: the group
     /// signal was refused (the leader left the group while alive, or a

@@ -1,8 +1,8 @@
 # cw-supervise
 
 Run a child process within bounds: in its own process group, with a required deadline,
-a polite stop at the deadline or when the watcher sees a held signal, a final group
-sweep attempt for a spawned child, and capped output.
+a polite stop at the deadline or when the watcher sees a held signal, a final group-sweep
+attempt and bounded leader reap for a spawned child, and capped output.
 Runs synchronously on standard-library threads. The crate uses `libc` for POSIX signal
 actions and masks in `src/signal/` and for macOS group membership in `src/run/group/darwin.rs`.
 
@@ -27,7 +27,7 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
 
 | Type | Holds |
 |---|---|
-| `Outcome` | `end`, the `stdout` and `stderr` captures, and `swept` (the group was swept and the leader reaped, or no child started) |
+| `Outcome` | `end`, the `stdout` and `stderr` captures, and `swept` (verified group cleanup and leader reap, or no child started) |
 | `End` | `Exited(ExitStatus)`, `TimedOut`, `OutputLimit` or `Interrupted(StopSignal)` |
 | `StopSignal` | `Interrupt` (`SIGINT`), `Terminate` (`SIGTERM`) or `Hangup` (`SIGHUP`) |
 | `Captured` | `bytes`, `truncated` (more than the cap was written), `complete` (read to its end) |
@@ -40,22 +40,32 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
   working directory and inherited descriptors stay the caller's; nothing is closed.
 - **When the watcher sees a deadline or held stop signal**, it attempts `SIGTERM` followed by
   `SIGCONT`, waits up to the grace (ending early once the leader exits), then attempts
-  a `SIGKILL` sweep and bounded reap.
+  a `SIGKILL` sweep followed by a bounded leader wait and nonblocking reap.
 - **The supervisor holds default stop signals.** During a run, `SIGINT`, `SIGTERM`
   and `SIGHUP` with default actions are recorded. A signal already recorded at a
-  pre-spawn check prevents that run from starting a child. When the last run finishes,
+  pre-spawn check prevents that run from starting a child. A held signal stops every live
+  run and prevents new runs from starting children. Each run releases its hold after
+  its final group-sweep attempt and bounded leader reap; on the normal path it also
+  drains output for up to 2 s before release. When the last live run releases its hold,
   the supervisor restores the previous actions and sends the recorded signal to its
-  own process. If the process continues and the run returns an interrupted outcome,
-  the caller should treat it as failed without retrying. A signal first noticed after
-  the watcher finishes can change an exit or output-limit result to `Interrupted`
+  own process. A leader still pending after the reap wait has moved to the background
+  collector and can outlive this boundary. If the process continues and the run returns an
+  interrupted outcome, the caller should treat it as failed without retrying. A signal first
+  noticed after the watcher finishes can change an exit or output-limit result to `Interrupted`
   without a polite stop; a timeout already triggered one.
-- **Every spawned group gets a sweep attempt**, a clean exit included: `SIGKILL` to the group
-  while its leader is unreaped, then the reap, waited for at most 2 s. No signal is sent
-  after the reap. A drop guard does the same on a panic or an early return.
-- **Output is never lost silently.** After the sweep the readers get up to 2 s. A pipe still
-  held then (by a process that left the group) is returned with what was read and
-  `complete: false`. The held pipe does not change `End`, so `End::Exited` still carries the
-  real status. An interrupted read is retried.
+- **Every spawned child gets a final sweep attempt**, a clean exit included: `SIGKILL`
+  to the group while its leader is unreaped, then a wait of at most 2 s and a
+  nonblocking reap. No group signal is sent after the reap. A pending leader transfers
+  to the background collector, which retries collection without signalling. For a
+  returned outcome, `Outcome::swept` is true only when the group cleanup was verified
+  and the leader was reaped; it is false when cleanup could not be verified. Later
+  collection does not change it. A drop guard attempts the same sweep and bounded reap
+  on a panic or an early return.
+- **Output is never lost silently.** After the sweep attempt and bounded reap, the
+  normal path gives the readers up to 2 s to reach end of file. A pipe still held then
+  (for example, by a process that left the group) is returned with what was read and
+  `complete: false`. The held pipe does not change `End`, so `End::Exited` still carries
+  the real status. An interrupted read is retried.
 - **Failures to start or supervise a child** carry the program and an `io::Error`,
   so "not installed" (`ErrorKind::NotFound`) is distinguishable. A timeout, an
   output overflow and an interruption are outcomes.
@@ -72,6 +82,10 @@ environment. The crate ships no list of names.
 - A descendant that calls `setsid` or daemonizes is not swept. A stopped member of
   the group is continued during the polite stop so it can act on the pending
   `SIGTERM`. A running member can observe `SIGCONT` if it handles that signal.
+- If the leader is still pending after the bounded reap wait, the run transfers it
+  to the shared collector. That leader may be reaped after the run and signal-hold
+  boundary; the collector never signals it, and its later collection cannot change
+  `Outcome::swept`.
 - `SIGKILL`, a crash or the default action of `SIGQUIT` can end the supervising
   process before it cleans up. Ignored signals and custom handlers keep the
   caller's action.
