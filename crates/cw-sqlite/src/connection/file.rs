@@ -1,5 +1,6 @@
 //! The database file and its WAL-mode companions.
 
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -93,25 +94,29 @@ pub(crate) fn create_if_missing(path: &Path) -> Result<()> {
     }
 }
 
-/// Whether the `-wal` beside the database at `path` exists and is not
-/// empty, so it may hold committed pages the main file does not. Looked at
-/// by name, without opening it.
+/// The entry at `path` by name, not following a link; `None` when absent.
 #[expect(
     clippy::disallowed_methods,
-    reason = "looks at the -wal by name, without opening it, to see whether it holds committed \
-        pages"
+    reason = "looks at a file by name, without opening it, so a link is seen as the link and \
+        nothing is created or locked"
 )]
-pub(crate) fn wal_has_content(path: &Path) -> Result<bool> {
-    let wal = sidecar(path, "-wal");
-    match std::fs::symlink_metadata(&wal) {
-        Ok(meta) => Ok(meta.len() > 0),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+pub(super) fn stat(path: &Path) -> Result<Option<Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::File(cw_fs::Error::Io {
             action: "inspect",
-            path: wal,
+            path: path.to_path_buf(),
             source,
         })),
     }
+}
+
+/// Whether the `-wal` beside the database at `path` exists and is not
+/// empty, so it may hold committed pages the main file does not. Looked at
+/// by name, without opening it.
+pub(crate) fn wal_has_content(path: &Path) -> Result<bool> {
+    Ok(stat(&sidecar(path, "-wal"))?.is_some_and(|meta| meta.len() > 0))
 }
 
 /// The suffixes (`-wal`, `-shm`) of the companions beside the database at
@@ -120,25 +125,11 @@ pub(crate) fn wal_has_content(path: &Path) -> Result<bool> {
 /// database in a directory this process can write. `path` is the resolved
 /// database path; the caller names the suffixes beside the path it was given,
 /// which can spell the directory differently.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "looks at the -wal and -shm by name, without opening them, so a strict read can \
-        refuse to create them"
-)]
 pub(crate) fn missing_sidecars(path: &Path) -> Result<Vec<&'static str>> {
     let mut missing = Vec::new();
     for suffix in ["-wal", "-shm"] {
-        let file = sidecar(path, suffix);
-        match std::fs::symlink_metadata(&file) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(suffix),
-            Err(source) => {
-                return Err(Error::File(cw_fs::Error::Io {
-                    action: "inspect",
-                    path: file,
-                    source,
-                }));
-            }
+        if stat(&sidecar(path, suffix))?.is_none() {
+            missing.push(suffix);
         }
     }
     Ok(missing)
