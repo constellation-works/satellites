@@ -219,12 +219,15 @@ pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let spec = libc::timespec {
-                tv_sec: libc::time_t::try_from(remaining.as_secs()).unwrap_or(libc::time_t::MAX),
-                // `subsec_nanos` is below 1_000_000_000, so it fits in
-                // both 32-bit and 64-bit `tv_nsec` fields, including x32.
-                tv_nsec: remaining.subsec_nanos() as _,
-            };
+            // `timespec` gains a private `__pad0` on 32-bit musl time64
+            // (`musl32_time64`), so it cannot be built with struct-literal
+            // syntax there. Zero it and assign the public fields instead.
+            let mut spec: libc::timespec =
+                unsafe { MaybeUninit::<libc::timespec>::zeroed().assume_init() };
+            spec.tv_sec = libc::time_t::try_from(remaining.as_secs()).unwrap_or(libc::time_t::MAX);
+            // `subsec_nanos` is below 1_000_000_000, so it fits in
+            // both 32-bit and 64-bit `tv_nsec` fields, including x32.
+            spec.tv_nsec = remaining.subsec_nanos() as _;
             // SAFETY: `mask` and `spec` are initialized for this call; info is null.
             let received = unsafe {
                 libc::sigtimedwait(ptr::from_ref(&mask), ptr::null_mut(), ptr::from_ref(&spec))
