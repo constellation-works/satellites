@@ -78,4 +78,4 @@ Adoption is each tool's own record and task; this repository does not track whic
 
 - **A public crate carries semver from its first release.** The surface is one builder, a few result types and one helper. Releases are the operator's.
 - **A security-relevant behaviour moves on adoption.** Each adoption proves, by the tool's existing tests plus the crate's, that a timed-out child and its descendants are gone and that no variable outside the list reaches the child.
-- **Truncate keeps a child running to its deadline.** A caller that wants the run to report an output-limit end when the cap is crossed chooses `Cap::kill`; it requests a final group sweep, whose cleanup result is available as `Outcome::swept`.
+- **Truncate keeps a child running to its deadline.** A caller that wants the run to report an output-limit end when the cap is crossed chooses `Cap::kill`; it requests a final group sweep, whose cleanup result is available as `Outcome::swept`. A cap crossed while a timed-out run is being cleaned up does not change the result: it stays `TimedOut`, with the capped, truncated prefix.

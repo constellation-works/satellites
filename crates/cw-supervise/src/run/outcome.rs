@@ -48,9 +48,11 @@ pub enum End {
     TimedOut,
     /// A stream under [`Cap::kill`](crate::Cap::kill) passed its cap. The
     /// final sweep is attempted, but stopping the group is not guaranteed.
-    /// A held stop signal observed before the outcome is selected takes
-    /// precedence and produces [`Interrupted`](Self::Interrupted). See
-    /// [`Outcome::swept`] for the cleanup verification result.
+    /// A deadline the watcher selected first keeps [`TimedOut`](Self::TimedOut)
+    /// even if the cap is crossed during its cleanup. A held stop signal
+    /// observed before the outcome is selected takes precedence and produces
+    /// [`Interrupted`](Self::Interrupted). See [`Outcome::swept`] for the
+    /// cleanup verification result.
     OutputLimit,
     /// The supervising process received a held stop signal. The watcher may
     /// have triggered a polite stop, the signal may have been noticed during

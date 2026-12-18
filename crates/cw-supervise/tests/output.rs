@@ -88,6 +88,30 @@ fn kill_on_stderr_stops_the_group_and_keeps_the_prefix() -> TestResult {
 }
 
 #[test]
+fn kill_cap_crossed_during_timeout_cleanup_keeps_timed_out() -> TestResult {
+    // The SIGTERM trap is the only stdout writer, so output past the cap can
+    // only follow the deadline, which selects the timeout first. The one
+    // second deadline leaves the shell time to install the trap beforehand.
+    let started = Instant::now();
+    let outcome = Run::new(
+        sh("trap 'printf XY' TERM; while :; do sleep 0.05; done", &[]),
+        Duration::from_secs(1),
+    )
+    .stdout(Cap::kill(1))
+    .grace(Duration::from_millis(200))
+    .run()?;
+
+    assert!(matches!(outcome.end, End::TimedOut), "{outcome:?}");
+    assert!(prefix(&outcome.stdout, 1, b'X'), "{:?}", outcome.stdout);
+    assert!(outcome.stdout.truncated && outcome.stdout.complete);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "stopped at the grace"
+    );
+    Ok(())
+}
+
+#[test]
 fn combined_interleaves_both_streams_under_either_policy() -> TestResult {
     let both = Run::new(sh("echo out; echo err >&2; echo out2", &[]), DEADLINE)
         .combined(Cap::truncate(1 << 16))
