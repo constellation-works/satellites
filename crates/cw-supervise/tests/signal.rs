@@ -169,6 +169,18 @@ fn a_blocked_process_signal_after_run_reaches_the_caller_instead_of_the_collecto
     Ok(())
 }
 
+#[test]
+fn wait_for_reports_timeout_diagnostic_when_expected_signal_is_missing() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut helper = Helper::start_with_blocked("missing_signal", root.path(), Signal::USR1)?;
+    let status = helper.wait()?;
+    assert!(
+        status.success(),
+        "helper failed in missing_signal: {status}"
+    );
+    Ok(())
+}
+
 /// Entry point launched by Helper::start with its own signal dispositions.
 #[test]
 #[ignore = "entry point for the isolated signal test helper"]
@@ -185,6 +197,7 @@ fn signal_helper() -> TestResult {
         "pending" => already_pending(),
         "stopped" => stopped_at_deadline(),
         "after_run" => after_run(),
+        "missing_signal" => missing_signal(),
         case => Err(format!("unknown signal fixture: {case}").into()),
     }
 }
@@ -452,6 +465,10 @@ fn stopped_at_deadline() -> TestResult {
 
 fn after_run() -> TestResult {
     let baseline = thread_count()?;
+    assert!(
+        baseline >= 1,
+        "unexpected baseline thread count: {baseline}"
+    );
     fixture::set(Signal::USR1, libc::SIG_DFL)?;
     fixture::unblock(Signal::USR1)?;
     let outcome = Run::new(Command::new("/usr/bin/true"), WAIT).run()?;
@@ -471,6 +488,26 @@ fn after_run() -> TestResult {
     Ok(())
 }
 
+fn missing_signal() -> TestResult {
+    fixture::set(Signal::USR1, libc::SIG_DFL)?;
+    fixture::block(Signal::USR1)?;
+    let started = Instant::now();
+    let Err(error) = fixture::wait_for(Signal::USR1, Duration::from_millis(50)) else {
+        return Err("wait_for succeeded without a pending signal".into());
+    };
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert!(
+        error.to_string().contains("USR1"),
+        "missing signal name in diagnostic: {error}"
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "wait_for exceeded its short deadline: {:?}",
+        started.elapsed()
+    );
+    Ok(())
+}
+
 fn thread_count() -> io::Result<usize> {
     #[cfg(target_os = "linux")]
     {
@@ -478,21 +515,12 @@ fn thread_count() -> io::Result<usize> {
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(0)
+        fixture::thread_count()
     }
 }
 
 fn wait_for_idle_threads(baseline: usize) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        poll(|| Ok((thread_count()? <= baseline + 1).then_some(())))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = baseline;
-        thread::sleep(Duration::from_millis(50));
-        Ok(())
-    }
+    poll(|| Ok((thread_count()? <= baseline + 1).then_some(())))
 }
 
 fn read_pid(path: &Path) -> io::Result<Pid> {

@@ -4,9 +4,11 @@ use rustix::process::Signal;
 use std::io;
 use std::mem::MaybeUninit;
 use std::ptr;
-use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::time::Instant;
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+#[cfg(target_os = "macos")]
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::action;
 
@@ -25,6 +27,129 @@ impl Drop for MaskRestore {
                 ptr::null_mut(),
             )
         };
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ActionRestore {
+    signal: Signal,
+    previous: Option<libc::sigaction>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ActionRestore {
+    fn drop(&mut self) {
+        if let Some(previous) = self.previous {
+            let _ = action::change(self.signal, Some(&previous));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct CallerThread(libc::pthread_t);
+
+// SAFETY: `pthread_t` is an opaque thread handle passed only to `pthread_kill`
+// while the target thread stays alive in `WaitTimer`.
+#[cfg(target_os = "macos")]
+unsafe impl Send for CallerThread {}
+
+#[cfg(target_os = "macos")]
+struct WaitTimer {
+    state: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+    wake_only: libc::sigset_t,
+    wake_signal: Signal,
+    _action: ActionRestore,
+    _mask: MaskRestore,
+}
+
+#[cfg(target_os = "macos")]
+impl WaitTimer {
+    fn start(wake_signal: Signal, timeout: Duration) -> io::Result<Self> {
+        let mask_restore = block_for_spawn(wake_signal)?;
+        let current = action::change(wake_signal, None)?;
+        let previous = if current.sa_sigaction == libc::SIG_IGN {
+            let mut default = current;
+            default.sa_sigaction = libc::SIG_DFL;
+            default.sa_flags = libc::SA_RESTART;
+            action::empty_mask(&mut default.sa_mask)?;
+            Some(action::change(wake_signal, Some(&default))?)
+        } else {
+            None
+        };
+        let action_restore = ActionRestore {
+            signal: wake_signal,
+            previous,
+        };
+        let wake_only = single_set(wake_signal)?;
+        // SAFETY: `pthread_self` has no preconditions and returns this thread's handle.
+        let caller = CallerThread(unsafe { libc::pthread_self() });
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_state = Arc::clone(&state);
+        let handle = thread::Builder::new()
+            .name(String::from("cw-supervise-wait-timer"))
+            .spawn(move || {
+                let (lock, condvar) = &*worker_state;
+                let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let deadline = Instant::now() + timeout;
+                while !*done {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let (guard, result) = condvar
+                        .wait_timeout(done, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    done = guard;
+                    if result.timed_out() {
+                        break;
+                    }
+                }
+                let should_signal = !*done;
+                drop(done);
+                if should_signal {
+                    // SAFETY: `caller.0` is blocked in `sigwait` (or about to enter it) with
+                    // `wake_signal` masked, and `WaitTimer::drop` joins this thread first.
+                    let _ = unsafe { libc::pthread_kill(caller.0, wake_signal.as_raw()) };
+                }
+            })?;
+        Ok(Self {
+            state,
+            handle: Some(handle),
+            wake_only,
+            wake_signal,
+            _action: action_restore,
+            _mask: mask_restore,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for WaitTimer {
+    fn drop(&mut self) {
+        let (lock, condvar) = &*self.state;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        condvar.notify_all();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        // Drain any `wake_signal` sent to this thread before `_mask` unblocks it.
+        let mut pending = MaybeUninit::<libc::sigset_t>::zeroed();
+        // SAFETY: `pending` is writable storage for one libc signal set.
+        if unsafe { libc::sigpending(pending.as_mut_ptr()) } == 0 {
+            // SAFETY: `sigpending` initialized `pending` on success.
+            let pending = unsafe { pending.assume_init() };
+            // SAFETY: `pending` is initialized and `self.wake_signal` is valid.
+            if unsafe { libc::sigismember(ptr::from_ref(&pending), self.wake_signal.as_raw()) } == 1
+            {
+                let mut drained: libc::c_int = 0;
+                // SAFETY: `wake_only` is initialized and `drained` is writable storage.
+                let _ = unsafe {
+                    libc::sigwait(ptr::from_ref(&self.wake_only), ptr::from_mut(&mut drained))
+                };
+            }
+        }
     }
 }
 
@@ -116,26 +241,84 @@ pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
             if error.raw_os_error() == Some(libc::EINTR) && Instant::now() < deadline {
                 continue;
             }
+            if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("timed out waiting for {signal:?} within {timeout:?}"),
+                ));
+            }
             return Err(error);
         }
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = timeout;
+        let wake_signal = if signal == Signal::ALARM {
+            Signal::USR2
+        } else {
+            Signal::ALARM
+        };
+        let mut wait_set = mask;
+        add(&mut wait_set, wake_signal)?;
+        let _timer = WaitTimer::start(wake_signal, timeout)?;
         let mut received: libc::c_int = 0;
-        // SAFETY: `mask` is initialized and `received` is writable storage.
-        let error = unsafe { libc::sigwait(ptr::from_ref(&mask), ptr::from_mut(&mut received)) };
+        // SAFETY: `wait_set` is initialized and `received` is writable storage.
+        let error =
+            unsafe { libc::sigwait(ptr::from_ref(&wait_set), ptr::from_mut(&mut received)) };
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
         if received == signal.as_raw() {
             Ok(())
+        } else if received == wake_signal.as_raw() {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out waiting for {signal:?} within {timeout:?}"),
+            ))
         } else {
             Err(io::Error::other(format!(
                 "unexpected signal {received} while waiting for {signal:?}"
             )))
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn thread_count() -> io::Result<usize> {
+    let mut info = MaybeUninit::<libc::proc_taskinfo>::zeroed();
+    let Ok(size) = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()) else {
+        return Err(io::Error::other("proc_taskinfo size overflow"));
+    };
+    // SAFETY: `info` is writable storage of `size` bytes for `PROC_PIDTASKINFO`.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read <= 0 {
+        let error = io::Error::last_os_error();
+        return Err(if error.raw_os_error() == Some(0) {
+            io::Error::other("proc_pidinfo returned no bytes")
+        } else {
+            error
+        });
+    }
+    if read != size {
+        return Err(io::Error::other(format!(
+            "unexpected PROC_PIDTASKINFO size: {read} != {size}"
+        )));
+    }
+    // SAFETY: `proc_pidinfo` initialized `info` on success.
+    let info = unsafe { info.assume_init() };
+    usize::try_from(info.pti_threadnum).map_err(|_| {
+        io::Error::other(format!(
+            "negative macOS thread count: {}",
+            info.pti_threadnum
+        ))
+    })
 }
 
 fn change_mask(how: libc::c_int, signal: Signal) -> io::Result<libc::sigset_t> {
