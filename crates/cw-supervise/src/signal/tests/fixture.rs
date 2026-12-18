@@ -222,6 +222,10 @@ pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
             // `timespec` gains a private `__pad0` on 32-bit musl time64
             // (`musl32_time64`), so it cannot be built with struct-literal
             // syntax there. Zero it and assign the public fields instead.
+            // SAFETY: all-zero bits are a valid `timespec`: `tv_sec` and
+            // `tv_nsec` are integer types, and the private padding where
+            // present is libc `Padding<T>` over `MaybeUninit<T>`, for which
+            // any bit pattern (including zero) is valid.
             let mut spec: libc::timespec =
                 unsafe { MaybeUninit::<libc::timespec>::zeroed().assume_init() };
             spec.tv_sec = libc::time_t::try_from(remaining.as_secs()).unwrap_or(libc::time_t::MAX);
