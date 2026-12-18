@@ -222,8 +222,8 @@ pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
             let spec = libc::timespec {
                 tv_sec: libc::time_t::try_from(remaining.as_secs()).unwrap_or(libc::time_t::MAX),
                 // `subsec_nanos` is below 1_000_000_000, so it fits in
-                // `c_long` even where `c_long` is 32 bits (i686 GNU/Linux).
-                tv_nsec: remaining.subsec_nanos() as libc::c_long,
+                // both 32-bit and 64-bit `tv_nsec` fields, including x32.
+                tv_nsec: remaining.subsec_nanos() as _,
             };
             // SAFETY: `mask` and `spec` are initialized for this call; info is null.
             let received = unsafe {
