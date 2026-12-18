@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::group::{Group, POLL_MAX, POLL_MIN};
+use super::group::{Group, POLL_MAX, POLL_MIN, Reservation};
 use super::reader::Reader;
 use super::{Captured, End, Outcome, Output, Overflow, Run};
 use crate::signal::{self, Hold};
@@ -56,6 +56,7 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
         return Ok(interrupted_before_spawn(signal));
     }
 
+    let reservation = Reservation::new().map_err(spawn_error)?;
     command.process_group(0);
     command.stdin(if input.is_some() {
         Stdio::piped()
@@ -78,11 +79,10 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
     if let Some(signal) = signal::pending() {
         return Ok(interrupted_before_spawn(signal));
     }
-    let spawned = command.spawn();
+    let mut group = Group::new(command.spawn().map_err(spawn_error)?, reservation);
     // The command holds the parent's copy of a combined log's write end; the
     // log reaches end of file only once it is closed.
     drop(command);
-    let mut group = Group::new(spawned.map_err(spawn_error)?);
     let started = Instant::now();
 
     let (overflow_tx, overflow) = mpsc::channel();

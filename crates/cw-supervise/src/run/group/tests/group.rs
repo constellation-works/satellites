@@ -1,0 +1,186 @@
+//! Inject missing kernel reports and unavailable signals without host load.
+
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
+use std::cell::Cell;
+use std::io;
+use std::os::unix::process::CommandExt as _;
+use std::process::{ChildStdin, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::run::group::{Group, Reservation};
+use crate::{Error, Run};
+
+thread_local! {
+    // Reserve the first two slots for the capacity test, including its Run calls.
+    pub(in crate::run::group) static RANGE: Cell<(usize, usize)> = const { Cell::new((2, 64)) };
+}
+
+const LIMIT: Duration = Duration::from_secs(5);
+
+// `/bin/true` is absent on macOS; this path exists on both Linux and macOS.
+const TRUE: &str = "/usr/bin/true";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_group_signal_with_a_live_descendant_is_unswept() -> io::Result<()> {
+    let mut group = fixture("/bin/sh", &["-c", "/bin/sleep 30 & exit 0"])?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+
+    // Inject only the refusal. Probe the actual group while the leader
+    // is still unreaped. The guard can signal the group on drop.
+    assert!(!group.sweep_succeeded(Err(Errno::PERM), true));
+    Ok(())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the Group guard owns the bounded fixture"
+)]
+fn fixture(program: &str, args: &[&str]) -> io::Result<Group> {
+    let reservation = Reservation::new()?;
+    let child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    Ok(Group::new(child, reservation))
+}
+
+fn pid(group: &Group) -> io::Result<Pid> {
+    group
+        .child
+        .as_ref()
+        .map(Pid::from_child)
+        .ok_or_else(|| io::Error::other("missing child"))
+}
+
+#[test]
+fn missed_exit_still_collects_waitable_leader() -> io::Result<()> {
+    let mut group = fixture(TRUE, &[])?;
+    let pid = pid(&group)?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    group.miss_exit = true;
+    let result = group.reap();
+    assert_eq!(group.signal(Signal::TERM), Err(Errno::CHILD));
+    assert!(group.reap().is_none());
+    drop(group);
+
+    // Also clean up the zombie if the regression returns.
+    let remaining = waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
+    );
+    assert!(matches!(remaining, Err(Errno::CHILD)), "{remaining:?}");
+    assert!(
+        matches!(result.and_then(|reaped| reaped.status), Some(Ok(status)) if status.success())
+    );
+    Ok(())
+}
+
+#[test]
+fn external_collection_disarms_signals() -> io::Result<()> {
+    let mut group = fixture(TRUE, &[])?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
+    assert!(waitid(WaitId::Pid(pid(&group)?), options)?.is_some());
+    assert!(group.leader_exited());
+    assert_eq!(group.signal(Signal::TERM), Err(Errno::CHILD));
+    assert!(group.reap().is_some_and(|result| !result.swept));
+    Ok(())
+}
+
+fn pending() -> io::Result<(Group, ChildStdin)> {
+    // Closing the writer releases the child even on panic. The alarm also
+    // bounds the fixture if the writer leaks.
+    let mut group = fixture("perl", &["-e", "alarm 15; scalar <STDIN>"])?;
+    let writer = group
+        .child_mut()
+        .and_then(|child| child.stdin.take())
+        .ok_or_else(|| io::Error::other("missing input pipe"))?;
+    group.deny_kill = true;
+    group.miss_exit = true;
+    Ok((group, writer))
+}
+
+fn await_collection(pid: Pid) -> io::Result<()> {
+    let until = Instant::now() + LIMIT;
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Err(Errno::CHILD) => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(_) if Instant::now() >= until => {
+                let _ = waitid(
+                    WaitId::Pid(pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
+                );
+                return Err(io::Error::other("collector missed exit"));
+            }
+            Ok(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+#[test]
+fn stalled_leader_keeps_capacity_without_blocking_other_exits() -> io::Result<()> {
+    RANGE.set((0, 2));
+    let (mut first, release_first) = pending()?;
+    let first_pid = pid(&first)?;
+    let started = Instant::now();
+    assert!(
+        first
+            .reap()
+            .is_some_and(|result| !result.swept && result.status.is_none())
+    );
+    assert_eq!(first.signal(Signal::KILL), Err(Errno::CHILD));
+    drop(first);
+
+    let (second, release_second) = pending()?;
+    let second_pid = pid(&second)?;
+    fn fail_setup(_group: Group) -> io::Result<()> {
+        Err(io::Error::other("injected setup failure"))
+    }
+    assert!(fail_setup(second).is_err());
+    let run = || Run::new(Command::new(TRUE), LIMIT).run();
+    assert!(matches!(run(), Err(Error::Spawn { source, .. })
+        if source.kind() == io::ErrorKind::WouldBlock));
+    assert!(started.elapsed() < LIMIT);
+
+    drop(release_second);
+    await_collection(second_pid)?;
+    // The kernel can report ECHILD just before the worker frees its slot.
+    let until = Instant::now() + LIMIT;
+    loop {
+        match run() {
+            Err(Error::Spawn { source, .. })
+                if source.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(outcome) if outcome.swept => break,
+            result => panic!("capacity did not recover: {result:?}"),
+        }
+    }
+    drop(release_first);
+    await_collection(first_pid)
+}
+
+#[test]
+fn unwind_transfers_the_pending_leader() -> io::Result<()> {
+    let (group, release) = pending()?;
+    let leader = pid(&group)?;
+    let result = std::panic::catch_unwind(move || {
+        let _guard = group;
+        panic!("injected panic after spawn");
+    });
+    assert!(result.is_err());
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    assert!(waitid(WaitId::Pid(leader), options)?.is_none());
+    drop(release);
+    await_collection(leader)
+}

@@ -67,6 +67,8 @@ fn children_that_ignore_sigterm_are_killed_after_the_grace() -> TestResult {
     }
 
     assert!(matches!(outcome.end, End::TimedOut), "{outcome:?}");
+    assert!(outcome.swept, "{outcome:?}");
+    assert!(outcome.stdout.complete && outcome.stderr.complete);
     assert_eq!(ids.len(), 2, "grandchild and child pids: {outcome:?}");
     assert_eq!(outcome.stderr.bytes, b"started\n", "the output is kept");
     assert!(

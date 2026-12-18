@@ -80,11 +80,16 @@
 //! - The grace after `SIGTERM` ends as soon as the leader exits, as the
 //!   design decided: a descendant still shutting down then gets `SIGKILL`
 //!   before the rest of the grace. This is deliberate.
-//! - When cleanup fails or cannot be verified (the group signal is refused,
-//!   or the leader is still alive 2 s after its own `SIGKILL`), the run still
-//!   returns, with [`Outcome::swept`] `false`, instead of waiting without
-//!   bound. A leader left unreaped that way stays a zombie once it exits,
-//!   until the calling process exits. On macOS the kernel can refuse a group
+//! - Each run reserves one of 64 slots before spawn. A full pool fails
+//!   with [`Error::Spawn`] ([`std::io::ErrorKind::WouldBlock`]). One worker
+//!   serves the process lifetime. If startup fails, supervision stays
+//!   unavailable for this process.
+//! - After the final `SIGKILL` attempt the caller waits up to 2 s and
+//!   tries a nonblocking reap even if the exit probe missed. The worker
+//!   retains pending children and polls without signalling until collection
+//!   or process exit. Each stalled child keeps its slot. Unverified cleanup
+//!   leaves [`Outcome::swept`] false. A missing required status fails the run
+//!   with [`Error::Spawn`]. On macOS the kernel can refuse a group
 //!   signal with `EPERM` when only zombies remain. After the leader exits,
 //!   this refusal counts as swept if a process-group snapshot confirms that
 //!   the unreaped leader was the only member and the reap succeeds.

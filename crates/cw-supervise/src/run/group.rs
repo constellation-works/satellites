@@ -1,10 +1,11 @@
 //! The child's process group: watched, signalled and reaped, with a drop
 //! guard that sweeps it on a panic or an early return.
 
+mod collector;
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "Darwin process group enumeration requires libc")]
 mod darwin;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests;
 
 use rustix::io::Errno;
@@ -16,6 +17,8 @@ use std::process::{Child, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub(super) use collector::Reservation;
+
 /// The first wait between two looks at the leader; it doubles to [`POLL_MAX`].
 pub(super) const POLL_MIN: Duration = Duration::from_millis(1);
 
@@ -23,22 +26,32 @@ pub(super) const POLL_MIN: Duration = Duration::from_millis(1);
 pub(super) const POLL_MAX: Duration = Duration::from_millis(20);
 
 /// How long the leader gets to exit after the final `SIGKILL` before it is
-/// left unreaped rather than waited for without bound.
+/// transferred to the collector.
 const REAP_WAIT: Duration = Duration::from_secs(2);
 
 /// A spawned child that leads its own process group. Until [`Group::reap`]
 /// takes it, dropping the guard sweeps the group and reaps the leader.
 pub(super) struct Group {
     child: Option<Child>,
+    reservation: Reservation,
+    #[cfg(test)]
+    miss_exit: bool,
+    #[cfg(test)]
+    deny_kill: bool,
     /// The kernel or another waiter reaped the leader: its id may be reused,
     /// so nothing is signalled any more.
     reaped_elsewhere: bool,
 }
 
 impl Group {
-    pub(super) fn new(child: Child) -> Self {
+    pub(super) fn new(child: Child, reservation: Reservation) -> Self {
         Self {
             child: Some(child),
+            reservation,
+            #[cfg(test)]
+            miss_exit: false,
+            #[cfg(test)]
+            deny_kill: false,
             reaped_elsewhere: false,
         }
     }
@@ -85,6 +98,9 @@ impl Group {
     /// Whether the leader has exited, leaving it unreaped so the group's id
     /// stays this run's. A stopped leader has not exited.
     pub(super) fn leader_exited(&mut self) -> bool {
+        if self.reaped_elsewhere {
+            return true;
+        }
         let Some(child) = &self.child else {
             return true;
         };
@@ -111,6 +127,10 @@ impl Group {
 
     /// Wait until the leader exits (true) or `until` passes (false).
     pub(super) fn wait_for_leader(&mut self, until: Instant) -> bool {
+        #[cfg(test)]
+        if self.miss_exit {
+            return false;
+        }
         let mut poll = POLL_MIN;
         loop {
             if self.leader_exited() {
@@ -125,13 +145,31 @@ impl Group {
         }
     }
 
-    /// Sweep the group with `SIGKILL`, and the leader by its id too (safe
-    /// while it is unreaped), in case it left the group. Then reap the
-    /// leader, waiting at most [`REAP_WAIT`]: a leader that is still alive
-    /// then (this process may not signal it) is left unreaped rather than
-    /// waited for without bound, and stays a zombie once it exits, until the
-    /// calling process exits. `None` when an earlier call took it.
+    /// Sweep before any consuming wait, including on error and unwind.
     pub(super) fn reap(&mut self) -> Option<Reaped> {
+        self.child.as_ref()?;
+        let group_swept = self.sweep();
+        self.wait_for_leader(Instant::now() + REAP_WAIT);
+        let mut child = self.child.take()?;
+        // A missed exit probe must never discard a waitable child.
+        let result = if self.reaped_elsewhere {
+            Err(io::Error::from_raw_os_error(libc::ECHILD))
+        } else {
+            child.try_wait()
+        };
+        if !collected(&result) {
+            self.reservation.transfer(child);
+        }
+        let status = result.transpose();
+        let swept = group_swept && matches!(status, Some(Ok(_)));
+        Some(Reaped { status, swept })
+    }
+
+    fn sweep(&mut self) -> bool {
+        #[cfg(test)]
+        if self.deny_kill {
+            return false;
+        }
         let leader_had_exited = self.leader_exited();
         let group_swept = self.sweep_succeeded(self.signal(Signal::KILL), leader_had_exited);
         if !self.reaped_elsewhere
@@ -139,20 +177,7 @@ impl Group {
         {
             let _ = kill_process(Pid::from_child(child), Signal::KILL);
         }
-        let exited = self.wait_for_leader(Instant::now() + REAP_WAIT);
-        let mut child = self.child.take()?;
-        if !exited {
-            return Some(Reaped {
-                status: None,
-                swept: false,
-            });
-        }
-        let status = child.wait();
-        let swept = group_swept && status.is_ok();
-        Some(Reaped {
-            status: Some(status),
-            swept,
-        })
+        group_swept
     }
 }
 
@@ -165,11 +190,19 @@ impl Drop for Group {
 /// What the final sweep and reap found.
 pub(super) struct Reaped {
     /// The leader's exit status; `None` when it was not reaped within
-    /// [`REAP_WAIT`] and is left unreaped.
+    /// [`REAP_WAIT`] and the collector owns it.
     pub(super) status: Option<io::Result<ExitStatus>>,
     /// `SIGKILL` reached the group or no live members were found, and the
     /// leader was reaped.
     pub(super) swept: bool,
+}
+
+/// Only a status or ECHILD proves there is no further wait to perform.
+fn collected(result: &io::Result<Option<ExitStatus>>) -> bool {
+    match result {
+        Ok(status) => status.is_some(),
+        Err(error) => error.raw_os_error() == Some(libc::ECHILD),
+    }
 }
 
 /// Whether the leader is stopped by a signal, by a stop wait that leaves it

@@ -21,10 +21,9 @@ pub struct Outcome {
     /// `false` when cleanup failed or could not be verified: the group
     /// signal was refused (the leader left the group while alive, or a
     /// member this process may not signal may be alive), or the leader was
-    /// still alive 2 s after its own `SIGKILL`. Such a leader is left
-    /// unreaped rather than waited for without bound, and stays a zombie
-    /// once it exits, until the calling process exits; only a leader this
-    /// process may not kill gets there.
+    /// still pending at the final nonblocking wait after up to 2 s.
+    /// The shared collector retains pending leaders. Later collection
+    /// does not change this result.
     ///
     /// On macOS an `EPERM` after the leader exits counts as swept only if a
     /// process-group snapshot confirms the unreaped leader was its sole
