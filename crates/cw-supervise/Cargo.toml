@@ -1,7 +1,7 @@
 [package]
 name = "cw-supervise"
 version.workspace = true
-description = "Run a child process in its own process group with a required deadline, a polite-then-forced stop, a sweep on every exit path and capped output."
+description = "Run a child in its own process group with a deadline, stop attempts, a final sweep attempt if spawned, and capped output."
 readme = "README.md"
 keywords = ["subprocess", "process-group", "timeout", "supervisor", "cli"]
 categories = ["os::unix-apis"]

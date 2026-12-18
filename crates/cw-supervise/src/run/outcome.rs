@@ -42,11 +42,13 @@ pub enum End {
     /// The leader exited on its own, with this status. A signal that ended it
     /// is in the status too.
     Exited(ExitStatus),
-    /// The deadline passed. The group got `SIGTERM`, `SIGCONT`, the grace,
-    /// then `SIGKILL`.
+    /// The deadline passed. The supervisor attempts `SIGTERM` and `SIGCONT`,
+    /// waits up to the grace, then attempts the final `SIGKILL` sweep.
+    /// See [`Outcome::swept`] for the cleanup verification result.
     TimedOut,
-    /// A stream under [`Cap::kill`](crate::Cap::kill) passed its cap, and the
-    /// group was stopped.
+    /// A stream under [`Cap::kill`](crate::Cap::kill) passed its cap. The
+    /// final sweep is attempted, but stopping the group is not guaranteed;
+    /// see [`Outcome::swept`] for the cleanup verification result.
     OutputLimit,
     /// The supervising process received a held stop signal. The watcher may
     /// have triggered a polite stop, the signal may have been noticed during

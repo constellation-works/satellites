@@ -30,7 +30,7 @@ These hold for every call, in both profiles. A caller cannot turn one off.
 | The repository is the one the caller named | `git -C <root>`; the variables `git rev-parse --local-env-vars` lists, and `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`, never reach the child |
 | Discovery stops at a ceiling | `GIT_CEILING_DIRECTORIES` is set on every child. The default is the root's parent, so repository-dependent calls starting outside a repository cannot fall through to an outer one |
 | The runner disables Git terminal authentication prompts | `GIT_TERMINAL_PROMPT=0`, `--no-pager` and standard input supplied by the call or set to EOF. Custom calls must choose non-interactive options. |
-| The child is bounded | its own process group, a deadline, capped output and a sweep on every exit path, which are `cw-supervise`'s ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R11 to §R15) |
+| The child is bounded | its own process group, a deadline, capped output and a final group-sweep attempt if a child is spawned, provided by `cw-supervise`. A pre-spawn interruption or error has no group to sweep; an attempted sweep may remain unverified ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R11 to §R15) |
 | The outcome is the exit code | The crate decides nothing from text git writes for people. Standard error is kept for the error message only |
 
 ### 2.1 The sealed profile

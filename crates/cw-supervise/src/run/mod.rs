@@ -133,17 +133,18 @@ impl Run {
 
     /// How long the group has between the polite stop and `SIGKILL` at
     /// the deadline or on a held stop signal. The wait ends early when the
-    /// leader exits, and `SIGKILL` follows either way. A grace, like a
-    /// deadline, longer than about ten years is treated as ten years.
+    /// leader exits, and a `SIGKILL` sweep is attempted either way. A grace,
+    /// like a deadline, longer than about ten years is treated as ten years.
     pub fn grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
         self
     }
 
-    /// Start the child and supervise it to the end, including the sweep,
-    /// bounded reap and drain. A shared collector retains late leaders
-    /// (see [`Outcome::swept`]). If a stop signal is already held, return
-    /// [`End::Interrupted`] without starting a child.
+    /// Start and supervise a child. For a spawned child, attempt a final sweep
+    /// and bounded reap; on the normal path, also drain output. A shared
+    /// collector retains late leaders (see [`Outcome::swept`]). If a stop
+    /// signal is already held, return [`End::Interrupted`] without starting a
+    /// child.
     ///
     /// # Errors
     ///
@@ -151,8 +152,11 @@ impl Run {
     /// when the child or its supervision could not be started (including
     /// signal handling, pipes, threads and collector capacity), or when
     /// a required exit status could not be collected. A full collector
-    /// returns [`std::io::ErrorKind::WouldBlock`] before spawn. A group that was
-    /// started is swept before returning the error.
+    /// returns [`std::io::ErrorKind::WouldBlock`] before spawn. A pre-spawn
+    /// error has no group to sweep. After spawn, a final sweep and bounded
+    /// reap are attempted before returning an error, but cleanup may remain
+    /// unverified and a pending leader transfers to the shared collector.
+    /// An error carries no [`Outcome::swept`] result.
     /// [`Error::Unsupported`] on a platform other than Linux and macOS.
     pub fn run(self) -> Result<Outcome, Error> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]

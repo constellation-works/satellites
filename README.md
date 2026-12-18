@@ -21,7 +21,7 @@ Add the crate you need to your Rust project. For example, to use the file and lo
 | [cw-base](crates/cw-base) | One error type that keeps a unit's typed error whole, with its kind and code; a clock a test can pin; RFC 3339 timestamps | [0.1.0](https://crates.io/crates/cw-base/0.1.0) |
 | [cw-fs](crates/cw-fs) | Durable, owner-only file access and one advisory lock with a deadline | [0.1.0](https://crates.io/crates/cw-fs/0.1.0) |
 | [cw-testkit](crates/cw-testkit) | Test isolation for command-line tools: private temp roots, a child command with a cleared environment, and a golden-file harness | [0.1.0](https://crates.io/crates/cw-testkit/0.1.0) |
-| [cw-supervise](crates/cw-supervise) | Run a child process in its own group with a required deadline, a polite-then-forced stop, a sweep on every exit path and capped output | [0.1.0](https://crates.io/crates/cw-supervise/0.1.0) |
+| [cw-supervise](crates/cw-supervise) | Run a child process in its own group with a required deadline, polite and forced stop attempts, a final sweep attempt if a child is spawned, and capped output | [0.1.0](https://crates.io/crates/cw-supervise/0.1.0) |
 | [cw-git](crates/cw-git) | Bounded Git calls for one repository, with sealed and operator profiles and typed object reads | [0.1.0](https://crates.io/crates/cw-git/0.1.0) |
 | [cw-sqlite](crates/cw-sqlite) | One private SQLite database: a writer or a reader per call, fixed pragmas, one write transaction, append-only migrations | [0.1.1](https://crates.io/crates/cw-sqlite/0.1.1) |
 | [cw-app](crates/cw-app) | The one path from a CLI or MCP surface to a program's commands: the command context, the environment captured once, and an append-only audit log | [0.1.0](https://crates.io/crates/cw-app/0.1.0) |
