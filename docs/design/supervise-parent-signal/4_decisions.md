@@ -107,9 +107,12 @@ signal while the last-run guard still excludes new runs. A handler that
 stores after that point can leave a record for the next run, which will
 skip spawning and deliver it on release. The last-run boundary cannot
 wait for arbitrary host threads without changing the one-store handler
-or taking control of the host's signal masks. Each run has attempted its
-final sweep and bounded reap, and drained output, before this boundary.
-Cleanup may still be unverified: a pending leader can have been transferred
+or taking control of the host's signal masks. On the normal spawned path each
+run attempts its final sweep and bounded reap, then drains output before
+releasing its hold. A signal can prevent spawn, leaving no child to clean up.
+If I/O setup fails after spawn, the group guard attempts sweep and reap before
+the hold is released, without the normal reader-drain path. Cleanup may still
+be unverified: a pending leader can have been transferred
 to the process-lifetime collector, which does not delay restoration or
 signal re-delivery. If re-delivery ends the process before that leader is
 collected, collection stops with the process.

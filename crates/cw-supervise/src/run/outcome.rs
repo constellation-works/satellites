@@ -47,9 +47,9 @@ pub enum End {
     /// A stream under [`Cap::kill`](crate::Cap::kill) passed its cap, and the
     /// group was stopped.
     OutputLimit,
-    /// The supervising process received a held stop signal. The group
-    /// was stopped as at the deadline, or no child was started if the
-    /// signal was already held when the run began.
+    /// The supervising process received a held stop signal. The watcher may
+    /// have triggered a polite stop, the signal may have been noticed during
+    /// cleanup, or it may have prevented the child from starting.
     Interrupted(StopSignal),
 }
 

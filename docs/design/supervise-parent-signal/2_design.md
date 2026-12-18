@@ -6,7 +6,7 @@ updated_date: 2026-12-17
 status: Accepted
 feature: supervise-parent-signal
 doc_role: design
-summary: How cw-supervise holds a stop signal while a child runs, attempts to stop and reap the group, ends the run as interrupted, and delivers the signal again after bounded output drain, and why it sends SIGCONT with the polite stop.
+summary: How cw-supervise holds a stop signal, attempts group cleanup, ends a run as interrupted and restores signals, and why it sends SIGCONT with the polite stop.
 ---
 
 # Supervise parent signal — Design
@@ -19,10 +19,10 @@ The stop signals are `SIGINT`, `SIGTERM` and `SIGHUP`.
 
 | Rule | Detail |
 | --- | --- |
-| Held only while a run is live | From before spawning until that run's final sweep attempt, bounded reap and output drain finish. The last run restores the previous actions. A leader still pending after the reap attempt is transferred to the shared collector; this does not extend the hold. With no run live the signal actions are restored, although the collector worker can remain idle or own a pending child. |
+| Held only while a run is live | From before spawning through the normal spawned path's final sweep attempt, bounded reap and output drain. A pre-spawn interruption has no child to clean up; after a post-spawn I/O setup failure the group guard attempts sweep and reap without the normal reader drain. The last run restores the previous actions. A leader still pending after the reap attempt is transferred to the shared collector; this does not extend the hold. With no run live the signal actions are restored, although the collector worker can remain idle or own a pending child. |
 | Only a default action is taken over | A signal the program ignores stays ignored, so `nohup` works. A signal the program handles stays the program's |
 | The handler records and returns | One store to an atomic: the number of the signal. Nothing else is safe inside a handler, and nothing else is done |
-| Every live run sees it | The loop that watches a run looks at the record on each pass, at most 20 ms apart |
+| Watching runs check it | The loop that watches a run looks at the record on each pass, at most 20 ms apart |
 | The old action comes back | When the last live run ends, each signal's previous action is put back, on every path including a panic ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R4) |
 | The signal is delivered again | After the old action is back, the crate sends the recorded signal to its own process. At its default, that ends the program with the signal's own status. See the [handoff boundary](4_decisions.md#signal-restoration-at-the-last-run-boundary) for a handler already dispatched on another thread |
 
@@ -32,21 +32,23 @@ A program need not ask for any of this. There is no switch to turn it off: a pro
 
 When the watch loop sees a held signal:
 
-1. The watch loop sees the held signal. The group gets the polite stop (section 4), then the run waits up to the grace, ending early if the leader exits.
+1. The watch loop sees the held signal. The supervisor attempts the polite stop on the group (section 4), then waits up to the grace, ending early if the leader exits.
 2. The supervisor attempts a final `SIGKILL` sweep and waits up to 2 s for the leader, then makes a nonblocking reap attempt. If the leader is still pending, its `Child` handle is transferred to the shared collector, which polls for exit without sending further signals. `Outcome::swept` records whether the final sweep condition was met (section 3).
 3. Output readers drain for up to 2 s. Only after this drain does the run finish its signal hold. When the last run finishes, the supervisor restores the previous signal actions and sends the recorded signal to its own process (section 1).
 4. If the supervising process continues (for example, because another run remains live or the signal is blocked), `run` returns `End::Interrupted` with the captured output. That outcome reports why the run stopped, not whether cleanup was verified. At the last-run boundary the signal can be re-delivered before the collector has reaped a pending leader; if the default action ends the supervising process, `run` does not return and collection ends with the process.
 
 A run that starts while a signal is already recorded spawns nothing and ends as `End::Interrupted` at once. Otherwise a program that runs several children in a row would start the next one after being told to stop.
 
+If the watcher instead finishes for an exit, output limit or timeout and a signal is first noticed when the hold finishes, that signal changes the outcome to `Interrupted` after the sweep, reap attempt and drain. Exit and output limit do not trigger the polite stop; a timeout already did. Thus `Interrupted` alone does not show that a polite stop occurred.
+
 ```rust
 pub enum End {
     Exited(ExitStatus),
     TimedOut,
     OutputLimit,
-    /// The program received a held stop signal. An existing group got the
-    /// polite stop and a final `SIGKILL` sweep was attempted; no group may
-    /// exist if the signal was pending before spawn.
+    /// The program received a held stop signal. The watcher may have
+    /// triggered a polite stop, the signal may have been noticed during
+    /// cleanup, or it may have prevented the child from starting.
     Interrupted(StopSignal),
 }
 
@@ -66,7 +68,7 @@ impl StopSignal {
 
 ## 3. What a caller sees
 
-With the default action unblocked, the supervisor re-delivers the signal at the last-run boundary, so the process normally ends before `run` can return. The shell sees it ended by the signal, but that does not prove the leader was reaped. If `run` does return, `Outcome::swept` reports whether the final sweep condition was met: the final group signal reached the group (or no live members were found) and the leader was reaped. A successful group signal does not necessarily prove every member is gone.
+With the default action unblocked, the supervisor re-delivers the signal at the last-run boundary, so the process normally ends before `run` can return. The shell sees it ended by the signal, but that does not prove the leader was reaped. If `run` does return, `Outcome::swept` is also `true` when a held signal prevented spawn: no group needed cleanup. For a spawned group, `true` means the final group signal reached the group (or no live members were found) and the leader was reaped. A successful group signal does not necessarily prove every member is gone.
 
 A caller can see `End::Interrupted` while another run is live, while the signal is blocked, or while another thread is receiving the process-directed signal. It treats that outcome as a failed run without retrying. `End::Interrupted` does not prove the group is gone or the leader was reaped; callers that need the final sweep result inspect `Outcome::swept`, whose `true` value still does not guarantee every group member is gone. A pending leader may remain collector-owned after the run returns. If re-delivery ends the process before collection finishes, the worker stops with the process and cannot complete that reap.
 
@@ -74,15 +76,15 @@ A caller can see `End::Interrupted` while another run is live, while the signal 
 
 ## 4. The polite stop continues a stopped child
 
-At the polite stop, the group gets `SIGTERM` and then `SIGCONT`.
+At the polite stop, the supervisor attempts `SIGTERM` and then `SIGCONT` on the group.
 
 A stopped process can handle `SIGTERM` once it is continued. A child can be stopped by job control when a hook reads the terminal from its own process group and receives `SIGTTIN`. With `SIGCONT` after `SIGTERM`, it wakes with the stop request pending and can handle it within the grace.
 
-This applies to every polite stop: at a deadline and on a held signal. A child that is not stopped is unaffected, unless it handles `SIGCONT` itself. There is no option for it.
+This applies to every polite stop: when the watcher sees a deadline or held signal. A child that is not stopped is unaffected, unless it handles `SIGCONT` itself. There is no option for it.
 
 ## 5. More than one run, and other handlers
 
-- **Concurrent runs.** A count of live runs sits under one mutex. The first run takes the signals over, the last gives them back after its bounded reap and output drain. A held signal stops every live run, and is delivered once after those runs finish their cleanup attempts. A collector-owned pending leader can outlive this boundary.
+- **Concurrent runs.** A count of live runs sits under one mutex. The first run takes the signals over; the last gives them back and re-delivers a recorded signal. Normal spawned runs finish their bounded reap and output drain before releasing the hold. A pre-spawn interruption has no cleanup, while a post-spawn I/O setup failure uses the group guard without the normal reader drain. A collector-owned pending leader can outlive this boundary.
 - **A program with its own handler.** Not taken over, and the crate's runs are not stopped by the signal. Such a program stops its children by its own means; the crate adds nothing for it. No program on the kit installs one today.
 - **A signal with no run live.** The previous signal actions have been restored, so the program's own action applies. The process-lifetime collector may still be idle or polling a pending leader from an earlier run.
 - **A handler the program installs while a run is live.** Putting the old action back would replace it. A program must set its signal handling before it runs children, which the crate's documentation will say.
@@ -102,7 +104,7 @@ The alternative is the `signal-hook` crate, which offers a safe call to set a fl
 | --- | --- |
 | Holds `SIGINT`, `SIGTERM`, `SIGHUP` while git runs, attempts the group stop, ends with the signal | Covered, by the same rules |
 | `SIGCONT` with `SIGTERM` | Covered |
-| Own group, deadline, grace, final sweep attempt on every path, bounded reap or collector handoff, capped output | Already covered |
+| Own group, deadline, grace, final sweep attempt for a spawned group, bounded reap or collector handoff, capped output | Already covered |
 | A run that starts with a signal pending does not spawn | Covered |
 
 Stays in nebula: its repository discovery, its deadlines and its 5 s grace as values it passes, its test seam for a short deadline, and the words it prints for an interrupted run.
