@@ -1,6 +1,7 @@
 //! Hold default stop signals while a supervised group may still be live.
 
 mod action;
+mod mask;
 
 use rustix::process::{Signal, getpid, kill_process};
 use std::io;
@@ -8,6 +9,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::StopSignal;
+
+pub(crate) use mask::MaskGuard;
 
 const HELD: [(Signal, StopSignal); 3] = [
     (Signal::INT, StopSignal::Interrupt),

@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::collected;
+use crate::signal::MaskGuard;
 
 const FREE: u8 = 0;
 
@@ -71,11 +72,7 @@ pub(in crate::run) struct Reservation {
 impl Reservation {
     pub(in crate::run) fn new() -> io::Result<Self> {
         let worker = WORKER
-            .get_or_init(|| {
-                thread::Builder::new()
-                    .name(String::from("cw-supervise-reap"))
-                    .spawn(collect)
-            })
+            .get_or_init(spawn_worker)
             .as_ref()
             .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
         if worker.is_finished() {
@@ -125,6 +122,13 @@ impl Drop for Reservation {
             self.slot.state.store(FREE, Ordering::Release);
         }
     }
+}
+
+fn spawn_worker() -> io::Result<JoinHandle<()>> {
+    let _mask = MaskGuard::block_all()?;
+    thread::Builder::new()
+        .name(String::from("cw-supervise-reap"))
+        .spawn(collect)
 }
 
 fn collect() {
