@@ -23,9 +23,14 @@ impl Cap {
 
     /// Keep the first `limit` bytes; after the cap is crossed, attempt a
     /// final `SIGKILL` sweep of the process group. The run reports
-    /// [`End::OutputLimit`](crate::End::OutputLimit) unless a held stop signal
-    /// takes precedence as [`End::Interrupted`](crate::End::Interrupted).
-    /// Check [`Outcome::swept`](crate::Outcome::swept) to verify cleanup.
+    /// [`End::OutputLimit`](crate::End::OutputLimit) when the cap is crossed
+    /// before the watcher selects a deadline, and also when the leader has
+    /// exited on its own and the cap is crossed during cleanup. A deadline the
+    /// watcher selected first keeps [`End::TimedOut`](crate::End::TimedOut),
+    /// even when the cap is crossed during that timeout's cleanup. A held stop
+    /// signal observed before the outcome is selected takes precedence as
+    /// [`End::Interrupted`](crate::End::Interrupted). Check
+    /// [`Outcome::swept`](crate::Outcome::swept) to verify cleanup.
     #[must_use]
     pub const fn kill(limit: usize) -> Self {
         Self {
@@ -55,8 +60,13 @@ pub enum Overflow {
     Truncate,
     /// Attempt a final `SIGKILL` sweep of the whole group after the cap is
     /// crossed. This requests cleanup but does not guarantee it. The run
-    /// reports [`End::OutputLimit`](crate::End::OutputLimit) unless a held
-    /// stop signal takes precedence as
+    /// reports [`End::OutputLimit`](crate::End::OutputLimit) when the cap is
+    /// crossed before the watcher selects a deadline, and also when the leader
+    /// has exited on its own and the cap is crossed during cleanup. A deadline
+    /// the watcher selected first keeps
+    /// [`End::TimedOut`](crate::End::TimedOut), even when the cap is crossed
+    /// during that timeout's cleanup. A held stop signal observed before the
+    /// outcome is selected takes precedence as
     /// [`End::Interrupted`](crate::End::Interrupted). Check
     /// [`Outcome::swept`](crate::Outcome::swept) to verify cleanup.
     Kill,
