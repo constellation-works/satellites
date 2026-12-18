@@ -149,6 +149,7 @@ crate-keywords-test:
 # README crate links name published versions; explain a release lag from the workspace package.
 readme-releases-test:
 	./scripts/tests/check-readme-releases.sh
+	./scripts/tests/readme-release-fixtures.sh
 
 # The kit crates depend on each other only as the script's table allows,
 # cw-base names no file, environment or process API, and cw-cli asks about

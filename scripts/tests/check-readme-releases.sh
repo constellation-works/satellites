@@ -1,32 +1,37 @@
 #!/bin/sh
 set -eu
 
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+default_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+repo_root=${1:-$default_root}
 
 python3 - "$repo_root" <<'PY'
 import re
 import sys
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:
+    raise SystemExit("check-readme-releases requires Python 3.11+ (tomllib)")
+
 root = Path(sys.argv[1])
 crate = "cw-cli"
 readme = root / "README.md"
 manifest = root / "crates" / crate / "Cargo.toml"
 
-package_name = None
-package_version = None
-in_package = False
-for line in manifest.read_text(encoding="utf-8").splitlines():
-    line = line.strip()
-    if line.startswith("[") and line.endswith("]"):
-        in_package = line == "[package]"
-    elif in_package:
-        name = re.fullmatch(r'name\s*=\s*"([^"]+)"', line)
-        version = re.fullmatch(r'version\s*=\s*"([^"]+)"', line)
-        if name:
-            package_name = name.group(1)
-        if version:
-            package_version = version.group(1)
+try:
+    with manifest.open("rb") as handle:
+        manifest_data = tomllib.load(handle)
+except FileNotFoundError:
+    raise SystemExit(f"{manifest}: manifest not found")
+except tomllib.TOMLDecodeError as exc:
+    raise SystemExit(f"{manifest}: invalid TOML: {exc}") from exc
+
+package = manifest_data.get("package", {})
+if not isinstance(package, dict):
+    raise SystemExit(f"{manifest}: expected a [package] table")
+package_name = package.get("name")
+package_version = package.get("version")
 
 if package_name != crate:
     raise SystemExit(f"{manifest}: expected package name {crate!r}")
