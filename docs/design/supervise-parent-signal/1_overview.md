@@ -2,17 +2,17 @@
 title: Supervise parent signal — Overview
 owner: claude
 created_date: 2026-11-30
-updated_date: 2026-11-30
+updated_date: 2026-12-17
 status: Accepted
 feature: supervise-parent-signal
 doc_role: overview
 stage: built
-summary: cw-supervise is to stop a child's group when its own process is told to stop, and continue a stopped child at the polite stop, so a program on the kit never leaves a child running behind it.
+summary: cw-supervise attempts to stop a child's group when its own process is told to stop and continues a stopped child at the polite stop; a pending leader can remain with its process-lifetime collector after the run ends.
 ---
 
 # Supervise parent signal — Overview
 
-The operator approved this design on 2026-11-30. `cw-supervise` runs a child in its own process group and stops that group at a deadline or when it holds a stop signal sent to the supervising program. Once the supervised groups are swept, it lets the signal end the program. The polite stop also continues stopped children so they can handle `SIGTERM`. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
+The operator approved this design on 2026-11-30. `cw-supervise` runs a child in its own process group and stops that group at a deadline or when it holds a stop signal sent to the supervising program. It attempts a final sweep and bounded reap, drains output for a bounded time, then lets a held signal end the program when the last run finishes. This does not always verify cleanup: a leader still pending after the wait is handed to a process-lifetime collector, and the signal can end the process before that collector reaps it. The polite stop also continues stopped children so they can handle `SIGTERM`. The [design](2_design.md) holds the rules and the [decisions](4_decisions.md) the choices behind them.
 
 ## 1. Motivation
 
@@ -29,9 +29,10 @@ One tool, nebula, runs `git` on a supervisor of its own that covers both gaps. I
 ## 2. Core Concepts
 
 - **Stop signal.** `SIGINT`, `SIGTERM` or `SIGHUP` sent to the program: an interrupt from the terminal, a stop request, a closed terminal.
-- **Held.** While a run is live, a stop signal is recorded instead of ending the program. Only a signal still at its default action is held. One the program ignores or handles itself is left alone.
-- **Interrupted.** How a run ends when a held signal arrives. The group is stopped as at a deadline, swept and reaped.
-- **Delivered again.** When the last live run has ended, the default action is back and the signal is sent again, so the program ends with that signal as if it had never been held.
+- **Held.** While a run is live, a stop signal is recorded instead of ending the program. Only a signal still at its default action is held. A signal the program ignores or handles itself is left alone. The last run restores the prior actions after its bounded reap attempt and output drain; a transferred child does not extend the hold.
+- **Interrupted.** How a run ends when a held signal arrives. The group gets the deadline stop sequence and a final sweep and reap attempt. `Outcome::swept` reports whether the final sweep condition was met, while `End::Interrupted` alone does not promise that the leader was reaped. Even a successful group signal may not prove every member is gone.
+- **Late collection.** A leader still pending after the bounded reap is owned by a shared worker, which polls it without sending further signals. The worker can remain idle after a run and stops when the supervising process exits.
+- **Delivered again.** When the last live run has ended, the previous action is back and the signal is sent again. With the default action unblocked, the program ends with that signal as if it had never been held.
 
 ## 3. At a Glance
 
