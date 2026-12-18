@@ -19,8 +19,8 @@
   or `CompletionCandidate` would put unstable types in cw-cli's signatures, so a
   `clap_complete` patch release could break adopters. A hook with cw-cli's own types would
   still need the unstable engine behind it, and the shell script a program prints would
-  depend on that engine's private protocol. The constellation install path
-  (ORB-38090) writes each tool's script once per install and upgrade; the crate's advice to
+  depend on that engine's private protocol. The proposed constellation install path
+  (ORB-38090) would write each tool's script once per install and upgrade; the crate's advice to
   regenerate on shell start does not fit it. `CompleteEnv::complete` also reads `COMPLETE`
   and the process arguments itself and exits the process, which cuts across cw-cli's rule
   that it reads no environment variable (`cw_app::Env` captures them once).
