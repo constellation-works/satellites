@@ -1,4 +1,4 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches cleanup-branches-confirm
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches cleanup-branches-confirm
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
@@ -32,7 +32,7 @@ endef
 help:
 	@echo "satellites make targets"
 	@echo ""
-	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, crate-keywords, crate-keywords-test, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, crate-keywords, crate-keywords-test, readme-releases-test, dependency-direction, mcp-private-runtime, source-style"
 	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make hostile-env-test The tests under a hostile HOME, TMPDIR and XDG_*"
@@ -146,6 +146,10 @@ crate-keywords:
 crate-keywords-test:
 	./scripts/tests/check-crate-keywords.sh
 
+# README crate links name published versions; explain a release lag from the workspace package.
+readme-releases-test:
+	./scripts/tests/check-readme-releases.sh
+
 # The kit crates depend on each other only as the script's table allows,
 # cw-base names no file, environment or process API, and cw-cli asks about
 # terminal state only in src/terminal/. No compile. The file, environment and
@@ -170,7 +174,7 @@ source-style:
 	./scripts/check-source-style.sh
 
 # Pre-handoff gate for agents: no compile (STD-04 R12).
-ci-fast: fmt-check standards-check architecture-map crate-keywords crate-keywords-test dependency-direction mcp-private-runtime source-style
+ci-fast: fmt-check standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style
 
 ci-lint: clippy doc deny
 
