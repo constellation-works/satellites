@@ -49,18 +49,20 @@
 //! - **The supervisor holds default stop signals.** During a run,
 //!   `SIGINT`, `SIGTERM` and `SIGHUP` with default actions are recorded. A
 //!   signal already recorded at a pre-spawn check prevents that run from
-//!   starting a child. A held signal stops every live run and prevents new
-//!   runs from starting children. Each run releases its hold after its final
-//!   group-sweep attempt and bounded leader reap; on the normal path it also
-//!   drains output for up to 2 s before release. When the last live run
-//!   releases its hold, the supervisor restores the previous actions and sends
-//!   the recorded signal to its own process. A leader still pending after the
-//!   reap wait has transferred to the background collector and can outlive the
-//!   boundary. If the process continues and the run returns [`End::Interrupted`],
-//!   the caller should treat it as failed without retrying. A signal first
-//!   noticed after the watcher finishes can change an exit or output-limit
-//!   result to `Interrupted` without a polite stop; a timeout already
-//!   triggered one.
+//!   starting a child. A signal recorded after the final check can still arrive
+//!   before `spawn`, so that run may start a child. For a spawned run, the
+//!   watcher triggers a polite stop when it sees the held signal. A signal first
+//!   recorded after the watcher returns, including during sweeping or draining,
+//!   can change an exit or output-limit result to `Interrupted` without
+//!   triggering a polite stop; a timeout already triggered one. Each run
+//!   releases its hold after its final group-sweep attempt and bounded leader
+//!   reap; on the normal path it also drains output for up to 2 s before release.
+//!   When the last live run releases its hold, the supervisor restores the
+//!   previous actions and sends the recorded signal to its own process. A leader
+//!   still pending after the reap wait has transferred
+//!   to the background collector and can outlive the boundary. If the process
+//!   continues and the run returns [`End::Interrupted`], the caller should treat
+//!   it as failed without retrying.
 //! - **Every spawned child gets a final sweep attempt**, a clean exit
 //!   included: `SIGKILL` to the group while its leader is unreaped, then a
 //!   bounded wait and nonblocking reap. No group signal is sent after the
