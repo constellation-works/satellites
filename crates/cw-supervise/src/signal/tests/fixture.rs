@@ -96,7 +96,9 @@ pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let spec = libc::timespec {
                 tv_sec: libc::time_t::try_from(remaining.as_secs()).unwrap_or(libc::time_t::MAX),
-                tv_nsec: From::from(remaining.subsec_nanos()),
+                // `subsec_nanos` is below 1_000_000_000, so it fits in
+                // `c_long` even where `c_long` is 32 bits (i686 GNU/Linux).
+                tv_nsec: remaining.subsec_nanos() as libc::c_long,
             };
             // SAFETY: `mask` and `spec` are initialized for this call; info is null.
             let received = unsafe {
