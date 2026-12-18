@@ -141,12 +141,6 @@ impl TailScope {
     }
 }
 
-impl From<bool> for TailScope {
-    fn from(whole_file: bool) -> Self {
-        Self::of(whole_file)
-    }
-}
-
 /// Format 1 to 2: the actor, unknown on an older line.
 fn add_actor(line: &mut Map<String, Value>) {
     line.entry("actor").or_insert(Value::Null);
