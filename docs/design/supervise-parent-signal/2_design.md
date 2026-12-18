@@ -22,7 +22,7 @@ The stop signals are `SIGINT`, `SIGTERM` and `SIGHUP`.
 | Held only while a run is live | From before spawning through the normal spawned path's final sweep attempt, bounded reap and output drain. A pre-spawn interruption has no child to clean up; after a post-spawn I/O setup failure the group guard attempts sweep and reap without the normal reader drain. The last run restores the previous actions. A leader still pending after the reap attempt is transferred to the shared collector; this does not extend the hold. With no run live the signal actions are restored, although the collector worker can remain idle or own a pending child. |
 | Only a default action is taken over | A signal the program ignores stays ignored, so `nohup` works. A signal the program handles stays the program's |
 | The handler records and returns | One store to an atomic: the number of the signal. Nothing else is safe inside a handler, and nothing else is done |
-| Watching runs check it | The loop that watches a run looks at the record on each pass, at most 20 ms apart |
+| Watching runs check it | The loop that watches a run looks at the record on each pass, with each requested wait capped at 20 ms (`POLL_MAX`); elapsed time between checks can be longer because of exit probes, waits after a channel disconnect, and OS scheduling |
 | The old action comes back | When the last live run ends, each signal's previous action is put back, on every path including a panic ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R4) |
 | The signal is delivered again | After the old action is back, the crate sends the recorded signal to its own process. At its default, that ends the program with the signal's own status. See the [handoff boundary](4_decisions.md#signal-restoration-at-the-last-run-boundary) for a handler already dispatched on another thread |
 
@@ -133,7 +133,7 @@ Each case runs the code under test in a helper process the test starts, because 
 - **`SIGKILL` and a crash of the program still leave the child running.** Nothing in the program can act on either.
 - **`SIGQUIT` is not held.** It asks for a core dump, and the program gives one at once.
 - **A second signal does not shorten the grace.** The stop takes at most the grace the program set.
-- **The signal is noticed at the next look, up to 20 ms later.**
+- **The signal is noticed at the next look, whose requested wait is capped at 20 ms; elapsed response time can be longer because of execution and scheduling.**
 - **A child that left its group with `setsid` is not stopped**, as today.
 - **A program that handles the stop signals itself gets no help** (section 5). A way to cancel a run from the program's own code is not in this design, because no program on the kit needs one yet.
 - **The process-wide record and count are global state in a library.** They are the smallest state the rules need, and they are idle unless a run is live.
