@@ -1,7 +1,7 @@
 //! Run a child process within bounds: in its own process group, with a
 //! required deadline, a polite stop at the deadline or when the watcher sees
-//! a held signal, a final group sweep attempt for a spawned child, and capped
-//! output.
+//! a held signal, a final group-sweep attempt and bounded leader reap for a
+//! spawned child, and capped output.
 //!
 //! ```no_run
 //! use cw_supervise::{Cap, End, Run, env};
@@ -44,26 +44,37 @@
 //!   descriptors stay the caller's; the crate closes no descriptor.
 //! - **When the watcher sees a deadline or held stop signal** it attempts
 //!   `SIGTERM` followed by `SIGCONT`, waits up to the grace (ending early once
-//!   the leader exits), then attempts a `SIGKILL` sweep and bounded reap.
+//!   the leader exits), then attempts a `SIGKILL` sweep followed by a bounded
+//!   leader wait and nonblocking reap.
 //! - **The supervisor holds default stop signals.** During a run,
 //!   `SIGINT`, `SIGTERM` and `SIGHUP` with default actions are recorded. A
 //!   signal already recorded at a pre-spawn check prevents that run from
-//!   starting a child. When the last run finishes, the supervisor restores
-//!   the previous actions and sends the recorded signal to its own process.
-//!   If the process continues and the run returns [`End::Interrupted`], the
-//!   caller should treat it as failed without retrying. A signal first
+//!   starting a child. A held signal stops every live run and prevents new
+//!   runs from starting children. Each run releases its hold after its final
+//!   group-sweep attempt and bounded leader reap; on the normal path it also
+//!   drains output for up to 2 s before release. When the last live run
+//!   releases its hold, the supervisor restores the previous actions and sends
+//!   the recorded signal to its own process. A leader still pending after the
+//!   reap wait has transferred to the background collector and can outlive the
+//!   boundary. If the process continues and the run returns [`End::Interrupted`],
+//!   the caller should treat it as failed without retrying. A signal first
 //!   noticed after the watcher finishes can change an exit or output-limit
 //!   result to `Interrupted` without a polite stop; a timeout already
 //!   triggered one.
-//! - **Every spawned group gets a sweep attempt**, a clean exit included:
-//!   `SIGKILL` to the group while its leader is still unreaped, then the reap.
-//!   No signal is sent after the reap, so a reused process id is never hit. A
-//!   drop guard does the same on a panic or an early return. The final wait
-//!   for the leader is bounded.
-//! - **Output is never lost silently.** After the sweep the readers get up to
-//!   2 s to reach end of file. A stream whose pipe is still held is returned
-//!   with what was read and `complete: false`. The held pipe does not change
-//!   `End`, so `End::Exited` still carries the real status.
+//! - **Every spawned child gets a final sweep attempt**, a clean exit
+//!   included: `SIGKILL` to the group while its leader is unreaped, then a
+//!   bounded wait and nonblocking reap. No group signal is sent after the
+//!   reap, so a reused process id is never hit. A drop guard attempts the same
+//!   sweep and bounded reap on a panic or an early return. For a returned
+//!   outcome, [`Outcome::swept`] reports whether the final group cleanup was
+//!   verified and the leader was reaped; it does not merely report that
+//!   cleanup was attempted. A still-pending leader transfers to the collector,
+//!   and later collection cannot change the outcome.
+//! - **Output is never lost silently.** After the sweep attempt and bounded
+//!   reap, the normal path gives the readers up to 2 s to reach end of file.
+//!   A stream whose pipe is still held is returned with what was read and
+//!   `complete: false`. The held pipe does not change `End`, so `End::Exited`
+//!   still carries the real status.
 //!
 //! # Limits
 //!

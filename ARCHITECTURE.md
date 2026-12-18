@@ -77,9 +77,14 @@ root/
 ## `cw-supervise` — bounded child runs
 
 Owns running a child process within bounds: in its own process group, with
-a required deadline, a polite-then-forced stop, a sweep of the whole group
-on every exit path, and capped output. It holds default stop signals until
-the supervised groups are swept. May import no other kit crate.
+a required deadline, a polite-then-forced stop, a final group-sweep attempt,
+and capped output. After that attempt it bounds the leader reap wait to 2 s;
+on the normal path it then drains output for up to 2 s. The last live run
+releases held default stop signals after all runs finish those attempts and
+normal-path drains. A leader still pending after the bounded wait transfers to
+a background collector and can outlive that boundary. `Outcome::swept` reports
+verified cleanup, not merely that a sweep was attempted. May import no other
+kit crate.
 
 ```
 env/
