@@ -50,7 +50,9 @@ impl Target {
 
 /// Every existing path matched by any of `rules`, from one walk per search
 /// root. A matched dangling link contributes its own entry: nothing exists
-/// behind it to resolve, and naming the entry keeps it covered.
+/// behind it to resolve, and naming the entry keeps it covered. A rule with
+/// a leading `!` expands to what the rule without it matches, as in
+/// [`expand_each`].
 ///
 /// # Errors
 ///
@@ -126,6 +128,70 @@ pub fn expand_each<'a>(rules: impl IntoIterator<Item = &'a str>) -> Result<Match
         }
     }
     Ok(matches)
+}
+
+/// Every existing path that a glob tail matches below a directory given as
+/// a path.
+///
+/// Each rule is a directory and a tail. The directory is never read as glob
+/// text: it is walked as the path it is, so a `*`, a `?`, a backslash or a
+/// byte that is not UTF-8 in its name is itself. The tail is in the glob
+/// grammar, starts with `/`, and is matched against each path below the
+/// directory, written from that directory with a leading `/`. A directory
+/// that does not exist holds nothing to match. Rules that share a directory
+/// share one walk. A matched dangling link contributes its own entry, as in
+/// [`expand`].
+///
+/// # Errors
+///
+/// [`Error::Glob`] for a tail that cannot be translated,
+/// [`Error::Unresolved`] when a directory or one of the matches cannot be
+/// resolved, and [`Error::Io`] when a directory below one cannot be read.
+pub(crate) fn expand_beneath(rules: &[(PathBuf, String)]) -> Result<BTreeSet<PathBuf>> {
+    let mut by_directory: BTreeMap<&Path, Vec<Glob>> = BTreeMap::new();
+    for (directory, tail) in rules {
+        by_directory
+            .entry(directory)
+            .or_default()
+            .push(Glob::new(tail)?);
+    }
+    let mut found = BTreeSet::new();
+    for (directory, globs) in by_directory {
+        let root = match directory.canonicalize() {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(Error::Unresolved {
+                    what: "glob search root",
+                    path: directory.to_path_buf(),
+                    source: error,
+                });
+            }
+        };
+        let mut candidates = Vec::new();
+        walk_paths(&root, &mut candidates)?;
+        for candidate in candidates {
+            let relative = candidate
+                .strip_prefix(&root)
+                .map_err(|_error| Error::Escaped {
+                    candidate: candidate.clone(),
+                    root: root.clone(),
+                })?;
+            // The directory itself is the empty text.
+            let text = if relative.as_os_str().is_empty() {
+                String::new()
+            } else {
+                format!("/{}", glob::render(relative))
+            };
+            if globs.iter().any(|glob| glob.matches_text(&text)) {
+                found.insert(match match_target(&candidate)? {
+                    Target::Resolved(target) => target,
+                    Target::Dangling(_) => candidate,
+                });
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Resolve a glob match. Only a symbolic link whose target is missing

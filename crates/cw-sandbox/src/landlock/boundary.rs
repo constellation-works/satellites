@@ -52,9 +52,12 @@ pub struct Boundary {
     /// compiled; a name it matches afterwards is not held, and
     /// [`Notice::ExclusionsHeldAtCompile`] reports that rule.
     ///
-    /// A wildcard rule's prefix, the part before its first wildcard, is
-    /// resolved to its physical path like every other path here, so a rule
-    /// written through a symbolic link holds.
+    /// A wildcard rule is split at the last `/` before its first wildcard.
+    /// The directory before it is resolved to its physical path like every
+    /// other path here, so a rule written through a symbolic link holds,
+    /// and it is then walked as a path: a `*`, `?` or byte that is not
+    /// UTF-8 in the resolved name is itself. Only the rest of the rule is
+    /// matched as a glob, against each path below that directory.
     pub read_exclusions: Vec<String>,
     /// Directories or files the child may also modify. A directory that does
     /// not exist yet is created, owner-only, when the grants are compiled:
@@ -97,9 +100,11 @@ impl Boundary {
     ///
     /// [`crate::Error::Relative`] for a relative path in the boundary or in
     /// `extra`, before anything is created. The errors of
-    /// [`create_write_root`] for a write root, of [`rule::expand`] for a read
-    /// exclusion with a wildcard, and [`crate::Error::Io`] when a directory
-    /// that had to be walked cannot be read.
+    /// [`create_write_root`] for a write root, [`crate::Error::Glob`] and
+    /// [`crate::Error::Unresolved`] for a read exclusion with a wildcard that
+    /// cannot be translated or whose match cannot be resolved, and
+    /// [`crate::Error::Io`] when a directory that had to be walked cannot be
+    /// read.
     pub fn grants(&self, extra: Extra<'_>) -> Result<Compiled> {
         self.require_absolute(extra)?;
         let mut notices = Vec::new();
@@ -300,19 +305,21 @@ fn read_exclusion_paths<'a>(
     for rule in rules {
         let body = rule.strip_suffix("/**").unwrap_or(rule);
         if body.contains(['*', '?']) {
-            // `Boundary::grants` refused a relative rule, so `literal` starts
-            // with `/` and the cut falls on that byte or on a later `/`.
+            // `Boundary::grants` refused a relative rule, so the rule starts
+            // with `/` and there is a `/` before its first wildcard.
             let literal = &rule[..rule.find(['*', '?']).unwrap_or(rule.len())];
-            let cut = literal.rfind('/').unwrap_or(0).max(1);
-            // The roots are physical, so the rule's prefix is resolved too:
-            // a rule written through a symbolic link names the same tree,
-            // and is matched in the spelling the roots have.
-            let prefix = physical(Path::new(&rule[..cut]));
+            let slash = literal.rfind('/').unwrap_or(0);
+            // The roots are physical, so the rule's directory is resolved
+            // too: a rule written through a symbolic link names the same
+            // tree. From here the directory is a path, never glob text
+            // again, so its name cannot be reread as a wildcard and keeps
+            // every byte. Only the tail is matched as a glob.
+            let directory = physical(Path::new(if slash == 0 { "/" } else { &rule[..slash] }));
             if roots
                 .iter()
-                .any(|root| root.starts_with(&prefix) || prefix.starts_with(root))
+                .any(|root| root.starts_with(&directory) || directory.starts_with(root))
             {
-                wildcard.push(rejoin(&prefix, &rule[cut..]));
+                wildcard.push((directory, rule[slash..].to_owned()));
                 asked.push(rule.clone());
             }
         } else {
@@ -322,25 +329,10 @@ fn read_exclusion_paths<'a>(
     if wildcard.is_empty() {
         return Ok(excluded);
     }
-    excluded.extend(rule::expand(&wildcard)?);
+    excluded.extend(rule::expand_beneath(&wildcard)?);
     // The notice names each rule as the caller wrote it.
     notices.push(Notice::ExclusionsHeldAtCompile { rules: asked });
     Ok(excluded)
-}
-
-/// A wildcard rule with its literal prefix replaced by that prefix's
-/// physical path. `tail` is the rest of the rule, from the `/` that ended
-/// the prefix, or from the first name when the prefix is the root. A `*` or
-/// `?` in the resolved prefix reads as a wildcard, which can only widen what
-/// the rule withholds.
-fn rejoin(prefix: &Path, tail: &str) -> String {
-    let rendered = prefix.to_string_lossy();
-    let head = rendered.trim_end_matches('/');
-    if tail.starts_with('/') {
-        format!("{head}{tail}")
-    } else {
-        format!("{head}/{tail}")
-    }
 }
 
 /// A read root that is absent grants nothing, and creating it would be a

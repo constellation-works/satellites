@@ -7,6 +7,7 @@ mod expand;
 mod glob;
 mod list;
 
+pub(crate) use expand::expand_beneath;
 pub use expand::{Match, Matches, Target, expand, expand_each};
 pub use glob::Glob;
 pub use list::List;

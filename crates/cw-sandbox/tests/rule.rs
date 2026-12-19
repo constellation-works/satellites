@@ -274,4 +274,18 @@ fn a_rule_with_a_leading_bang_expands_to_what_its_body_matches() {
         .map(|entry| entry.entry.as_path())
         .collect();
     assert_eq!(found, [root.join("keep/a.env")]);
+    assert_eq!(
+        expand(&[marked]).expect("expand the marked rule"),
+        expand(&[plain]).expect("expand the plain rule")
+    );
+}
+
+/// A path is matched as text with a backslash read as `/`. The README
+/// states this as a limit; this test holds the statement to the code.
+#[test]
+fn a_backslash_in_a_name_is_read_as_a_separator() {
+    let star = glob("/d/*.env");
+    assert!(star.matches(Path::new("/d/a.env")));
+    assert!(!star.matches(Path::new("/d/a\\b.env")));
+    assert!(glob("/d/**/*.env").matches(Path::new("/d/a\\b.env")));
 }

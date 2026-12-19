@@ -341,6 +341,73 @@ fn a_wildcard_read_exclusion_written_through_a_link_is_held() {
     }
 }
 
+/// A link can resolve to a directory whose name holds a wildcard character.
+/// The resolved directory is walked as the path it is: read again as glob
+/// text, it would also name the sibling the wildcard matches, and withhold
+/// that instead.
+#[test]
+fn a_wildcard_in_a_resolved_directory_name_is_itself_and_spares_its_sibling() {
+    for (named, sibling) in [("ro*t", "roxt"), ("wh?t", "what")] {
+        let (_temp, base) = root();
+        write(&base.join(named).join("app/token.env"), "TOKEN");
+        write(&base.join(sibling).join("app/other.env"), "OTHER");
+        symlink(base.join(named), base.join("link")).expect("link");
+        let rule = format!("{}/link/app/*.env", base.display());
+
+        let compiled = compile(&Boundary {
+            read: vec![base.clone()],
+            read_exclusions: vec![rule.clone()],
+            ..Boundary::default()
+        });
+
+        assert!(
+            !grants_read(&compiled.grants, &base.join(named).join("app/token.env")),
+            "{named}: the file the rule names is withheld"
+        );
+        assert!(
+            grants_read(&compiled.grants, &base.join(sibling).join("app/other.env")),
+            "{named}: a sibling the rule never named stays readable"
+        );
+        assert_eq!(
+            compiled.notices,
+            [Notice::ExclusionsHeldAtCompile { rules: vec![rule] }]
+        );
+    }
+}
+
+/// A link can resolve to a directory whose name is not UTF-8. Written out
+/// as text the name would become the replacement character, which is some
+/// other directory's name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_resolved_directory_name_that_is_not_utf8_keeps_its_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let (_temp, base) = root();
+    let named = base.join(OsStr::from_bytes(b"caf\xe9"));
+    let sibling = base.join("caf\u{fffd}");
+    write(&named.join("token.env"), "TOKEN");
+    write(&sibling.join("other.env"), "OTHER");
+    symlink(&named, base.join("link")).expect("link");
+
+    let compiled = compile(&Boundary {
+        read: vec![base.clone()],
+        read_exclusions: vec![format!("{}/link/*.env", base.display())],
+        ..Boundary::default()
+    });
+
+    assert!(
+        !grants_read(&compiled.grants, &named.join("token.env")),
+        "the file the rule names is withheld: {:?}",
+        compiled.grants
+    );
+    assert!(
+        grants_read(&compiled.grants, &sibling.join("other.env")),
+        "the directory named by the replacement character is another directory"
+    );
+}
+
 /// A wildcard rule that cannot reach any granted path is not walked at all.
 #[test]
 fn a_wildcard_read_exclusion_outside_every_grant_carves_nothing() {
