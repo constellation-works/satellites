@@ -11,7 +11,7 @@ use std::io::{self, Read, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -56,7 +56,8 @@ pub enum Closed {
         /// What the second check found.
         reason: String,
     },
-    /// The handler panicked. The worker survives and its place is released.
+    /// [`Handler::call`] or [`Handler::refusal`] panicked for this peer.
+    /// The server goes on serving.
     HandlerPanicked {
         /// The peer's pid.
         pid: u32,
@@ -90,6 +91,15 @@ pub enum Refusal {
 /// The crate reads no body and writes none: what a request means, what an
 /// unparseable one is answered with and whether a closed connection is
 /// logged are the handler's.
+///
+/// A panic that unwinds out of any of the three methods stays in the
+/// connection it happened on. That connection is closed without an answer,
+/// the worker and its place go on to the next one, and nothing is retried.
+/// A panic in [`Self::call`] or [`Self::refusal`] is reported once, as
+/// [`Closed::HandlerPanicked`]; a panic in [`Self::closed`] is dropped, and
+/// what it was reporting with it. The handler's own state after its panic,
+/// a poisoned lock for one, is the handler's to recover. A process built
+/// to abort on panic ends as it would anywhere else.
 pub trait Handler: Send + Sync {
     /// Perform one authenticated request and return the response body.
     ///
@@ -151,16 +161,18 @@ impl Default for Limits {
 /// It owns the run's socket directory. Dropping it, or calling
 /// [`Self::shutdown`], stops accepting, sets every running call's
 /// `cancelled`, joins the workers and removes the socket and its directory.
-/// It waits for running handlers to return.
+/// It waits for running handlers to return. Only [`Self::shutdown`] can say
+/// that the directory could not be removed.
 pub struct Server {
-    // Declared in drop order: the threads are joined in `Drop` first, and
-    // the socket directory goes last.
     stop: Arc<AtomicBool>,
     wake: UnixStream,
     accept: Option<JoinHandle<()>>,
     workers: Vec<JoinHandle<()>>,
     anchor: Arc<AnchorSlot>,
-    socket: RunSocket,
+    path: PathBuf,
+    // Removed after the threads are joined: by `shutdown`, or when this
+    // field is dropped.
+    socket: Option<RunSocket>,
 }
 
 impl Server {
@@ -170,15 +182,19 @@ impl Server {
     ///
     /// The socket file's own mode is whatever the process's umask gives it:
     /// the run directory, at `0700`, is what keeps other users out. On
-    /// failure the run directory is removed.
+    /// failure the run directory is removed, unless the socket's name was
+    /// taken: whatever holds that name was not bound by this call and is
+    /// left where it is, in its directory.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] when the socket cannot be bound, and [`Error::Kernel`]
     /// when the listener cannot be set up or a thread cannot be started.
-    pub fn bind(socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self> {
+    pub fn bind(mut socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self> {
         let listener = UnixListener::bind(socket.path())
             .map_err(|error| Error::io("bind broker socket", socket.path(), error))?;
+        socket.bound();
+        let path = socket.path().to_path_buf();
         let kernel = |source| Error::Kernel {
             action: "start the broker listener",
             source,
@@ -230,20 +246,29 @@ impl Server {
             accept: Some(accept),
             workers,
             anchor,
-            socket,
+            path,
+            socket: Some(socket),
         })
     }
 
     /// Accept peers that are inside `anchor` from now on. Connections that
     /// arrived earlier have waited for this, up to [`Limits::anchor_wait`].
-    /// It has no effect after [`Self::refuse_all`].
+    /// It has no effect after [`Self::refuse_all`]. A connection is checked
+    /// both times against the anchor it was admitted under, so a second
+    /// call changes nothing for one already admitted.
     pub fn anchor(&self, anchor: Anchor) {
         self.anchor.bind(anchor);
     }
 
-    /// Close every connection from now on, waiting ones included, without
-    /// an answer. For a caller whose sandbox could not be identified: the
-    /// server keeps its socket until it is dropped, and admits nobody.
+    /// Admit nobody from now on. A connection that is waiting for an anchor
+    /// and every connection made later are closed without an answer, as
+    /// [`Closed::NoAnchor`]. This is for a caller whose sandbox could not be
+    /// identified: the server keeps its socket until it is dropped.
+    ///
+    /// It does not reach back. A connection admitted under an anchor that
+    /// was set earlier keeps that anchor: it is checked against it again
+    /// before its call, and served if it still passes. To stop those too,
+    /// shut the server down.
     pub fn refuse_all(&self) {
         self.anchor.close();
     }
@@ -251,27 +276,42 @@ impl Server {
     /// The path of the socket a client connects to.
     #[must_use]
     pub fn socket(&self) -> &Path {
-        self.socket.path()
+        &self.path
     }
 
-    /// Stop the server and remove its socket and directory. The same as
-    /// dropping it.
-    pub fn shutdown(self) {
-        drop(self);
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
+    /// Stop accepting, cancel what runs and join every thread. A second
+    /// call does nothing.
+    fn halt(&mut self) {
         self.anchor.close();
         self.stop.store(true, Ordering::SeqCst);
-        let _ = (&self.wake).write_all(&[1]);
         if let Some(accept) = self.accept.take() {
+            // Written once, while the accept thread still holds the other
+            // end: a write to a closed socket can raise `SIGPIPE`.
+            let _ = (&self.wake).write_all(&[1]);
             let _ = accept.join();
         }
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
+    }
+
+    /// Stop the server and remove its socket and directory. Dropping it
+    /// does the same and cannot report.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the server has stopped and its run directory is
+    /// still there: it holds something the server did not create, which is
+    /// left in place, or a removal failed.
+    pub fn shutdown(mut self) -> Result<()> {
+        self.halt();
+        self.socket.take().map_or(Ok(()), RunSocket::remove)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.halt();
     }
 }
 
@@ -279,7 +319,7 @@ impl std::fmt::Debug for Server {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Server")
-            .field("socket", &self.socket)
+            .field("socket", &self.path)
             .finish_non_exhaustive()
     }
 }
@@ -396,26 +436,26 @@ impl Acceptor {
             return;
         }
         let Some(anchor) = self.anchor.wait(self.limits.anchor_wait) else {
-            self.handler.closed(Closed::NoAnchor);
+            report(&*self.handler, Closed::NoAnchor);
             return;
         };
         let peer = match authenticate(&stream, &anchor) {
             Ok(peer) => peer,
             Err(Rejection { pid, reason }) => {
-                self.handler.closed(Closed::Unauthenticated { pid, reason });
+                report(&*self.handler, Closed::Unauthenticated { pid, reason });
                 return;
             }
         };
         let bound = self.limits.in_flight + self.limits.queued;
         if self.admitted.fetch_add(1, Ordering::SeqCst) >= bound {
             self.admitted.fetch_sub(1, Ordering::SeqCst);
-            respond(
-                stream,
-                &self.handler.refusal(Refusal::Busy {
-                    in_flight: self.limits.in_flight,
-                    queued: self.limits.queued,
-                }),
-            );
+            let busy = Refusal::Busy {
+                in_flight: self.limits.in_flight,
+                queued: self.limits.queued,
+            };
+            if let Some(body) = refusal_body(&*self.handler, busy, peer.pid) {
+                respond(stream, &body);
+            }
             return;
         }
         let admitted = Admitted {
@@ -471,26 +511,23 @@ impl Worker {
         let body = match read_frame(&mut reader, self.limits.request_cap) {
             Ok(body) => body,
             Err(FrameError::TooLarge { declared }) => {
-                respond(
-                    stream,
-                    &self.handler.refusal(Refusal::TooLarge {
-                        declared,
-                        cap: self.limits.request_cap,
-                    }),
-                );
+                let too_large = Refusal::TooLarge {
+                    declared,
+                    cap: self.limits.request_cap,
+                };
+                if let Some(body) = refusal_body(&*self.handler, too_large, peer.pid) {
+                    respond(stream, &body);
+                }
                 return;
             }
             Err(FrameError::Io(_)) => {
-                self.handler
-                    .closed(Closed::IncompleteRequest { pid: peer.pid });
+                report(&*self.handler, Closed::IncompleteRequest { pid: peer.pid });
                 return;
             }
         };
         if let Err(Rejection { reason, .. }) = reauthenticate(&peer, &anchor) {
-            self.handler.closed(Closed::PeerChanged {
-                pid: peer.pid,
-                reason,
-            });
+            let pid = peer.pid;
+            report(&*self.handler, Closed::PeerChanged { pid, reason });
             return;
         }
         let response = self.call(&stream, body, peer.pid);
@@ -540,6 +577,8 @@ impl Worker {
             let Ok(admitted) = next else {
                 return;
             };
+            // Released however this connection ends, an unwind included.
+            let _place = Place(&self.admitted);
             if !self.stop.load(Ordering::SeqCst) {
                 let pid = admitted.peer.pid;
                 // A handler that panics must not take the worker or its
@@ -547,11 +586,19 @@ impl Worker {
                 // that answers `Busy` for ever. The connection is dropped,
                 // so the peer sees a close.
                 if catch_unwind(AssertUnwindSafe(|| self.serve(admitted))).is_err() {
-                    self.handler.closed(Closed::HandlerPanicked { pid });
+                    report(&*self.handler, Closed::HandlerPanicked { pid });
                 }
             }
-            self.admitted.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+}
+
+/// One admitted connection's place in the bound, given back on drop.
+struct Place<'a>(&'a AtomicUsize);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -613,6 +660,23 @@ impl Read for RequestReader<'_> {
             }
         }
     }
+}
+
+/// The handler's bytes for a refusal. `None` when it panicked: the peer is
+/// then closed without an answer, and that is reported in the refusal's
+/// place.
+fn refusal_body(handler: &dyn Handler, refusal: Refusal, pid: u32) -> Option<Vec<u8>> {
+    let body = catch_unwind(AssertUnwindSafe(|| handler.refusal(refusal))).ok();
+    if body.is_none() {
+        report(handler, Closed::HandlerPanicked { pid });
+    }
+    body
+}
+
+/// Tell the handler a connection was closed without an answer. A handler
+/// that panics here is not told that either: nothing reports a report.
+fn report(handler: &dyn Handler, closed: Closed) {
+    let _ = catch_unwind(AssertUnwindSafe(|| handler.closed(closed)));
 }
 
 fn respond(mut stream: UnixStream, body: &[u8]) {

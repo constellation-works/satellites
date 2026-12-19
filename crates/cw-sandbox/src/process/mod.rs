@@ -30,6 +30,43 @@ pub struct StartKey {
     pub start: u64,
 }
 
+/// What could be established about a pid.
+///
+/// A missing answer is not an absent process: a query can fail on a
+/// process that is running. A caller that removes something when a process
+/// is gone acts on [`Presence::Gone`] alone.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// The kernel has no process with this pid.
+    Gone,
+    /// A process has this pid, and this is its start key. It may be a
+    /// later process than the one a caller remembers.
+    Running(StartKey),
+    /// A process may have this pid: it could not be described, or the pid
+    /// is not one a process can have.
+    Unknown,
+}
+
+/// Whether `pid` names a process, and which.
+///
+/// Absence is the kernel's own answer to a signal that sends nothing, not
+/// a failed read: `/proc` may be unmounted or hide a process that runs.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "kill with signal 0 is a libc call")]
+pub(crate) fn presence(pid: u32) -> Presence {
+    // Zero and negative numbers name process groups to `kill`.
+    let Some(raw) = libc::pid_t::try_from(pid).ok().filter(|raw| *raw > 0) else {
+        return Presence::Unknown;
+    };
+    // SAFETY: signal 0 delivers nothing; the call only looks the pid up.
+    let found = unsafe { libc::kill(raw, 0) } == 0;
+    if !found && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return Presence::Gone;
+    }
+    start_key(pid).map_or(Presence::Unknown, Presence::Running)
+}
+
 /// The start key of `pid`, while the kernel still describes that process.
 ///
 /// `None` when the process is gone or cannot be read, and on a target that

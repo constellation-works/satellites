@@ -117,8 +117,9 @@ fn host(parent: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     let status = child.wait()?;
 
-    // 4. Stop serving. This removes the socket and the run directory.
-    server.shutdown();
+    // 4. Stop serving. This removes the socket and the run directory, and
+    //    says so if it could not.
+    server.shutdown()?;
     if status.success() {
         Ok(())
     } else {

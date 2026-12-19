@@ -27,7 +27,8 @@ use cw_sandbox::broker::{
     Anchor, Closed, ExchangeError, Handler, Limits, Refusal, RunSocket, Server, Timing, exchange,
 };
 use std::io::{self, Read as _, Write as _};
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -62,6 +63,8 @@ const SOCKET: &str = "CW_SANDBOX_TEST_SOCKET";
 /// call is cancelled, and `hold` returns when the test releases it.
 #[derive(Default)]
 struct Recording {
+    /// When set, `refusal` and `closed` panic after they record.
+    callbacks_panic: AtomicBool,
     calls: Mutex<Vec<(Vec<u8>, u32)>>,
     cancelled: AtomicBool,
     closed: Mutex<Vec<Closed>>,
@@ -97,7 +100,12 @@ impl Recording {
     fn wait_for(&self, what: &str, ready: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + SETTLE;
         while !ready(self) {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: calls {:?}, closed {:?}",
+                self.bodies(),
+                self.closed()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -129,6 +137,10 @@ impl Handler for Recording {
 
     fn refusal(&self, refusal: Refusal) -> Vec<u8> {
         self.refusals.lock().expect("refusals").push(refusal);
+        assert!(
+            !self.callbacks_panic.load(Ordering::SeqCst),
+            "the fixture handler was asked to panic in refusal"
+        );
         match refusal {
             Refusal::Busy { .. } => b"busy".to_vec(),
             Refusal::TooLarge { .. } => b"too-large".to_vec(),
@@ -137,6 +149,10 @@ impl Handler for Recording {
 
     fn closed(&self, closed: Closed) {
         self.closed.lock().expect("closed").push(closed);
+        assert!(
+            !self.callbacks_panic.load(Ordering::SeqCst),
+            "the fixture handler was asked to panic in closed"
+        );
     }
 }
 
@@ -161,6 +177,15 @@ impl Running {
         }
     }
 
+    /// Wait until the first call is running, then let the peer go on. A
+    /// peer that closed its first connection, or exited, before a worker
+    /// had read it would have sent a request macOS cannot read.
+    fn open_gate(&self) {
+        self.handler
+            .wait_for("the first call", |handler| !handler.calls().is_empty());
+        std::fs::write(gate(self.server.socket()), b"").expect("open the gate");
+    }
+
     /// Name `sandbox` as the one peers must be inside.
     fn anchor(&self, sandbox: &Sandboxed) {
         let anchor = Anchor::for_sandbox(sandbox.pid()).expect("anchor the sandbox");
@@ -174,13 +199,18 @@ struct Sandboxed(Child);
 
 impl Sandboxed {
     fn start(scenario: &str, socket: &Path) -> Self {
+        Self::start_with(scenario, socket, Stdio::piped())
+    }
+
+    /// Start the peer with `input` as its standard input.
+    fn start_with(scenario: &str, socket: &Path, input: Stdio) -> Self {
         let binary = std::env::current_exe().expect("the test binary's path");
         let child = sandbox(&binary)
             .args(["--exact", "sandboxed_peer", "--ignored", "--nocapture"])
             .env_clear()
             .env(SCENARIO, scenario)
             .env(SOCKET, socket)
-            .stdin(Stdio::piped())
+            .stdin(input)
             .stdout(Stdio::piped())
             .spawn()
             .expect("start the sandbox");
@@ -282,6 +312,15 @@ fn sandbox_or_skip(test: &str) -> bool {
     false
 }
 
+/// A stream socket that is not connected yet, for a peer to connect.
+fn unconnected() -> OwnedFd {
+    // SAFETY: `socket` returns a new descriptor, or -1.
+    let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    assert!(descriptor >= 0, "socket: {}", io::Error::last_os_error());
+    // SAFETY: `descriptor` is open and nothing else owns it.
+    unsafe { OwnedFd::from_raw_fd(descriptor) }
+}
+
 /// A root for a test's broker directory, which the test names beneath it so
 /// that it is created private. Short, because the temporary directory a host
 /// configures can be too long for a socket address.
@@ -311,6 +350,34 @@ fn ask(socket: &Path, body: &[u8]) -> String {
 
 fn connect(socket: &Path) -> UnixStream {
     let stream = UnixStream::connect(socket).expect("connect to the broker");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("read timeout");
+    stream
+}
+
+/// Connect the unconnected socket this process was given as its standard
+/// input to the server at `socket`.
+fn connect_inherited(socket: &Path) -> UnixStream {
+    // SAFETY: all-zero is a valid `sockaddr_un`.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::sa_family_t::try_from(libc::AF_UNIX).expect("address family");
+    #[cfg(target_os = "macos")]
+    {
+        address.sun_len = u8::try_from(size_of_val(&address)).expect("address length");
+    }
+    let path = socket.as_os_str().as_bytes();
+    assert!(path.len() < address.sun_path.len(), "a short socket path");
+    for (slot, byte) in address.sun_path.iter_mut().zip(path) {
+        *slot = libc::c_char::from_ne_bytes([*byte]);
+    }
+    let length = libc::socklen_t::try_from(size_of_val(&address)).expect("address length");
+    // SAFETY: descriptor 0 is the socket the test passed down; `address` is
+    // initialized and `length` is its size.
+    let connected = unsafe { libc::connect(0, (&raw const address).cast(), length) };
+    assert_eq!(connected, 0, "connect: {}", io::Error::last_os_error());
+    // SAFETY: descriptor 0 is open and nothing else in this process uses it.
+    let stream = unsafe { UnixStream::from_raw_fd(0) };
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("read timeout");
@@ -350,6 +417,26 @@ fn send(stream: &mut UnixStream, body: &[u8]) {
         .write_all(&length.to_be_bytes())
         .and_then(|()| stream.write_all(body))
         .expect("send a request");
+}
+
+/// The file a peer waits for before it closes its first connection. It is
+/// beside the broker directory, three levels above the socket.
+fn gate(socket: &Path) -> PathBuf {
+    socket
+        .ancestors()
+        .nth(3)
+        .expect("the test root above the socket")
+        .join("gate")
+}
+
+/// Wait in the peer until the test opens the gate.
+fn await_gate(socket: &Path) {
+    let gate = gate(socket);
+    let deadline = Instant::now() + SETTLE * 2;
+    while !gate.exists() {
+        assert!(Instant::now() < deadline, "the test never opened the gate");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Fill the server's one worker and its one queued place, ask a third time,
@@ -425,29 +512,50 @@ fn sandboxed_peer() {
         "trickle" => format!("{}|{}", trickle(&socket), ask(&socket, b"after")),
         "busy" => {
             let (running, mut queued, third) = fill(&socket, b"wait", b"second");
+            await_gate(&socket);
             // Closing the running call's connection cancels it, which frees
             // the worker for the queued one.
             drop(running);
             format!("{third}|{}", reply(&mut queued))
         }
         "recheck" => {
-            // The queued request is complete and unread when this process
-            // exits: the worker is held until the test releases it. Another
-            // process keeps the connection open meanwhile, as a peer that
-            // hands its descriptor on would.
-            let (_running, queued, third) = fill(&socket, b"hold", b"late");
-            #[expect(
-                clippy::zombie_processes,
-                reason = "the holder must outlive this process, which is the case under test"
-            )]
-            let _holder = Command::new("/bin/sleep")
-                .arg("5")
-                .stdin(Stdio::from(OwnedFd::from(queued)))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("start the process that keeps the connection");
+            // The worker is held until the test releases it, so the queued
+            // request is complete and unread when this process exits. The
+            // queued connection is on a socket the test process made and
+            // keeps: this process connects it, so it is the peer, and the
+            // connection outlives it.
+            let mut running = connect(&socket);
+            send(&mut running, b"hold");
+            let mut queued = connect_inherited(&socket);
+            send(&mut queued, b"late");
+            // Connections are admitted in order, so an answer to this one
+            // shows the queued one was authenticated and admitted.
+            let third = ask(&socket, b"third");
+            await_gate(&socket);
             third
+        }
+        "refused" => {
+            let (mut running, mut queued, third) = fill(&socket, b"hold", b"late");
+            await_gate(&socket);
+            // The server has been told to refuse all by now.
+            let after = ask(&socket, b"after");
+            format!(
+                "{third}|{after}|{}|{}",
+                reply(&mut running),
+                reply(&mut queued)
+            )
+        }
+        "callbacks" => {
+            let (running, mut queued, third) = fill(&socket, b"wait", b"second");
+            await_gate(&socket);
+            drop(running);
+            let second = reply(&mut queued);
+            let panicked = ask(&socket, b"panic");
+            let oversized = ask(&socket, &[b'x'; CAP as usize + 1]);
+            format!(
+                "{third}|{second}|{panicked}|{oversized}|{}",
+                ask(&socket, b"last")
+            )
         }
         "abandon" => {
             let (_running, queued, third) = fill(&socket, b"hold", b"late");
@@ -560,6 +668,41 @@ fn a_server_told_to_refuse_all_closes_without_waiting_for_an_anchor() {
     assert_eq!(running.handler.closed(), [Closed::NoAnchor]);
 }
 
+/// Refusing all does not reach back: what was admitted under the anchor is
+/// still served, and nobody new is admitted.
+#[test]
+fn a_server_told_to_refuse_all_still_serves_what_it_had_admitted() {
+    if !sandbox_or_skip("a_server_told_to_refuse_all_still_serves_what_it_had_admitted") {
+        return;
+    }
+    let running = Running::start(Limits {
+        in_flight: 1,
+        queued: 1,
+        ..Limits::default()
+    });
+    let mut peer = Sandboxed::start("refused", running.server.socket());
+    running.anchor(&peer);
+    // The busy answer shows the two connections before it were admitted.
+    running
+        .handler
+        .wait_for("the queued connection", |handler| {
+            handler.refusals().len() == 1
+        });
+
+    running.server.refuse_all();
+    running.open_gate();
+    running
+        .handler
+        .wait_for("the connection made afterwards", |handler| {
+            handler.closed() == [Closed::NoAnchor]
+        });
+    running.handler.release();
+
+    assert_eq!(peer.outcome(), "busy|closed|echo:hold|echo:late");
+    assert_eq!(running.handler.bodies(), ["hold", "late"]);
+    assert_eq!(running.handler.closed(), [Closed::NoAnchor]);
+}
+
 #[test]
 fn an_oversized_request_is_answered_without_being_dispatched() {
     if !sandbox_or_skip("an_oversized_request_is_answered_without_being_dispatched") {
@@ -596,6 +739,7 @@ fn a_connection_beyond_the_bound_is_answered_busy_without_being_read() {
     });
     let mut peer = Sandboxed::start("busy", running.server.socket());
     running.anchor(&peer);
+    running.open_gate();
 
     assert_eq!(peer.outcome(), "busy|echo:second");
     assert_eq!(
@@ -678,13 +822,20 @@ fn a_peer_that_exits_before_its_request_is_read_is_closed() {
         queued: 1,
         ..Limits::default()
     });
-    let mut peer = Sandboxed::start("recheck", running.server.socket());
+    // This process keeps the connection the peer makes: the peer connects a
+    // socket made here, so the connection outlives the peer and no process
+    // is left behind to hold it.
+    let kept = unconnected();
+    let passed = kept.try_clone().expect("a second handle on the socket");
+    let mut peer = Sandboxed::start_with("recheck", running.server.socket(), Stdio::from(passed));
     running.anchor(&peer);
+    running.open_gate();
 
-    // The peer was authenticated and admitted twice, and has now exited with
-    // its second request complete, unread, and its connection still open in
-    // another process.
+    // The peer was authenticated and admitted twice, and has now exited and
+    // been reaped with its second request complete, unread, and its
+    // connection still open here.
     assert_eq!(peer.outcome(), "busy");
+    drop(kept.try_clone().expect("the connection is still open here"));
     running.handler.release();
     running.handler.wait_for("the second check", |handler| {
         handler
@@ -805,7 +956,7 @@ fn shutdown_cancels_a_running_call_and_removes_the_run_directory() {
     server.anchor(Anchor::for_sandbox(peer.pid()).expect("anchor the sandbox"));
     handler.wait_for("the call to start", |handler| handler.calls().len() == 1);
 
-    server.shutdown();
+    server.shutdown().expect("shut the server down");
 
     assert_eq!(peer.outcome(), "echo:wait", "shutdown waits for the call");
     assert!(handler.cancelled.load(Ordering::SeqCst));
@@ -814,17 +965,113 @@ fn shutdown_cancels_a_running_call_and_removes_the_run_directory() {
 }
 
 #[test]
-fn a_socket_that_cannot_be_bound_leaves_no_run_directory() {
+fn shutdown_reports_a_run_directory_it_could_not_remove() {
+    let Running {
+        server,
+        handler: _,
+        root: _root,
+    } = Running::start(Limits::default());
+    let dir = server
+        .socket()
+        .parent()
+        .expect("the run directory")
+        .to_path_buf();
+    std::fs::write(dir.join("not-ours"), b"keep").expect("a file the server did not create");
+
+    let error = server
+        .shutdown()
+        .expect_err("a directory that is not empty");
+
+    assert!(matches!(error, Error::Io { .. }), "{error:?}");
+    assert_eq!(
+        std::fs::read(dir.join("not-ours")).expect("the other file"),
+        b"keep"
+    );
+    assert!(
+        !dir.join("broker.sock").exists() && !dir.join("owner").exists(),
+        "what the server created is removed"
+    );
+}
+
+/// The name was not bound by this attempt, so what holds it is not the
+/// server's to remove.
+#[test]
+fn a_socket_name_that_is_taken_is_reported_and_left_in_place() {
     let root = short_root();
     let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
     let dir = socket.dir().to_path_buf();
-    std::fs::write(socket.path(), b"").expect("plant a file where the socket goes");
+    let taken = socket.path().to_path_buf();
+    std::fs::write(&taken, b"keep").expect("plant a file where the socket goes");
     let handler: Arc<dyn Handler> = Arc::new(Recording::default());
 
     let error = Server::bind(socket, handler, Limits::default()).expect_err("an occupied path");
 
-    assert!(matches!(error, Error::Io { .. }), "{error:?}");
-    assert!(!dir.exists(), "a failed bind removes the run directory");
+    assert!(
+        matches!(&error, Error::Io { path, .. } if *path == taken),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read(&taken).expect("the planted file"), b"keep");
+    assert!(
+        !dir.join("owner").exists(),
+        "the owner record this attempt wrote is removed"
+    );
+}
+
+/// A panic in `refusal` or `closed` is contained on the thread it happens
+/// on, the accept thread included, and costs no place.
+#[test]
+fn a_handler_whose_callbacks_panic_keeps_the_server_serving() {
+    if !sandbox_or_skip("a_handler_whose_callbacks_panic_keeps_the_server_serving") {
+        return;
+    }
+    let running = Running::start(Limits {
+        request_cap: CAP,
+        in_flight: 1,
+        queued: 1,
+        ..Limits::default()
+    });
+    running
+        .handler
+        .callbacks_panic
+        .store(true, Ordering::SeqCst);
+    let mut peer = Sandboxed::start("callbacks", running.server.socket());
+    running.anchor(&peer);
+
+    // `closed` panics on the accept thread for this process, which is
+    // outside the sandbox.
+    assert_eq!(ask(running.server.socket(), b"host"), "closed");
+    running.open_gate();
+    // Then `refusal` for a busy server on the accept thread, `call` and
+    // `closed` on a worker, and `refusal` for an oversized request on a
+    // worker. Each peer sees a close; the requests around them are served.
+    assert_eq!(peer.outcome(), "closed|echo:second|closed|closed|echo:last");
+
+    let closed = running.handler.closed();
+    let panicked = closed
+        .iter()
+        .filter(|closed| matches!(closed, Closed::HandlerPanicked { .. }))
+        .count();
+    assert_eq!(
+        panicked, 3,
+        "one report for each panic but its own: {closed:?}"
+    );
+    assert_eq!(
+        running.handler.refusals(),
+        [
+            Refusal::Busy {
+                in_flight: 1,
+                queued: 1
+            },
+            Refusal::TooLarge {
+                declared: CAP + 1,
+                cap: CAP
+            }
+        ]
+    );
+    assert_eq!(
+        running.handler.bodies(),
+        ["wait", "second", "panic", "last"]
+    );
 }
 
 /// The socket file's own mode follows the umask: what keeps another user

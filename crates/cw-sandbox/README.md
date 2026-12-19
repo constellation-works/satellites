@@ -46,7 +46,7 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset`, `Guard` and `tcp_connect_only` |
 | `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
-| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
+| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
 ## The broker
 
@@ -79,7 +79,7 @@ match Anchor::for_sandbox(child.id()) {
 child.wait()?;
 
 // Stops the listener and removes the socket and its directory.
-server.shutdown();
+server.shutdown()?;
 # Ok(())
 # }
 ```
@@ -129,7 +129,8 @@ peer may ask for and what the two answered refusals say are the handler's.
   `exec` with `no_new_privs` set, so everything it spawns inherits it.
 - **Deterministic and quiet.** The same inputs on the same filesystem give the same
   grants. The crate does not log: what a caller may want to log is returned, as
-  `Compiled::notices` and `Ruleset::vanished`, or handed to `Handler::closed`.
+  `Compiled::notices`, `Ruleset::vanished` and the broker's `Sweep`, or handed to
+  `Handler::closed`.
 
 The broker's:
 
@@ -156,18 +157,32 @@ The broker's:
   most `Limits::in_flight` calls run and `Limits::queued` wait; the next
   authenticated peer is answered with the handler's bytes for `Refusal::Busy`
   without its request being read.
-- **A handler that panics costs one connection.** Its peer sees a close, the worker
-  and its place stay, and `Closed::HandlerPanicked` is reported.
+- **A handler that panics costs one connection.** A panic that unwinds out of
+  `Handler::call`, `Handler::refusal` or `Handler::closed` stays on the connection
+  it happened on, on a worker and on the accept thread alike. That peer sees a
+  close, its request is not retried, and the worker and its place go on to the
+  next connection. A panic in `call` or `refusal` is reported once, as
+  `Closed::HandlerPanicked`; a panic in `closed` is dropped with what it was
+  reporting.
 - **The socket is private to the user.** The directory a run directory is created
   under must be this user's at mode `0700`, with no ancestor another user can write
   or replace; a missing one is created that way. The run directory is `0700` and the
   socket path is refused before anything is created if it does not fit a socket
   address. It is never moved to a temporary directory.
-- **Nothing is left behind.** Dropping a `Server` or a `RunSocket` removes the
-  socket, the owner file and the directory, on every failure path too. A server that
-  was killed is swept by the next `RunSocket::create` under the same parent, and by
-  `RunSocket::sweep_orphaned`: only a directory whose recorded owner is no longer
-  that process is removed.
+- **A run removes what it created, and only that.** Dropping a `Server` or a
+  `RunSocket` removes the owner file, the socket once the server has bound it, and
+  the directory, on every failure path too. A name it did not create is never
+  unlinked: a file found where the socket would go, or anything else in the
+  directory, stays, and the directory with it. `Server::shutdown` and
+  `RunSocket::remove` report that; a drop cannot.
+- **A sweep removes only what it is sure of.** A server that was killed is swept
+  by the next `RunSocket::create` under the same parent, and by
+  `RunSocket::sweep_orphaned`. A run directory goes only when its owner record is
+  a regular file of this user holding exactly a pid and a start time, the kernel
+  has no process with that pid or the process with that pid started at another
+  time, and the directory holds nothing but this user's socket and owner file. An
+  owner that could not be looked up, an inexact record and a directory holding
+  anything else are left untouched and listed in `Sweep::kept` with the reason.
 - **The client knows who answered.** `exchange` checks that the process serving the
   socket runs as its own user before it sends, and reads no more than its response
   cap. With a deadline, the whole exchange ends at it.
@@ -216,6 +231,17 @@ The broker's:
   keeps other users out.
 - A run directory whose owner could not be recorded, because the process's start
   time was unreadable, is never swept: only dropping its `RunSocket` removes it.
+  Nor is one a sweep was not sure of: it stays, and is reported again, until the
+  caller looks at it.
+- A sweep asks this process's own kernel view whether a pid is gone. A broker
+  directory shared between pid namespaces must not be swept from a namespace that
+  cannot see the owners.
+- The recovery from a panic is for a panic that unwinds. A process built to abort
+  on panic ends. What the handler's own state is after its panic, a poisoned lock
+  for one, is the handler's to recover: the server only keeps serving.
+- `Server::refuse_all` does not reach back. A connection admitted under an anchor
+  set earlier is still checked against that anchor and served; shutting the server
+  down is what stops those.
 - A peer that closes its connection before a worker reads its request, and is still
   running, is closed unserved on macOS. On Linux its request is dispatched, to a
   call that is cancelled.
