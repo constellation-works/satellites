@@ -30,6 +30,15 @@ const DETAIL_PRETTY: &str = concat!(
 /// beyond ASCII.
 const CONTROLS: &str = "a\u{7f}b\u{80}c\u{85}d\u{9f}e\t\n\u{7e}\u{a0}é\u{1b}";
 
+/// The characters that are not controls and still break a line or reorder
+/// it: the line and paragraph separators and the bidirectional formatting
+/// characters.
+const RESHAPING: &str = concat!(
+    "\u{61c}\u{200e}\u{200f}\u{2028}\u{2029}",
+    "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}",
+    "\u{2066}\u{2067}\u{2068}\u{2069}",
+);
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Serialize)]
@@ -216,6 +225,48 @@ fn control_characters_in_a_value_are_escaped() -> TestResult {
     Ok(())
 }
 
+/// A line separator and a right-to-left override are not control characters,
+/// yet one breaks the line on many terminals and the other reorders the rest
+/// of it. A zero-width joiner and text beyond ASCII change neither.
+#[test]
+fn separators_and_bidi_marks_in_a_cell_are_escaped_on_one_line() -> TestResult {
+    let table = Table::new([Column::new("ID"), Column::new("TITLE")]).row([
+        Cell::new("n1"),
+        Cell::new("up\u{2028}n2  forged\u{202e}txt.exe a\u{200d}b café 漢字"),
+    ]);
+    let title = "up\\u{2028}n2  forged\\u{202e}txt.exe a\u{200d}b café 漢字";
+    assert_eq!(
+        render(&table, Probe::terminal(None))?,
+        format!("ID  TITLE\nn1  {title}\n")
+    );
+    assert_eq!(render(&table, Probe::piped())?, format!("n1\t{title}\n"));
+    Ok(())
+}
+
+/// Every character of the set, in a value and in free text, which keeps its
+/// line breaks and tabs and nothing else.
+#[test]
+fn every_separator_and_bidi_mark_is_escaped_in_values_and_text() -> TestResult {
+    let escaped = RESHAPING
+        .chars()
+        .map(|character| format!("\\u{{{:x}}}", u32::from(character)))
+        .collect::<String>();
+    assert_eq!(cw_cli::escape(RESHAPING), escaped);
+    assert_eq!(
+        cw_cli::escape("a\u{200d}b\u{fe0f} é"),
+        "a\u{200d}b\u{fe0f} é"
+    );
+
+    let mut sink = sink(Probe::piped(), None);
+    sink.emit_text(&"payload", |_| format!("one\n\t{RESHAPING}"))?;
+    sink.notice(RESHAPING);
+    sink.finish()?;
+    let (out, err) = sink.into_parts();
+    assert_eq!(String::from_utf8(out)?, format!("one\n\t{escaped}\n"));
+    assert_eq!(String::from_utf8(err)?, format!("{escaped}\n"));
+    Ok(())
+}
+
 #[test]
 fn notice_and_warn_escape_every_control_character() -> TestResult {
     let hostile = "path\nforged error: boom\r\ttab\u{1b}[31m";
@@ -361,9 +412,39 @@ fn json_escapes_del_and_c1_controls_compact_and_pretty() -> TestResult {
 }
 
 #[test]
+fn json_escapes_separators_and_bidi_marks_and_parses_back() -> TestResult {
+    let payload = serde_json::json!({ "note": RESHAPING, RESHAPING: ["a\u{200d}b é"] });
+    for pretty in [false, true] {
+        let mut sink = sink(Probe::piped(), Some(Format::Json));
+        if pretty {
+            sink = sink.pretty_json();
+        }
+        sink.emit(&payload, |_| Table::default())?;
+        sink.finish()?;
+        let written = String::from_utf8(sink.into_parts().0)?;
+        assert!(!written.contains(|character| RESHAPING.contains(character)));
+        for character in RESHAPING.chars() {
+            let escape = format!("\\u{:04x}", u32::from(character));
+            assert_eq!(
+                written.matches(&escape).count(),
+                2,
+                "{escape} in {written:?}"
+            );
+        }
+        assert!(written.contains("a\u{200d}b é"), "{written:?}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&written)?,
+            payload
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn json_without_such_characters_is_unchanged_byte_for_byte() -> TestResult {
-    let payload =
-        serde_json::json!({ "text": "tab\t line\n esc\u{1b} quote\" back\\ é \u{a0} \u{2028}" });
+    let payload = serde_json::json!({
+        "text": "tab\t line\n esc\u{1b} quote\" back\\ é \u{a0} \u{200d} \u{2027} \u{202f}"
+    });
     let mut sink = sink(Probe::piped(), Some(Format::Json));
     sink.emit(&payload, |_| Table::default())?;
     sink.finish()?;

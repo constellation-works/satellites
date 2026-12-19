@@ -1,7 +1,7 @@
 //! Text wrapped to a terminal's width, for a detail view.
 //!
 //! Width is measured in display columns on the escaped form of the text,
-//! the form the sink writes, so a control character counts as its visible
+//! the form the sink writes, so an escaped character counts as its visible
 //! escape (`\u{1b}` is six columns). A character and the zero-width characters
 //! that follow it (a variation selector such as the emoji presentation selector
 //! U+FE0F, a combining mark, a zero-width joiner and the character it joins)
@@ -12,7 +12,7 @@
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::escape::escape;
+use super::escape::{escape, is_escaped};
 
 /// The least room for text on a line at which [`wrap`] wraps at all.
 const MIN_ROOM: usize = 8;
@@ -169,7 +169,7 @@ fn units(text: &str) -> impl Iterator<Item = &str> {
         let mut end = first.len_utf8();
         let mut joined = false;
         for (at, character) in chars {
-            let joins = joined && !character.is_control();
+            let joins = joined && !is_escaped(character);
             if !joins && !is_zero_width(character) {
                 break;
             }
@@ -182,10 +182,10 @@ fn units(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Whether `c` continues the character before it: not a control character,
+/// Whether `c` continues the character before it: not written as an escape,
 /// and no columns of its own.
 fn is_zero_width(character: char) -> bool {
-    !character.is_control() && character.width() == Some(0)
+    !is_escaped(character) && character.width() == Some(0)
 }
 
 /// The display columns of one unit from [`units`]: the unit as a whole, so
@@ -194,17 +194,17 @@ fn unit_width(unit: &str) -> usize {
     let mut chars = unit.chars();
     match (chars.next(), chars.next()) {
         (Some(character), None) => char_width(character),
-        (Some(character), Some(_)) if character.is_control() => char_width(character),
+        (Some(character), Some(_)) if is_escaped(character) => char_width(character),
         _ => unit.width(),
     }
 }
 
-/// The display columns `c` takes as the sink writes it: a control character
+/// The display columns `c` takes as the sink writes it: an escaped character
 /// as its escape, a tab as the one space it is written as.
 fn char_width(character: char) -> usize {
     if character == '\t' {
         1
-    } else if character.is_control() {
+    } else if is_escaped(character) {
         let mut buf = [0; 4];
         escape(character.encode_utf8(&mut buf)).len()
     } else {

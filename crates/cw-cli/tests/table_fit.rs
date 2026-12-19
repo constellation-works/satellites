@@ -631,6 +631,15 @@ fn wrap_measures_the_escaped_form() {
 }
 
 #[test]
+fn wrap_measures_an_escaped_bidi_mark_as_its_escape() {
+    // A right-to-left override has no columns of its own and prints as
+    // `\u{202e}`, eight columns: `ab\u{202e}cd` is twelve.
+    let text = "xx ab\u{202e}cd";
+    assert_eq!(wrap(text, Some(14), 0), "xx\nab\u{202e}cd");
+    assert_eq!(wrap(text, Some(15), 0), text);
+}
+
+#[test]
 fn wrap_leaves_the_text_alone_without_room() {
     let text = "a line that is long enough to wrap somewhere";
     assert_eq!(wrap(text, None, 0), text);
