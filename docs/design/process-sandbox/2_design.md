@@ -2,218 +2,242 @@
 title: cw-sandbox — Design
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-11
+updated_date: 2026-12-19
 status: Draft
 feature: process-sandbox
 doc_role: design
-summary: What a cw-sandbox crate owns, the rules every backend follows, its API, how it meets cw-supervise, what stays with Orbit, and what v1 leaves out.
+summary: Which of Orbit's sandbox and broker code moves into cw-sandbox and which stays, the crate's surface and dependencies, the four stages with their tasks and gates, how Orbit pins the crate, and the security review each stage owes.
 ---
 
 # cw-sandbox — Design
 
-A proposal, not yet approved. The reasons are in the [overview](1_overview.md) and the open choices in the [decisions](4_decisions.md). Facts about Orbit were read from its `agent-main` (`409269a`) on 2026-12-04. Landlock ABI facts are from the [kernel documentation for 7.2](https://docs.kernel.org/7.2/userspace-api/landlock.html).
+Not yet approved. The reasons are in the [overview](1_overview.md) and the choices in the [decisions](4_decisions.md). Facts about Orbit were read from its `agent-main` at `77e31a430b` on 2026-12-19; the [module map](specs/module-map.md) cites the file and line behind each one.
 
-## 1. What the crate owns
+## 1. The method
 
-`cw-sandbox` owns starting a child inside a boundary: compiling a [boundary](1_overview.md#2-core-concepts) to one backend's form, checking the host can enforce it, and changing a `std::process::Command` so the child starts confined. It is mechanism (STD-02 §R4). It knows no tool's profiles, file names, provider directories or glob grammar.
+The crate is a port. An algorithm moves as it is: the same syscalls, the same argument order, the same SBPL lines. What changes at the crate's edge is the vocabulary: Orbit's error, environment and request types are replaced by the crate's own. Nothing about what a child may reach changes in Orbit as a result of the port.
 
-It reads no environment and discovers no path (STD-02 §R3). `$HOME`, a temporary directory and every root are values the caller hands in. It does not run, wait for or supervise the child; that is `cw-supervise`'s.
+Orbit already has the proof that nothing changed. Its sandbox profile goldens record the exact `bwrap` argument list and SBPL profile for each policy fixture, and its Linux and macOS sandbox suites run real children under each backend. Every stage ends with those goldens byte-identical and those suites green on the switched code. A stage that needs a golden to change has left the method and stops.
 
-## 2. The rules every backend follows
+A behaviour change the port turns up, such as a stricter check on a wrapper, is not made inside a stage. It is filed as its own task and lands in the crate after the switch, where it shows up in Orbit as a deliberate golden or test change.
+
+## 2. The line
+
+A piece of code moves when its behaviour can be stated without naming anything of Orbit's: no Orbit path or variable, no provider, no task, plugin, activity or workflow, no Orbit policy type. It stays when it encodes a judgment about what an Orbit child should reach, or a protocol between Orbit's own parts.
+
+Applied to the source, the line does not fall between directories. It falls inside the two profile compilers.
+
+| Layer | What it is | Where it goes |
+| --- | --- | --- |
+| Clauses | A Landlock grant and the carve-out that makes a deny. A group of `bwrap` arguments: the read-only host root, a bind, a mask, the mounts one rule compiles to. A group of SBPL lines: a rule's filter, a mask, a network mode, the pins on a denied path's ancestors. Wrapper trust, probes, descriptor inheritance, write-root creation. The broker's socket, frame and peer check. | the crate |
+| Assembly | Which clauses a profile has and in what order: `compile_linux_bwrap_argv`, `compile_macos_sandbox_profile`, the build and script profiles. Each interleaves generic clauses with Orbit's own (Cargo caches, provider state, the `/tmp/orbit-workspace` alias). | stays in Orbit, rewritten as calls on the crate's writers |
+| Lists and protocol | The credential locations, provider directories, the host tool-state table, `fsProfile` resolution, the broker's request schema and tool tables, deferral notices, the bundled `bwrap`. | stays in Orbit |
+
+The crate owns every clause and Orbit owns the choice and order of clauses. That is what keeps the goldens byte-identical without the crate learning Orbit's policy: Orbit's assembler still decides the order, and each clause emits what it emitted before. It is also what makes the crate usable alone, because the hard parts (a deny inside an allow, the rename-aside defence, escaping, the kernel peer check) are all clauses.
+
+One type crosses the line. Orbit's resolved profile is two ordered lists of absolute globs (`ResolvedFsProfile { read, modify }`, `orbit-types/src/policy/policy_def.rs:196`). The crate's rule list is the same grammar, so each of Orbit's lists converts to it without loss, and the rule clauses of both backends take it as their input. ORB-18147 asked for exactly this seam.
+
+Counted from the per-file verdicts, roughly half of the 11,400 non-test lines in the five parts move. That is an estimate; the [module map](specs/module-map.md) names every file.
+
+## 3. The crate
+
+### 3.1 Modules
+
+| Module | Target | Holds | Stage |
+| --- | --- | --- | --- |
+| `rules` | any | the rule list: parse, last-match-wins evaluation, the glob translation, expansion against the filesystem | 1 |
+| `path` | Unix | physical-path resolution with a missing tail; creating a write root one component at a time | 1 |
+| `fd` | Unix | passing chosen descriptors to a child at fixed numbers | 1 |
+| `landlock` | Linux | the ABI probe, grants, the carve-out algebra, the boundary, the ruleset writer | 1 |
+| `process` | Linux, macOS | a process's start key and parent; on Linux the pid-namespace leader and its identity | 2 |
+| `broker` | Linux, macOS | the run socket, the anchor, the server, the client exchange ([contract](specs/broker.md)) | 2 |
+| `seatbelt` | macOS to run, any to render | the wrapper path, the apply probe, SBPL escaping and filters, the profile writer | 3 |
+| `bwrap` | Linux to run, any to render | wrapper trust, the apply probe, the mountinfo reader, the plan writer | 4 |
+
+A renderer builds on every target because Orbit renders Linux plans on other targets for its tests today (`linux_sandbox/root.rs:28`), and the crate's own golden tests then run on both CI hosts.
+
+### 3.2 Writers
+
+Each backend has one writer. A caller starts it, adds clauses in the order it wants them emitted, and ends with `confine`, which returns the changed command together with whatever must stay alive until the child has started.
+
+```rust
+// Linux, Landlock: grants in, a restricted child out.
+let grants = landlock::Boundary { read, read_denies, read_exclusions, write, write_files, deny_tcp }
+    .grants(&host_grants)?;
+let confined = landlock::Ruleset::new(&grants, landlock::probe().require()?)?.confine(command)?;
+
+// Linux, Bubblewrap: an argument list, clause by clause.
+let mut plan = bwrap::Plan::host_readonly(bwrap::probe(&extra_wrappers).require()?)?;
+plan.git_metadata(&worktree)?;
+plan.rules(&modify, scope)?;
+plan.mask(&hidden_dirs, &hidden_files)?;
+plan.chdir(&cwd);
+let confined = plan.confine(command)?;
+
+// macOS, Seatbelt: SBPL text, clause by clause.
+let mut profile = seatbelt::Profile::deny_default();
+profile.raw(CALLER_PREAMBLE);
+profile.rules(&read, &modify)?;
+profile.pin_denied_ancestors(&modify)?;
+profile.network(seatbelt::Network::Loopback);
+let confined = profile.confine(command)?;
+
+let (command, _held) = confined.into_command();
+```
+
+The names are the proposal; each stage's port fixes the ones it ships, and the [module map](specs/module-map.md) lists the Orbit function behind each clause. Three points are fixed now:
+
+- **Deny by default is a starting clause.** `bwrap::Plan::empty_root` and `seatbelt::Profile::deny_default` come from Orbit's build profiles (`build_sandbox/linux.rs:56`, `build_sandbox/macos.rs:54`). `Plan::host_readonly` is the agent posture: the host readable, less what is masked.
+- **`seatbelt::Profile::raw` exists.** Orbit's assembler writes its own SBPL between the crate's clauses. Text passed to `raw` is the caller's responsibility; every path the crate itself writes is resolved and escaped.
+- **`confine` hands back a guard.** A Landlock ruleset descriptor and the descriptors a `bwrap` argument names must stay open until the child starts. The guard holds them, and dropping it early is the one misuse the type cannot prevent.
+
+### 3.3 What every clause does
 
 | Rule | How |
 | --- | --- |
-| Fail closed | A boundary the backend cannot hold, a backend the probe rejected, or a kernel below the ABI a right needs is an error before spawn. There is no weaker fallback, and no "best effort" mode (STD-05 §R5). |
-| One answer per right | Each backend states what it enforces for reads, writes and network, and `Confined::enforcement()` returns it, so a caller can record what actually held. |
-| Physical paths | Every root is canonicalized before it is compiled, and a root that does not exist is an error, not a silent no-op: a Landlock rule binds an inode, a bind mount needs a source, and SBPL matches the physical path (STD-05 §R6). |
-| Trusted wrappers | `bwrap` and `sandbox-exec` come from a fixed list of absolute paths that the caller may extend only with a root-owned, not group- or world-writable file. `PATH` is never read. |
-| Probe by applying | Availability means a trivial sandbox applied on this host, not a binary on disk. The result is cached per process and can be refreshed. |
-| Writes imply nothing about reads | A read deny under a write root keeps the subtree unreadable and still writable, as in Orbit's plugin boundary. |
-| Nested sandboxes | A boundary can only narrow what an enclosing sandbox already allows. The crate says so; it never claims to escape one. |
+| Fail closed | A right the kernel's Landlock ABI cannot hold, a wrapper that fails its probe, a path that cannot be resolved: each is an error before spawn. There is no weaker mode and no best-effort flag. |
+| Physical paths | A path is resolved to its physical location before it is compiled, and the check and the use name the same object ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R6, §R7). |
+| Trusted wrappers | `bwrap` and `sandbox-exec` are taken from fixed absolute paths. A caller may add a candidate, which must be root-owned and not writable by group or others. `PATH` is never read. |
+| Probe by applying | Available means a trivial sandbox applied on this host, not a binary on disk. The outcome is cached for the process as Orbit caches it today, and a caller can ask for a fresh probe. |
+| Deterministic output | The same inputs on the same filesystem give the same bytes, so a caller can golden them. |
+| No ambient input | The crate reads no environment variable and discovers no directory ([STD-02](../../standards/STD-02-architecture-and-errors/STD-02.md) §R3). A home directory, a cache directory and every root arrive as arguments. |
+| No output of its own | The crate does not log. What Orbit logs today becomes a value in the result. |
 
-## 3. The backends
+### 3.4 What the crate does not do
 
-| | Landlock | Bubblewrap | Seatbelt |
-| --- | --- | --- | --- |
-| Platform | Linux 5.19+ (ABI 2) | Linux, unprivileged user namespaces | macOS |
-| How it applies | ruleset built in the parent; `PR_SET_NO_NEW_PRIVS` and `landlock_restrict_self` in a `pre_exec` hook | argv prefix: `bwrap <mounts> -- program args` | argv prefix: `/usr/bin/sandbox-exec -p <profile> program args` |
-| Process left between caller and child | none | `bwrap` and the pid-namespace init | none (`sandbox-exec` execs the program) |
-| Reads | read roots only; denies carved by granting siblings | broad: `/` bound read-only, denies masked (`--tmpfs` or a `/dev/null` bind). Narrow: an empty root with only the read roots bound | broad: `allow file-read*`, denies as `deny file-read*`. Narrow: deny by default, read roots as `subpath` |
-| Writes | write roots only (ABI 3, for `TRUNCATE`) | write roots bound writable over a read-only `/` | write roots only |
-| Network | `Any`: no network ABI required; `None` or `Tcp`: ABI 10, handling TCP and UDP rights | `Any`; refuses `None` and `Tcp` | `Any` or `None` with a successfully applied profile; refuses `Tcp` |
-| Extra | — | private `/dev`, `/proc`, `/tmp`; `--die-with-parent` | — |
+It does not run, wait for, stop or supervise the child; the caller hands the confined command to `cw-supervise` or to its own runner, as Orbit does. It does not build the child's environment. It ships no list of credential paths, system paths or tools ([decision](4_decisions.md#the-crate-ships-no-path-list)). It does not choose a backend for the caller: Orbit's choice between Landlock, Bubblewrap and Seatbelt per kind of child is Orbit's.
 
-The backends are not equivalent and the crate does not pretend they are. Reads are narrow by default: the child reads only its read and write roots, which must then include what the program loads (`/usr`, `/lib`, the dynamic loader, `/etc/ssl`). Orbit's build profile works this way. `broad_reads()` gives Orbit's agent posture instead: the host readable, less the named denies. Landlock has no broad mode with denies short of granting `/` and carving, which it does the same way. A port list compiles under Landlock at ABI 10 or later and is refused by the others. Combining Bubblewrap with Landlock inside it (Orbit does this for build `fetch`) is a later addition ([section 8](#8-out-of-scope)).
+### 3.5 Dependencies
 
-### 3.1 Landlock ABI floor
-
-| Right | ABI | Kernel docs name |
+| Dependency | For | Note |
 | --- | --- | --- |
-| reads, and moves across directories that would widen access | 2 | `REFER` |
-| writes, truncate included | 3 | `TRUNCATE` |
-| TCP bind and connect | 4 | `NET_BIND_TCP`, `NET_CONNECT_TCP` |
-| device ioctls | 5 | `IOCTL_DEV` |
-| abstract Unix sockets and signals outside the sandbox | 6 | scopes |
-| connecting to a pathname Unix socket | 9 | `RESOLVE_UNIX` |
-| UDP bind and send | 10 | `NET_BIND_UDP`, `NET_CONNECT_SEND_UDP` |
+| `cw-base` | the error's `Kind`, as in `cw-fs` and `cw-git` | |
+| `cw-fs` | the private run directory and the atomic owner file | subject to the comparison in the [module map, section 7](specs/module-map.md#7-helpers-the-crate-copies) |
+| `cw-supervise` | the bounded run of each apply probe | replaces `orbit_common::process::run_bounded_capped_typed` |
+| `libc` | the Landlock syscalls, socket options, `pre_exec` work | already a workspace dependency |
+| `regex` | the glob translation, and matching existing paths against a rule | new to the kit; goes through `deny.toml` in stage 1 |
+| `getrandom` | the run directory's random name | already a workspace dependency |
+| `thiserror` | the error type | already a workspace dependency |
 
-The recommended v1 floor is ABI 2, with each requested right refused below its own ABI. Unlike Orbit's TCP-only ruleset, the proposed restricted network modes require both ABI 4 TCP rights and ABI 10 UDP rights; a higher ABI alone is insufficient unless the implementation actually handles all four rights. ABI 5 and 6 protections may also be applied when available, but are not represented by the network report. The floor and alternatives remain open in [decision 4](4_decisions.md#4-what-landlock-abi-v1-requires).
+`scripts/check-dependency-direction.sh` gains the row `cw-sandbox: cw-base cw-fs cw-supervise`. The crate depends on no Orbit crate and no serialization crate: the broker carries bytes.
 
-### Network contract
+The crate needs `unsafe` for the syscalls, the socket options and two `pre_exec` hooks. Each hook runs only async-signal-safe calls on descriptors opened before `fork`. The `unsafe` is confined to the modules that need it, each carrying the module-level `#![expect]` the kit's lint rules ask of an adapter.
 
-The default `Network::None` denies IPv4 and IPv6 TCP bind and connect, and UDP bind, connect and send, including loopback. `Network::Tcp(ports)` permits TCP bind and connect only on the listed local or remote ports, respectively, and denies those UDP operations. An empty list permits no TCP bind/connect. Listed port 0 permits an explicit TCP bind to a kernel-assigned ephemeral port, whose actual number need not be listed; it does not mean all explicit ports. `Network::Any` adds no restriction on either protocol; enclosing sandboxes and host policy may still deny operations. Port rules do not filter IP addresses. No mode promises to control other protocols, Unix sockets, DNS via a proxy, or communication through another process.
+## 4. The broker
 
-The restricted modes assume the caller does not pass pre-existing network sockets to the child or let it acquire them from another process. Existing connections and previously bound sockets can bypass checks on new bind/connect, and a sandbox is not a substitute for controlling inherited descriptors or IPC. The caller must arrange those preconditions; the report covers only the stated operations on sockets created within the boundary, not all possible communication.
+The broker moves as a module of this crate, not a crate of its own, because its anchor is the sandbox: on Linux the pid namespace `bwrap` created, on macOS the `sandbox-exec` process the caller spawned. The [broker contract](specs/broker.md) states the boundary, the surface and the guarantees. In short:
 
-For Landlock, `None` handles both TCP and both UDP rights with no network allow rules. `Tcp` handles the same rights, grants both TCP rights for each listed port, and grants no UDP rights. Both require a working Landlock backend and ABI 10 or later; the ruleset must be built and applied without compatibility downgrades. At ABI 4–9, TCP alone is insufficient, so both modes are refused before spawn. `Any` does not request network rights and is subject only to the filesystem and other requested rights' ABI requirements.
+- **Moves:** the run directory and its sweep, the frame and its cap, the server with its bounds and timeouts, peer authentication and re-authentication, the client transport with its server-identity check.
+- **Stays:** `BrokerRequest` and its schema version, the tables of brokered tools, the mapping from an Orbit error to a response code, the audit, the `ORBIT_PLUGIN_BROKER` variable, and every caller.
 
-Bubblewrap's isolated network namespace alone does not implement this contract: it can permit namespace-local loopback and bind operations, and does not revoke inherited sockets. It therefore refuses `None` and `Tcp` in v1; layering another mechanism is out of scope. Seatbelt may implement `None` only when its applied profile denies the specified TCP and UDP operations, including loopback; it refuses `Tcp` in v1. `Any` adds no network restriction on either backend. A failed probe, unsupported mode or missing required right makes `choose` reject that backend and `confine` return an error before spawn, never a partial network rule. A successful report describes this crate's applied restriction, not a promise that the host permits an `Any` operation.
+The crate's server hands the handler bytes and takes bytes back. The handler also renders the response for each refusal the crate makes before dispatch, so Orbit's wire format is unchanged by the port.
 
-## 4. API
+## 5. Platforms
 
-```rust
-/// What the child may reach. Every path is absolute; none is a glob.
-pub struct Boundary { /* private */ }
+| Platform | Backends | Needs |
+| --- | --- | --- |
+| Linux | Landlock | a kernel with Landlock enabled. ABI 2 (5.19) to start, ABI 3 (6.2) for a boundary with writes, ABI 4 (6.7) for the TCP rule. A right is refused below its ABI. |
+| Linux | Bubblewrap | `bwrap` at a trusted path and unprivileged user namespaces that the probe can use. Hosts that restrict them, as Ubuntu 24.04 does through AppArmor, need the host's own allowance. |
+| Linux | broker | `/proc`, and a Bubblewrap sandbox to anchor to. `SO_PEERPIDFD` (6.5) is used where present. |
+| macOS | Seatbelt | `/usr/bin/sandbox-exec`, and a calling process that is not itself inside a Seatbelt sandbox, which the probe detects. |
+| macOS | broker | a `sandbox-exec` process the caller spawned. |
 
-impl Boundary {
-    pub fn new() -> Self;                           // reads none, writes none, network none
-    pub fn read(self, root: impl Into<PathBuf>) -> Self;
-    pub fn broad_reads(self) -> Self;               // the whole host readable, less denies
-    pub fn write(self, root: impl Into<PathBuf>) -> Self;  // implies read unless denied
-    pub fn deny_read(self, path: impl Into<PathBuf>) -> Self;
-    pub fn network(self, network: Network) -> Self;
-}
+No other target is supported. The renderers and `rules` compile wherever `std` does; nothing else is offered there.
 
-/// IP TCP/UDP policy; see the network contract for operations and exclusions.
-pub enum Network { None, Any, Tcp(Vec<u16>) }
+The backends are not equivalent and the crate does not pretend they are. Landlock restricts reads to what is granted. Bubblewrap over the host root restricts writes and hides what is masked, and leaves the rest of the host readable. Seatbelt does either, by the profile's starting clause. The network differs most: Landlock can refuse TCP bind and connect; Bubblewrap as Orbit runs it shares the host network; Seatbelt offers none, loopback or any.
 
-pub enum Backend { Landlock, Bubblewrap, Seatbelt }
+## 6. The staged port
 
-/// Base environment policy for the child before applying the explicit
-/// `env` and `env_remove` mappings already set on `command` (`Command::get_envs`).
-pub enum EnvPolicy {
-    /// Start from an empty environment (`Command::env_clear`) and apply only
-    /// the explicit mappings on `command` (such as those installed by
-    /// `cw_supervise::env::allow` or `Allow::apply_from`).
-    Cleared,
-    /// Inherit the caller process's environment, modified by the explicit
-    /// `env` and `env_remove` mappings on `command`.
-    Inherit,
-}
+### 6.1 One stage
 
-/// What this host can apply. Cached; `refresh` probes again.
-pub struct Host { /* private */ }
+Every stage has the same two tasks and the same order of events.
 
-impl Host {
-    pub fn probe() -> &'static Host;
-    pub fn refresh() -> Host;
-    pub fn supports(&self, backend: Backend) -> Result<(), Unavailable>;
-    pub fn landlock_abi(&self) -> Option<u32>;
-    /// The backend this platform uses for a boundary, or why none fits.
-    pub fn choose(&self, boundary: &Boundary) -> Result<Backend, Error>;
-}
+1. **Port** (a task in `ws_satellites`). The stage's modules land on `agent-main` with their tests, docs and example. The task records, for each file, the Orbit file and commit it came from and what was replaced at its edge. `make ci-fast`, `make ci-lint` and CI on Linux and macOS pass. The head of that work is the stage's **candidate**.
+2. **Review of the crate.** A different model reviews the candidate against the stage's guarantees ([section 8](#8-security-review-per-stage)).
+3. **Switch, as a draft** (a task in `ws_orbit`). Orbit's modules are replaced by calls on the crate and Orbit's copies of the moved code are deleted, in one pull request pinned to the candidate ([section 7](#7-how-orbit-pins-the-crate)). Orbit's gates must pass on it: `make goldens` with no golden changed, the Linux sandbox, Landlock ruleset and plugin-build sandbox gates in `ci.yml`, and the `macos-sandbox` job in `ci-macos.yml`. That workflow runs on pushes to `main` and `agent-main` and not on pull requests, so it is dispatched by hand for the draft's head, and the stage does not proceed without that run. Orbit's own design folder, `docs/design/policy-sandbox`, is updated in the same pull request.
+4. **Review of the switch.** A different model reviews the Orbit diff: nothing that stays was moved, nothing that moved was changed.
+5. **Release.** The operator publishes the candidate. This is the only step that cannot be undone, which is why steps 2 to 4 come first.
+6. **Switch, landed.** The draft is re-pinned to the published version and lands.
 
-impl Boundary {
-    /// Change `command` so its child starts inside this boundary under `env`.
-    pub fn confine(
-        &self,
-        backend: Backend,
-        command: Command,
-        env: EnvPolicy,
-    ) -> Result<Confined, Error>;
-}
+Until step 6, Orbit runs its own code and nothing about it has changed. After step 6, reverting one Orbit pull request restores Orbit's copy. At no point does Orbit's `agent-main` hold a half-moved module.
 
-/// A command ready for `cw_supervise::Run::new`, plus anything that must
-/// live until the child has started (the profile file, bind descriptors).
-pub struct Confined { /* private */ }
+Orbit-side tasks belong to the Orbit workspace's owner. This design lists them; it does not staff them.
 
-impl Confined {
-    pub fn command(&mut self) -> &mut Command;
-    /// The command, and a guard to keep until `Run::run` has started it.
-    pub fn into_command(self) -> (Command, Guard);
-    pub fn enforcement(&self) -> Enforcement;
-}
+### 6.2 The stages
 
-/// Who holds each part of the boundary.
-pub struct Enforcement { pub reads: Hold, pub writes: Hold, pub network: NetworkEnforcement }
-/// Effective requested mode and who enforces each protocol's stated operations.
-pub struct NetworkEnforcement {
-    pub mode: Network,
-    pub tcp: Hold,
-    pub udp: Hold,
-}
-/// `Kernel`: the backend enforces it. `Host`: left to the account's own rights.
-pub enum Hold { Kernel, Host }
-```
+| Stage | Moves | First Orbit consumer | Why here |
+| --- | --- | --- | --- |
+| 1. Landlock | `rules`, `path`, `fd`, `landlock` | the plugin backend in `orbit-tools/src/plugin/backend/`, and the build fetch ruleset | The least entangled part: `linux_landlock/` already names no Orbit policy type. It sets up the crate, its error, its real-kernel tests and Orbit's first kit pin on the smallest change. |
+| 2. Broker | `process`, `broker` | `orbit-runtime/src/host/plugin/broker/` | Independent of the profile compilers, and the part the order names. It is the heaviest review, so it goes while the crate is still small. |
+| 3. Seatbelt | `seatbelt` | `orbit-exec/src/macos_sandbox/` and `build_sandbox/macos.rs` | The smaller of the two compilers. It proves the clause-and-assembler split on one platform before the larger one. |
+| 4. Bubblewrap | `bwrap` | `orbit-exec/src/linux_sandbox/` and `build_sandbox/linux.rs` | The largest part and the one every Linux agent run depends on. It goes last, on a rule grammar two stages have already exercised. |
 
-For `None` and `Tcp`, both protocol fields are `Kernel`; the mode supplies the permitted TCP ports, if any. For `Any`, both are `Host`: this crate adds no network restriction. A report is returned only for a successfully compiled boundary; it never labels an unsupported protocol as enforced. Other protocols, inherited sockets and IPC are outside these fields, and optional Landlock scopes are not reported here.
+After stage 4 the feature's committed scope is done: this folder's stage moves to built, the README's row names the crate, and ORB-18147 is closed as superseded.
 
-`confine` takes the program, arguments, working directory, explicit environment entries (`Command::get_envs`), and base `EnvPolicy` from the caller. Rust's stable `Command::get_envs` exposes explicit `env` and `env_remove` mappings, not whether `Command::env_clear` was called — so `Command` alone cannot distinguish an inherited environment from a cleared environment with the same mappings (including one built by `cw_supervise::env::Allow::apply_from`, which calls `env_clear` first). Passing `EnvPolicy` makes that base policy explicit without a boolean mode flag (STD-02 §R36).
+### 6.3 Tasks to file, in order
 
-- **Bubblewrap and Seatbelt** build a new `Command` for the wrapper, copy the program, arguments and working directory, call `env_clear()` when `env` is `EnvPolicy::Cleared` (leaving inheritance intact for `EnvPolicy::Inherit`), and replay each `Command::get_envs` entry via `Command::env` / `Command::env_remove` on the wrapper `Command` — never passing environment values in wrapper `argv` (STD-05 §R12).
-- **Landlock** enforces `EnvPolicy::Cleared` by snapshotting `Command::get_envs`, calling `env_clear()`, and reapplying those entries before attaching `pre_exec`, so a cleared policy holds even if the caller did not call `env_clear` first. `EnvPolicy::Inherit` keeps the caller's `Command` in place and requires an uncleared `Command`.
-- `cw_supervise::env::allow` and `Allow::apply_from` compose with `confine` when paired with `EnvPolicy::Cleared` (STD-05 §R10).
+Filed only after the operator approves this design. Each carries the tag `process-sandbox`.
 
-`Error` stands alone, as `cw_supervise::Error` does: `Unavailable { backend, reason }`, `Unenforceable { backend, what }` (for example a port list under Bubblewrap), `Path { path, source }` and `Spawn`. Adopters map it onto their own kind and code.
+| # | Workspace | Task | Done when |
+| --- | --- | --- | --- |
+| 1 | `ws_satellites` | Create `cw-sandbox` with `rules`, `path`, `fd` and `landlock` | candidate green on Linux and macOS CI, with Landlock tests that run on the Linux job and cannot skip; README row, crate README and example; dependency-direction row; `regex` admitted |
+| 2 | `ws_satellites` | Security review of the stage 1 candidate | the review record of section 8 is on the task |
+| 3 | `ws_orbit` | Switch the plugin backend and the fetch ruleset onto `cw-sandbox` | draft green against the candidate; the glob and physical-path parity tests added; then landed on the release |
+| 4 | `ws_satellites` | Add `process` and `broker` | candidate green, with the namespace anchor tested against a pid namespace the test creates; every item in the [contract's section 7](specs/broker.md#7-to-establish-in-stage-2) is a test or a recorded gap |
+| 5 | `ws_satellites` | Security review of the stage 2 candidate | as task 2 |
+| 6 | `ws_orbit` | Switch the plugin broker onto `cw_sandbox::broker` | draft green, including `plugin_broker_sandbox` and `github_broker_sandbox` on both platforms; then landed |
+| 7 | `ws_satellites` | Add `seatbelt` | candidate green, with Seatbelt tests that run on the macOS job and cannot skip |
+| 8 | `ws_satellites` | Security review of the stage 3 candidate | as task 2 |
+| 9 | `ws_orbit` | Switch the macOS profiles onto `cw_sandbox::seatbelt` | draft green with the macOS goldens byte-identical; then landed |
+| 10 | `ws_satellites` | Add `bwrap` | candidate green, with Bubblewrap tests that run on the Linux job and cannot skip |
+| 11 | `ws_satellites` | Security review of the stage 4 candidate | as task 2 |
+| 12 | `ws_orbit` | Switch the Linux profiles onto `cw_sandbox::bwrap` | draft green with the Linux goldens byte-identical; then landed |
+| 13 | `ws_satellites` | Close the port | this folder marked built, ORB-18147 closed as superseded, follow-ups from the reviews filed |
 
-## 5. With cw-supervise
+The four releases between them are the operator's and are not tasks.
 
-```rust
-cw_supervise::env::allow(&mut command, &["PATH", "HOME"]);
-let backend = Host::probe().choose(&boundary)?;
-let confined = boundary.confine(backend, command, EnvPolicy::Cleared)?;
-let (command, _held) = confined.into_command();
-let outcome = cw_supervise::Run::new(command, Duration::from_secs(60)).run()?;
-```
+## 7. How Orbit pins the crate
 
-`cw-supervise` needs no change for Landlock or Seatbelt: the child is the program itself, in the group `cw-supervise` creates. Bubblewrap changes three things the caller must know:
+Orbit's crates are never published and the kit's are: every adopter pins exact crates.io versions (`cw-fs = "=0.1.0"` in canon, formation, limbus and constellation-cli), and Orbit's `deny.toml` refuses unknown registries and unknown git sources. Orbit follows the same rule: on its `agent-main` it depends on `cw-sandbox = "=0.N.0"` from crates.io and nothing else.
 
-- **The polite stop does not reach the program.** `SIGTERM` to the group reaches `bwrap`, which dies; `--die-with-parent` then kills the namespace init, and the kernel kills everything in the pid namespace. The program gets `SIGKILL`, not `SIGTERM` and the grace.
-- **The sweep is stronger.** A descendant that calls `setsid` or daemonizes, which `cw-supervise` cannot sweep, is still inside the pid namespace and dies with it.
-- **`--new-session`**, which Orbit passes to stop a child writing to the caller's terminal, puts the program in a session of its own, outside the group. The pid namespace still collects it. [Decision 3](4_decisions.md#3-bubblewrap-and-the-polite-stop) asks whether to keep it.
+The one exception is the draft in step 3. It names the candidate by git revision, with a `deny.toml` allowance for that source on the draft's branch only, so that Orbit's whole gate set runs against the exact commit before it is published. Step 6 replaces the revision with the version and removes the allowance. A git pin never lands.
 
-The Landlock hook is the only `unsafe` code the crate needs (`Command::pre_exec`), and it runs only async-signal-safe syscalls on a ruleset descriptor opened before `fork`. It is confined to one module, as `cw-supervise` confines its signal code.
+Each stage is one release: `0.1.0` after stage 1 through `0.4.0` after stage 4, each adding modules and, while the crate is below `1.0`, free to correct the previous stage's surface. The [decision on releases](4_decisions.md#one-release-per-stage-proved-before-it-is-published) gives the alternative.
 
-## 6. Tests
+## 8. Security review per stage
 
-- **Compilation, on any platform.** A boundary compiled to a Landlock rule list, a `bwrap` argv and an SBPL profile, checked against golden files, plus wrapper `Command` construction checks confirming that Bubblewrap and Seatbelt clear the wrapper environment only under `EnvPolicy::Cleared`, forward `Command::get_envs` mappings via `Command::env` / `Command::env_remove`, and never pass environment values in wrapper `argv` (STD-05 §R12). These need no kernel.
-- **Enforcement, on the host that has it.** A child that tries to read a denied file, write outside a write root and connect to a live loopback listener, through the public API. A host without the backend reports a skip with the probe's reason, never a pass (STD-04 §R16).
-- **Environment policy preservation, on the host that has each backend.** Using synthetic variable names and values inside an isolated child driver process so the shared test runner's environment is never mutated (STD-04 §R6) and no host ambient variable is relied on (STD-03 §R20), run a child (such as `/usr/bin/env`) through `Boundary::confine` and `cw_supervise::Run` across every available backend (Landlock, Bubblewrap, Seatbelt) to distinguish all three regimes:
-  - *Cleared:* with a synthetic parent variable (`CW_SANDBOX_PARENT=parent_only`) present in the driver process and no explicit mappings on `Command`, `EnvPolicy::Cleared` yields an empty child environment (whether or not the caller called `Command::env_clear`).
-  - *Inherited:* with the same synthetic parent variable present, `EnvPolicy::Inherit` delivers `CW_SANDBOX_PARENT=parent_only` to the child and honors `Command::env_remove` on a second synthetic parent variable (`CW_SANDBOX_DROP`).
-  - *Explicitly configured:* with synthetic mappings (`Command::env("CW_SANDBOX_EXPLICIT", "synthetic_val")` and a `cw_supervise::env::Allow::apply_from` snapshot containing both allowed and disallowed synthetic keys), `EnvPolicy::Cleared` delivers only the explicitly configured or allowed synthetic variables and never `CW_SANDBOX_PARENT`, while `EnvPolicy::Inherit` delivers `CW_SANDBOX_PARENT` alongside the explicit overrides and without removed keys.
-- **Network contract.** Through the public API, test TCP bind/connect and UDP bind/connect/send on IPv4 and IPv6, including loopback, for each supported mode; test listed and unlisted TCP ports, port 0 and its assigned ephemeral port, an empty port list, and the per-protocol report. Check `Any` adds no restriction in a controlled host environment. On Landlock, verify ABI 4–9 refuses `None` and `Tcp`, ABI 10 handles both protocols, and missing rights never downgrade silently. Check Bubblewrap refuses both restricted modes and Seatbelt refuses `Tcp`. State the inherited-socket and IPC exclusions in test documentation.
-- **Capable CI lane (STD-04 §R8).** The required `cw-sandbox-enforcement-linux` job runs on a Linux runner provisioned with both backends' capabilities and sets `CW_SANDBOX_REQUIRE_ENFORCEMENT=1`. For Bubblewrap filesystem enforcement, provision `bwrap` and usable unprivileged user namespaces; explicitly run the denied-file-read and out-of-root-write cases with `Network::Any`, then verify Bubblewrap rejects `Network::None` and `Network::Tcp` before spawning a child. Bubblewrap's namespace is not the restricted-network backend.
-- The required loopback cases explicitly select Landlock; they must not rely on `Host::choose` to select a backend or fall back to Bubblewrap. The runner must successfully apply a Landlock ruleset at ABI 10 or later with all four network rights (`NET_BIND_TCP`, `NET_CONNECT_TCP`, `NET_BIND_UDP`, and `NET_CONNECT_SEND_UDP`). Exercise the restricted modes against live loopback sockets, including denied TCP and UDP operations and the listed-port behavior of `Network::Tcp`.
-- In `CW_SANDBOX_REQUIRE_ENFORCEMENT=1` mode, failure to probe or apply either required capability, a missing Landlock ABI/right, or any skipped enforcement case fails the job. Its status check is required for merge; the existing Linux/macOS OS matrix alone does not establish these capabilities.
-- **Refusals.** A boundary the backend cannot hold, a missing root, a wrapper at an untrusted path, and a fake `bwrap` earlier on `PATH`.
-- The required Linux enforcement lane is the capability guarantee for Bubblewrap filesystem enforcement and Landlock restricted-network enforcement. Other CI jobs may report a visible skip when their host lacks a backend, with the missing capability recorded as a handoff gap; they do not replace the required lane.
+Every stage moves code on a trust boundary, so each owes the review [STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R26 requires, twice: on the candidate and on the Orbit switch. The reviewer is a different model from the author. The record goes on the review task and names the revision, the reviewer, and for each guarantee below the expected behaviour, the evidence (a test by name, or a file and line) and any gap left open. A guarantee with no evidence blocks the release.
 
-## 7. What stays with each tool
+Known gaps are listed so that a review confirms them as carried over unchanged, and does not mistake them for regressions or pass over them.
 
-| Stays in Orbit | Why |
-| --- | --- |
-| `fsProfile` resolution, globs, last-match-wins rules, `denyRead` and `denyModify` | Orbit's policy language |
-| The `.orbit` store exceptions, provider state directories, Codex side roots, Cargo cache grants | what Orbit's own children need |
-| Anchor materialization for re-allows under a read-only parent, and the post-run guard | tied to Orbit's managed worktrees |
-| The plugin-broker masks, the clock credentials file | Orbit's secrets |
-| The bundled `bwrap` and its install by `orbit init` | Orbit's packaging; the crate only accepts its path |
-| The list of credential paths to deny | [decision 2](4_decisions.md#2-ship-a-list-of-credential-paths-or-not) |
+| Stage | Guarantees to review | Known gaps, carried from Orbit |
+| --- | --- | --- |
+| 1. Landlock | A right the ABI cannot hold is refused, never dropped. The ruleset is built in the parent; the child runs only `prctl(PR_SET_NO_NEW_PRIVS)` and `landlock_restrict_self`. A read deny under a read root holds through the carve-out. A write root is created without following a link and returned as a physical path. TCP bind and connect are refused when asked for. Only the listed descriptors reach the child, at the listed numbers, with the two hooks in a safe order. | No UDP rule (ABI 10), no device-ioctl rule (ABI 5), no signal or abstract-socket scope (ABI 6). The carve-out walks directories eagerly and without a bound. |
+| 2. Broker | The eight guarantees of the [broker contract](specs/broker.md#4-guarantees). Identity comes from the kernel and nothing the peer sends (§R1). A bad frame is refused before dispatch (§R18). The run directory is owner-only (§R8). The directory name comes from the system's random source (§R25). | No bearer token, by design. No boundary against an unconfined process of the same user (§R5). The items in the [contract's section 7](specs/broker.md#7-to-establish-in-stage-2). |
+| 3. Seatbelt | `sandbox-exec` is taken from `/usr/bin` only. Every path the crate writes into a profile is physical and escaped. Clause order preserves last-match-wins, so a deny after an allow still denies. A denied path's writable ancestors are pinned, so it cannot be renamed aside. A refused apply, or a caller already inside a sandbox, makes the backend unavailable and never runs the child unconfined. | `sbpl_escape` escapes `\` and `"` only; the review establishes whether any other byte in a path can end a string literal. Text passed to `raw` is unchecked. No port rules. |
+| 4. Bubblewrap | The wrapper comes from a trusted path, and a caller-added candidate must be root-owned and not group- or world-writable. The host root is read-only and `/tmp`, `/dev` and `/proc` are private. A deny inside an allow holds, with narrow re-allows in rule order, through symlinks. A mask hides the content, and no alias or bind exposes a masked path. A bind named by descriptor mounts the object that was checked. Directories the plan creates are private. A failed probe is a refusal. | `/usr/bin/bwrap` is trusted by path with no ownership check. The network is shared with the host. No seccomp filter and no capability drop beyond `bwrap`'s own. The polite stop reaches `bwrap` and not the program ([section 10](#10-limits)). |
 
-Orbit would build a `Boundary` from its resolved profile and keep the rest. Its Bubblewrap mount planner does more than a boundary can say (narrow re-allows nested inside a deny, in rule order); the crate's `write` roots plus `deny_read` cover the plugin backend and build profiles but not the agent profile without a further addition.
+A gap the operator wants closed becomes a task of its own after the stage's switch, per [section 1](#1-the-method).
 
-## 8. Out of scope
+## 9. Tests in satellites
 
-- Globs, rule order, or any policy grammar.
-- Write denies nested inside a write root (Orbit's agent profile has them). Bubblewrap can express them with a read-only bind; Landlock cannot without the same carving reads use. Left until an adopter needs it.
-- Landlock layered inside Bubblewrap (Orbit's build `fetch` phase).
-- seccomp, cgroups and resource limits (memory, open files, CPU). `cw-supervise` bounds time and output; nothing in the kit bounds memory.
-- Windows, FreeBSD, containers and VMs.
-- Seatbelt port filters and per-port UDP rules.
+- **Clauses and renderers** are tested through the public API on both CI hosts, with goldens for the rendered `bwrap` arguments and SBPL ([STD-04](../../standards/STD-04-testing-and-verification/STD-04.md) §R1).
+- **Enforcement** is tested with real children: a confined child tries the read, the write, the connect or the broker call, and the test asserts on what the kernel did. These need a capability a developer's machine may lack. They skip visibly where it is missing and run in a CI mode where a skip fails (STD-04 §R8, §R10): the Linux job for Landlock, Bubblewrap and the namespace anchor, the macOS job for Seatbelt and the ancestor anchor. The Linux job installs `bubblewrap` and applies the user-namespace allowance Orbit's own CI applies (`scripts/ci/ci-probe-bubblewrap.sh`).
+- **Host state** is never touched: every test runs under temporary roots and passes its paths in ([STD-03](../../standards/STD-03-concurrency-and-process-safety/STD-03.md) §R20). The crate reads no environment, which makes this the default.
+- The `changes` job in `.github/workflows/ci.yml` already sends anything that mentions a platform, `unsafe` or `libc` to the macOS job as well, so the crate's changes run on both.
 
-## 9. Limits
+Orbit's integration suites and goldens stay in Orbit and are not copied: they are the oracle for the switch, and a second copy would drift.
 
-- **Seatbelt is deprecated by Apple** and SBPL is undocumented. The kernel still enforces it, and Orbit and Codex both use it. A future macOS may remove it, and the crate would then report the backend unavailable.
-- **Bubblewrap depends on host policy.** Ubuntu 24.04 and later restrict unprivileged user namespaces through AppArmor; the probe reports that and the operator fixes the host (Orbit's runbook RB-11 has the steps).
-- **Broad reads are broad.** Under Bubblewrap and Seatbelt everything not denied is readable, including credentials the caller did not name.
-- **The boundary is fixed at spawn.** A path created later under a write root is writable. A read deny that names a path absent at spawn holds under Seatbelt, which matches names, and under Landlock, which carves it as Orbit does. Bubblewrap cannot mask a path that does not exist, so it refuses such a boundary rather than skip the deny as Orbit's credential mask does.
+## 10. Limits
+
+- **Bubblewrap and the polite stop.** A stop signal sent to the child's process group reaches `bwrap`. `--die-with-parent` then kills the namespace's init and the kernel kills everything in the pid namespace, so the confined program gets no grace period. `--new-session` stays, as Orbit ships it. A caller that needs a graceful stop inside Bubblewrap must arrange it itself.
+- **`sandbox-exec` is deprecated by Apple** and has no replacement a command-line tool can use. The crate depends on it for as long as Orbit does.
+- **A sandbox narrows; it does not widen.** Inside an enclosing sandbox a backend can only take more away, and Seatbelt cannot be applied twice.
+- **Descriptors the caller passes are the caller's.** A socket or file handed to the child is outside every rule here.
+- **One user.** Nothing in the crate separates two unconfined processes of the same user ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R5).
+
+## Task References
+
+- ORB-38893: the epic for the port.
+- ORB-38894: writes this design.
+- ORB-18147: asked for the rule-list seam and the byte-identical goldens this design keeps; superseded by the tasks in section 6.3.
