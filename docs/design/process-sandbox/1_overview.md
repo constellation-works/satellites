@@ -3,17 +3,17 @@ title: cw-sandbox — Overview
 owner: claude
 created_date: 2026-12-04
 updated_date: 2026-12-19
-status: Draft
+status: Accepted
 feature: process-sandbox
 doc_role: overview
-stage: designing
-next: The operator approves the port design and decides the four open entries (ORB-38894).
+stage: building
+next: Create the crate with stage 1's modules, rules, path, fd and landlock (ORB-38923).
 summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
 
 # cw-sandbox — Overview
 
-On 2026-12-19 the operator ordered Orbit's generic sandbox modules, the broker included, ported into `cw-sandbox`. This folder is the design for that port. Nothing is built until the operator approves it. It replaces the 2026-12-04 proposal that stood here, a new crate around a `Boundary` of path roots: that proposal was never approved, and the [decisions](4_decisions.md#the-crate-is-a-port-of-orbits-code-not-a-new-design) record what happens to each of its open questions.
+On 2026-12-19 the operator ordered Orbit's generic sandbox modules, the broker included, ported into `cw-sandbox`. This folder is the design for that port. The operator approved it on 2026-12-19, with every recommendation in the [decisions](4_decisions.md) accepted. It replaces the 2026-12-04 proposal that stood here, a new crate around a `Boundary` of path roots: that proposal was never approved, and the [decisions](4_decisions.md#the-crate-is-a-port-of-orbits-code-not-a-new-design) record what happens to each of its open questions.
 
 The [design](2_design.md) holds the line between what moves and what stays, the crate's surface and the staged plan. Two specs hold the detail: the [module map](specs/module-map.md) gives every Orbit file a verdict and a reason, and the [broker contract](specs/broker.md) states what the broker promises.
 
@@ -55,14 +55,15 @@ The earlier task for this, ORB-18147, set the method the design keeps: port the 
 | The stages, their tasks and gates | [design, section 6](2_design.md#6-the-staged-port) |
 | How Orbit pins the crate | [design, section 7](2_design.md#7-how-orbit-pins-the-crate) |
 | The security review of each stage | [design, section 8](2_design.md#8-security-review-per-stage) |
-| Choices for the operator | [decisions](4_decisions.md), four entries marked open |
+| The choices and what each costs | [decisions](4_decisions.md) |
 
 ## 4. Who takes it
 
-Orbit, stage by stage. It takes no `cw-*` crate today, so stage 1 is also its first kit dependency. No other tool is committed. The crate is written to be used without Orbit: it names no Orbit path, provider, task or policy type, and its README and example confine a child from a plain rule list.
+Orbit, stage by stage, and not before Orbit 1.0.0 is out. It takes no `cw-*` crate today, so stage 1 is also its first kit dependency. No other tool is committed. The crate is written to be used without Orbit: it names no Orbit path, provider, task or policy type, and its README and example confine a child from a plain rule list.
 
 ## Task References
 
 - ORB-38893: the epic for the port.
-- ORB-38894: writes this design.
+- ORB-38894: wrote this design.
+- ORB-38923: creates the crate with stage 1's modules.
 - ORB-18147: the earlier port task, closed as superseded when the first staged task is filed ([design, section 6.4](2_design.md#64-tasks-to-file-in-order)).

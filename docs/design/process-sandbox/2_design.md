@@ -3,7 +3,7 @@ title: cw-sandbox — Design
 owner: claude
 created_date: 2026-12-04
 updated_date: 2026-12-19
-status: Draft
+status: Accepted
 feature: process-sandbox
 doc_role: design
 summary: Which of Orbit's sandbox and broker code moves into cw-sandbox and which stays, the crate's surface and dependencies, the four stages with their tasks and gates, how Orbit pins the crate, and the security review each stage owes.
@@ -11,7 +11,7 @@ summary: Which of Orbit's sandbox and broker code moves into cw-sandbox and whic
 
 # cw-sandbox — Design
 
-Not yet approved. The reasons are in the [overview](1_overview.md) and the choices in the [decisions](4_decisions.md). Facts about Orbit were read from its `agent-main` at `77e31a430b` on 2026-12-19; the [module map](specs/module-map.md) cites the file and line behind each one.
+Approved by the operator on 2026-12-19. The reasons are in the [overview](1_overview.md) and the choices in the [decisions](4_decisions.md). Facts about Orbit were read from its `agent-main` at `77e31a430b` on 2026-12-19; the [module map](specs/module-map.md) cites the file and line behind each one.
 
 ## 1. The method
 
@@ -230,27 +230,29 @@ Orbit also names some of these tests outside its workflows: a contract test spel
 | 3. Seatbelt | `seatbelt` | `orbit-exec/src/macos_sandbox/` and `build_sandbox/macos.rs` | The smaller of the two compilers. It proves the clause-and-assembler split on one platform before the larger one. |
 | 4. Bubblewrap | `bwrap` | `orbit-exec/src/linux_sandbox/` and `build_sandbox/linux.rs` | The largest part and the one every Linux agent run depends on. It goes last, on a rule grammar two stages have already exercised. |
 
-The folder's `stage` follows the work: `designing` now, `building` in the change that approves the first task below, and `shipped` when stage 4's switch has landed, in the change that also updates the README's row.
+The folder's `stage` follows the work: `building` since the first task below was approved, and `shipped` when stage 4's switch has landed, in the change that also updates the README's row.
+
+**Orbit 1.0.0 comes first.** The operator's ruling with the approval: no Orbit switch lands before Orbit 1.0.0. A switch changes no Orbit behaviour and no public surface, so it needs no major release, and a refactor of this boundary does not belong under one. Stage 1's two satellites tasks run before that release and touch no Orbit file. Every Orbit switch opens after the release is tagged, and every later stage follows the switch before it. A port written before the release is compared again with Orbit at the release tag before its security review closes, and any difference is ported.
 
 ### 6.4 Tasks to file, in order
 
-Filed only after the operator approves this design. Each carries the tag `process-sandbox`. ORB-18147 is closed as superseded when task 1 is filed, with a pointer to this folder; its two requirements, port without redesign and byte-identical goldens, are section 1 of this design.
+Filed on 2026-12-19, after the approval. Each carries the tag `process-sandbox` and is a child of the epic ORB-38893. Each depends on the one before it, and the four in `ws_orbit` are held until Orbit 1.0.0. ORB-18147 was closed as superseded when task 1 was filed, with a pointer to this folder; its two requirements, port without redesign and byte-identical goldens, are section 1 of this design.
 
-| # | Workspace | Task | Done when |
-| --- | --- | --- | --- |
-| 1 | `ws_satellites` | Create `cw-sandbox` with `rules`, `path`, `fd` and `landlock` | candidate green on Linux and macOS CI, with Landlock tests that run on the Linux job and cannot skip; README row, crate README and example; dependency-direction row; `regex` admitted |
-| 2 | `ws_satellites` | Security review of the stage 1 candidate | the review record of section 8 is on the task |
-| 3 | `ws_orbit` | Switch the plugin backend, both callers of the TCP-only ruleset and the rule expansion onto `cw-sandbox` | draft green on every section 6.2 gate against the candidate, with the Landlock ruleset gate still selecting tests; the glob and physical-path parity tests added; green again at the published version; landed |
-| 4 | `ws_satellites` | Add `process` and `broker` | candidate green, with the namespace anchor tested against a pid namespace the test creates and the ancestor anchor against a real `sandbox-exec`; every item in the [contract's section 8](specs/broker.md#8-to-establish-in-stage-2) is a test or a recorded gap |
-| 5 | `ws_satellites` | Security review of the stage 2 candidate | as task 2 |
-| 6 | `ws_orbit` | Switch the plugin broker onto `cw_sandbox::broker` | draft green on every section 6.2 gate, with the macOS broker step still selecting tests and the macOS command for `plugin_broker_sandbox` named; green again at the published version; landed |
-| 7 | `ws_satellites` | Add `seatbelt` | candidate green, with Seatbelt tests that run on the macOS job and cannot skip, including a profile with a read deny, a caller re-allow between the clauses and a writable ancestor |
-| 8 | `ws_satellites` | Security review of the stage 3 candidate | as task 2 |
-| 9 | `ws_orbit` | Switch the macOS profiles onto `cw_sandbox::seatbelt` | draft green with the macOS goldens byte-identical, and a golden fixture that has a read deny, the provider re-allow and a writable ancestor together; green again at the published version; landed |
-| 10 | `ws_satellites` | Add `bwrap` | candidate green, with Bubblewrap tests that run on the Linux job and cannot skip |
-| 11 | `ws_satellites` | Security review of the stage 4 candidate | as task 2 |
-| 12 | `ws_orbit` | Switch the Linux profiles onto `cw_sandbox::bwrap` | draft green with the Linux goldens byte-identical, for a direct invocation and for a managed worktree, and both rows of `direct_invocation_policy_table` unchanged and passing; green again at the published version; landed |
-| 13 | `ws_satellites` | Close the port | this folder marked shipped, the README's row naming the crate, follow-ups from the reviews filed |
+| # | Id | Workspace | Task | Done when |
+| --- | --- | --- | --- | --- |
+| 1 | ORB-38923 | `ws_satellites` | Create `cw-sandbox` with `rules`, `path`, `fd` and `landlock` | candidate green on Linux and macOS CI, with Landlock tests that run on the Linux job and cannot skip; README row, crate README and example; dependency-direction row; `regex` admitted |
+| 2 | ORB-38924 | `ws_satellites` | Security review of the stage 1 candidate | the review record of section 8 is on the task |
+| 3 | ORB-38925 | `ws_orbit` | Switch the plugin backend, both callers of the TCP-only ruleset and the rule expansion onto `cw-sandbox` | draft green on every section 6.2 gate against the candidate, with the Landlock ruleset gate still selecting tests; the glob and physical-path parity tests added; green again at the published version; landed |
+| 4 | ORB-38926 | `ws_satellites` | Add `process` and `broker` | candidate green, with the namespace anchor tested against a pid namespace the test creates and the ancestor anchor against a real `sandbox-exec`; every item in the [contract's section 8](specs/broker.md#8-to-establish-in-stage-2) is a test or a recorded gap |
+| 5 | ORB-38927 | `ws_satellites` | Security review of the stage 2 candidate | as task 2 |
+| 6 | ORB-38930 | `ws_orbit` | Switch the plugin broker onto `cw_sandbox::broker` | draft green on every section 6.2 gate, with the macOS broker step still selecting tests and the macOS command for `plugin_broker_sandbox` named; green again at the published version; landed |
+| 7 | ORB-38928 | `ws_satellites` | Add `seatbelt` | candidate green, with Seatbelt tests that run on the macOS job and cannot skip, including a profile with a read deny, a caller re-allow between the clauses and a writable ancestor |
+| 8 | ORB-38931 | `ws_satellites` | Security review of the stage 3 candidate | as task 2 |
+| 9 | ORB-38933 | `ws_orbit` | Switch the macOS profiles onto `cw_sandbox::seatbelt` | draft green with the macOS goldens byte-identical, and a golden fixture that has a read deny, the provider re-allow and a writable ancestor together; green again at the published version; landed |
+| 10 | ORB-38929 | `ws_satellites` | Add `bwrap` | candidate green, with Bubblewrap tests that run on the Linux job and cannot skip |
+| 11 | ORB-38932 | `ws_satellites` | Security review of the stage 4 candidate | as task 2 |
+| 12 | ORB-38934 | `ws_orbit` | Switch the Linux profiles onto `cw_sandbox::bwrap` | draft green with the Linux goldens byte-identical, for a direct invocation and for a managed worktree, and both rows of `direct_invocation_policy_table` unchanged and passing; green again at the published version; landed |
+| 13 | ORB-38935 | `ws_satellites` | Close the port | this folder marked shipped, the README's row naming the crate, follow-ups from the reviews filed |
 
 The four releases between them are the operator's and are not tasks.
 
@@ -299,5 +301,9 @@ Orbit's integration suites and goldens stay in Orbit and are not copied: they ar
 ## Task References
 
 - ORB-38893: the epic for the port.
-- ORB-38894: writes this design.
-- ORB-18147: asked for the rule-list seam and the byte-identical goldens this design keeps; closed as superseded when the first task in section 6.4 is filed.
+- ORB-38894: wrote this design.
+- ORB-18147: asked for the rule-list seam and the byte-identical goldens this design keeps; closed as superseded when ORB-38923 was filed.
+- ORB-38923, ORB-38926, ORB-38928, ORB-38929: port stages 1 to 4 into the crate.
+- ORB-38924, ORB-38927, ORB-38931, ORB-38932: review the security guarantees of each stage's candidate.
+- ORB-38925, ORB-38930, ORB-38933, ORB-38934: switch Orbit onto each stage, after Orbit 1.0.0.
+- ORB-38935: closes the port.

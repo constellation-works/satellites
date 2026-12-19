@@ -3,7 +3,7 @@ title: cw-sandbox — Decisions
 owner: claude
 created_date: 2026-12-04
 updated_date: 2026-12-19
-status: Draft
+status: Accepted
 feature: process-sandbox
 doc_role: decisions
 summary: The choices behind the cw-sandbox port - that it is a port, where the line with Orbit falls, what the crate ships, how it is released and pinned, and what happens to the earlier proposal.
@@ -11,11 +11,11 @@ summary: The choices behind the cw-sandbox port - that it is a port, where the l
 
 # cw-sandbox — Decisions
 
-Nothing here is approved yet. Two entries follow from the operator's order of 2026-12-19 and are written as proposed. Four are marked **open**: each is a choice for the operator, with one recommendation. The [design](2_design.md) is written as if every recommendation is accepted, and says where it would change if one is not.
+The operator approved the design on 2026-12-19 and accepted the recommendation in each of the four entries that were put to him as open. The other two follow from his order of the same day. Each entry keeps the alternatives it was chosen over.
 
 ## The crate is a port of Orbit's code, not a new design
 
-**Status:** proposed · follows from the operator's order of 2026-12-19
+**Status:** accepted 2026-12-19 · follows from the operator's order of that day
 **Principles:** CP-5 over CP-2: Orbit's goldens and sandbox suites can prove a port and cannot prove a redesign.
 
 ### Context
@@ -47,7 +47,7 @@ The earlier proposal's six open entries close as follows.
 
 ## The crate owns clauses and Orbit keeps the assembly
 
-**Status:** open · recommended: clauses move, the two profile compilers stay in Orbit as assemblers
+**Status:** accepted by the operator 2026-12-19 · clauses move, the two profile compilers stay in Orbit as assemblers
 **Paths:** orbit `crates/orbit-exec/src/linux_sandbox/argv.rs::compile_plan_with_namespace`, `crates/orbit-exec/src/macos_sandbox/compile.rs::compile_macos_sandbox_profile_with_env`
 **Principles:** CP-7 over CP-3: a generic core with Orbit's specifics at the edge, at the price of the profile order living in Orbit while the clauses live here.
 
@@ -57,11 +57,11 @@ The two compilers are where mechanism and policy are woven together. `compile_pl
 
 ### Options
 
-- **Clauses move; assembly stays (recommended).** The crate offers each generic step as a clause on a writer. Orbit's compilers shrink to the list of clauses in Orbit's order, with Orbit's own clauses between them. The goldens stay byte-identical because the order never left Orbit.
+- **Clauses move; assembly stays (chosen).** The crate offers each generic step as a clause on a writer. Orbit's compilers shrink to the list of clauses in Orbit's order, with Orbit's own clauses between them. The goldens stay byte-identical because the order never left Orbit.
 - **The compilers move whole, with Orbit's policy as data.** The crate takes one profile value with a slot for every Orbit-specific step: cache binds, aliases, provider carve-outs, the preamble. A second adopter gets a one-call sandbox. Every Orbit quirk becomes public API under semver, and the slot order is frozen to Orbit's.
 - **Primitives only.** Wrapper trust, probes, escaping and the Landlock syscalls move; rule compilation stays in Orbit. The smallest crate, and it leaves out the parts hardest to get right: a deny inside an allow, and the rename-aside pins.
 
-### Consequence of the recommendation
+### Consequences
 
 A second adopter assembles its own profile from clauses, with the crate's example as a starting point, and does not get a single call that does it all. A clause can be no larger than the run of generic output between two of Orbit's own lines, so the writers have more and smaller clauses than a crate designed alone would ([design, section 3.2](2_design.md#32-writers)).
 
@@ -69,7 +69,7 @@ Cost: the assembly, roughly 1,000 lines by estimate, stays in Orbit, and a reade
 
 ## The broker is a module of this crate
 
-**Status:** proposed · follows from the operator's order of 2026-12-19
+**Status:** accepted 2026-12-19 · follows from the operator's order of that day
 **Paths:** orbit `crates/orbit-runtime/src/host/plugin/broker/peer.rs::PeerAnchor`
 **Principles:** CP-6: the anchor is the sandbox, so the two are one subject.
 
@@ -88,7 +88,7 @@ The order names the broker as part of the port into `cw-sandbox`. The broker aut
 
 ## The crate ships no path list
 
-**Status:** open · recommended: none in the port
+**Status:** accepted by the operator 2026-12-19 · none in the port
 **Paths:** orbit `crates/orbit-exec/src/credential_paths.rs`, `crates/orbit-exec/src/linux_landlock/host.rs`
 **Principles:** CP-7 over CP-4: lists are specifics and stay at the edge, though a second adopter will repeat the runtime table.
 
@@ -98,17 +98,17 @@ Orbit keeps three kinds of list: credential locations every backend hides, one s
 
 ### Options
 
-- **None (recommended).** Every list stays in Orbit and reaches the crate as arguments. The crate's example names the few paths its own child needs.
+- **None (chosen).** Every list stays in Orbit and reaches the crate as arguments. The crate's example names the few paths its own child needs.
 - **Ship the runtime table** as an opt-in constant. Callers get a working deny-by-default sandbox sooner. Each edit to the table is a contract change, and it already holds one entry (`/etc/gitconfig`) that is a tool's file.
 - **Ship the credential list too**, opt-in. A caller cannot forget a path, and the kit takes on a security list it must keep current for every user.
 
-### Consequence of the recommendation
+### Consequences
 
 Cost: a second adopter writes its own runtime table. That is the signal to revisit this entry, with two tables to compare.
 
 ## One release per stage, proved before it is published
 
-**Status:** open · recommended: four releases, each after Orbit's draft switch is green against the candidate
+**Status:** accepted by the operator 2026-12-19 · four releases, each after Orbit's draft switch is green against the candidate, and no Orbit switch before Orbit 1.0.0
 **Paths:** orbit `deny.toml` (`[sources]`), orbit `Cargo.toml`
 **Principles:** CP-5 over CP-4: a published version cannot be recalled, so the proof comes first and costs a temporary git pin per stage.
 
@@ -118,18 +118,20 @@ A release is the operator's act and cannot be undone. Kit adopters pin exact cra
 
 ### Options
 
-- **Per stage, proved first (recommended).** Orbit's switch is opened as a draft pinned to the candidate commit by git revision, with the source allowed on that branch only. When Orbit's gates pass and both reviews are in, the operator publishes that commit. The draft is re-pinned to the version, the gates are run again on the published build, and it lands. Four releases, `0.1.0` to `0.4.0`.
+- **Per stage, proved first (chosen).** Orbit's switch is opened as a draft pinned to the candidate commit by git revision, with the source allowed on that branch only. When Orbit's gates pass and both reviews are in, the operator publishes that commit. The draft is re-pinned to the version, the gates are run again on the published build, and it lands. Four releases, `0.1.0` to `0.4.0`.
 - **One release at the end.** The crate is finished on `agent-main` and Orbit switches in one change. One release act, and one very large switch on the code every agent run depends on.
 - **Two releases**: Landlock with the broker, then both compilers. Half the release acts, and each carries two trust-boundary changes.
 - **Land git pins.** Orbit's `agent-main` depends on a git revision between releases. No waiting on a release, and it needs a standing exception in `deny.toml` and breaks the rule every other adopter follows.
 
-### Consequence of the recommendation
+### Consequences
 
 Cost: four release acts from the operator, each stage waits on one between its reviews and its landing, and Orbit's gates run twice per stage.
 
+The operator added one condition when he accepted this: no Orbit switch lands before Orbit 1.0.0 ([design, section 6.3](2_design.md#63-the-stages)). Cost: the crate's first release, and every stage after the first port, wait for that release.
+
 ## The glob grammar has two definitions, held equal by a test
 
-**Status:** open · recommended: the crate carries its own copy; a parity test in Orbit fails when they differ
+**Status:** accepted by the operator 2026-12-19 · the crate carries its own copy; a parity test in Orbit fails when they differ
 **Paths:** orbit `crates/orbit-types/src/policy/glob.rs::compile_glob_regex`
 **Principles:** CP-4 over CP-3: two definitions of sixty lines, guarded by a test, instead of a new crate to hold one.
 
@@ -139,11 +141,11 @@ The rule clauses must parse a rule: find its literal prefix, tell a subtree from
 
 ### Options
 
-- **Copy with a parity test (recommended).** The crate has the translation in `rules`. Orbit's switch adds a test that runs a corpus of rules through both and compares the compiled expressions.
+- **Copy with a parity test (chosen).** The crate has the translation in `rules`. Orbit's switch adds a test that runs a corpus of rules through both and compares the compiled expressions.
 - **A small crate of its own**, `cw-glob`, that both `cw-sandbox` and `orbit-types` depend on. One definition. It is one more kit crate and release for sixty lines, and it puts a kit dependency into Orbit's base types.
 - **`orbit-types` depends on `cw-sandbox`.** One definition, and Orbit's base types pull in `libc`, `cw-fs` and `cw-supervise`.
 
-### Consequence of the recommendation
+### Consequences
 
 Cost: a grammar change must be made twice, in two repositories, and the parity test is red between the two.
 
