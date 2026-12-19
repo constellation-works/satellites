@@ -112,4 +112,8 @@ jobs:
     env:
       STANDARDS_STRICT: "1"
       CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
+      # cw-sandbox's Seatbelt tests run real children under `sandbox-exec`.
+      # A host that cannot apply a profile fails them here and skips them,
+      # with a SKIP line, anywhere else (STD-04 R8, R10).
+      CW_SANDBOX_REQUIRE_SEATBELT: "1"
     steps: *checks

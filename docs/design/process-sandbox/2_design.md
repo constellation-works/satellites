@@ -111,12 +111,13 @@ profile.pin_denied_ancestors(&read, &modify, &scratch_roots)?;
 profile.raw(&caller_credential_clauses);
 profile.read_denies(&read)?;
 profile.network(seatbelt::Network::Loopback);
-let confined = profile.confine(command)?;
+let confined = profile.confine(program, args)?;           // sandbox-exec -p <profile> -- <program> <args>
 ```
 
 - **Three rule clauses, not one.** Orbit emits the write rules, then the pins, then its own credential denies and provider re-allow, then the read denies (`macos_sandbox/compile.rs:326–355`). The read denies come last so that an operator's deny outranks the provider's carve-out. Each run is its own clause so that Orbit's lines keep their place.
 - **The pins take three inputs.** They are computed from both rule lists and from the scratch roots every profile may write (`compile.rs:508–537`, `:13`). The scratch roots are Orbit's list and arrive as an argument.
 - **A scoped write rule is checked when it is filtered.** Its literal prefix is resolved, and the rule is refused if the physical path leaves the scope (`sbpl_filter.rs:23–34`).
+- **`confine` builds the command.** A `std::process::Command`'s program cannot be replaced, so the writer takes the program and its arguments and returns the wrapper's command with an empty environment; the caller adds the environment, the working directory, the streams and inherited descriptors. The [Seatbelt contract](specs/seatbelt.md) holds the surface as built and what stage 3 established.
 - **`raw` exists.** Orbit's assembler writes its own SBPL between the crate's clauses. Text passed to `raw` is the caller's responsibility; every path the crate itself writes is resolved and escaped.
 
 **All three.** `confine` hands back a guard. A Landlock ruleset descriptor and the descriptors a `bwrap` argument names must stay open until the child starts. The guard holds them, and dropping it early is the one misuse the type cannot prevent.

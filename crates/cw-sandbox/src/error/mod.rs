@@ -200,6 +200,34 @@ pub enum Error {
         /// What could not be established.
         reason: &'static str,
     },
+    /// A write rule listed in a scope does not keep its physical path: a
+    /// link redirects it, it is not spelled as the filesystem resolves it,
+    /// or it lies outside the scope's root.
+    #[error(
+        "write grant `{}` does not keep its physical path inside its scope",
+        path.display()
+    )]
+    Scope {
+        /// The rule's literal prefix, above its first wildcard.
+        path: PathBuf,
+    },
+    /// A path that must be written into a profile is not UTF-8. A profile
+    /// is text, and a clause naming another spelling would not match.
+    #[error("{what} `{}` is not UTF-8 and cannot be written into a profile", path.display())]
+    NotText {
+        /// What the path is: "deny rule", "masked file".
+        what: &'static str,
+        /// The physical path.
+        path: PathBuf,
+    },
+    /// No trusted copy of a sandbox wrapper is there to run.
+    #[error("trusted {program} is not available at {tried}")]
+    Wrapper {
+        /// The wrapper's name.
+        program: &'static str,
+        /// The fixed paths that were tried.
+        tried: String,
+    },
     /// A path found by walking a directory is not beneath it. A bug to
     /// report.
     #[error(
@@ -240,7 +268,10 @@ impl Error {
             | Self::Moved { .. }
             | Self::Parent { .. }
             | Self::SocketPath { .. }
-            | Self::Anchor { .. } => Kind::Refused,
+            | Self::Anchor { .. }
+            | Self::Scope { .. }
+            | Self::NotText { .. }
+            | Self::Wrapper { .. } => Kind::Refused,
             Self::Escaped { .. } => Kind::Internal,
         }
     }
