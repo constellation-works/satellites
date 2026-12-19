@@ -9,12 +9,21 @@
 use cw_git::test_support::{SEARCH_PATH, TestRepo};
 use cw_git::{Call, Error, Git, Rev};
 use cw_supervise::{End, Run};
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Set only for the re-launched signal-death helper process.
+const CASE: &str = "CW_GIT_SIGNAL_TEST";
+
+/// How long the outer signal-death test waits for its helper process.
+const HELPER_DEADLINE: Duration = Duration::from_secs(20);
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -333,13 +342,12 @@ fn timeout_applies_per_call_and_the_child_is_reaped() -> TestResult {
 }
 
 #[test]
-fn stderr_is_bounded_and_a_signal_has_no_exit_code() -> TestResult {
+fn stderr_is_bounded() -> TestResult {
     let repo = TestRepo::new()?;
     let bin = repo.root().join("bin");
     fs::create_dir(&bin)?;
     let git = Git::sealed(repo.root(), Some(bin.clone().into_os_string()));
-    let executable = bin.join("git");
-    script(&executable, "printf '%070000d' 0 >&2; exit 23")?;
+    script(&bin.join("git"), "printf '%070000d' 0 >&2; exit 23")?;
     let result = git.run(&Call::new("status"));
     let Err(Error::Failed {
         call: "status",
@@ -351,16 +359,77 @@ fn stderr_is_bounded_and_a_signal_has_no_exit_code() -> TestResult {
     };
     assert_eq!(stderr.len(), 64 << 10);
     assert!(stderr.ends_with("[stderr truncated]"));
+    Ok(())
+}
 
-    script(&executable, "kill -TERM $$")?;
-    assert!(matches!(
-        git.run(&Call::new("status").exits(&[0, 143])),
-        Err(Error::Failed {
-            call: "status",
-            code: None,
-            ..
-        })
-    ));
+/// Re-launch this binary on the ignored signal-death helper, in its own
+/// process group, so the death can neither be caused by a signal a
+/// concurrent test's live `Run` sweeps into this process group nor reach
+/// those tests. The outer test holds no `Run` while the helper runs.
+#[test]
+fn a_signal_death_has_no_exit_code() -> TestResult {
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args(["--exact", "signal_death_helper", "--ignored", "--nocapture"])
+        .env_clear()
+        .env(CASE, "signal")
+        .stdin(Stdio::null())
+        .process_group(0);
+    if let Some(tmpdir) = env::var_os("TMPDIR") {
+        command.env("TMPDIR", tmpdir);
+    }
+    let mut child = command.spawn()?;
+    let until = Instant::now() + HELPER_DEADLINE;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "signal-death helper did not finish within {HELPER_DEADLINE:?}"
+                )
+                .into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.into());
+            }
+        }
+    };
+    assert!(
+        status.success(),
+        "isolated signal-death helper failed: {status}"
+    );
+    Ok(())
+}
+
+/// Entry point launched by [`a_signal_death_has_no_exit_code`] with its own
+/// process group and no other test's live `Run` beside it.
+#[test]
+#[ignore = "entry point for the isolated signal-death helper"]
+fn signal_death_helper() -> TestResult {
+    if env::var_os(CASE).is_none() {
+        return Ok(());
+    }
+    let repo = TestRepo::new()?;
+    let bin = repo.root().join("bin");
+    fs::create_dir(&bin)?;
+    let git = Git::sealed(repo.root(), Some(bin.clone().into_os_string()));
+    script(&bin.join("git"), "kill -TERM $$")?;
+    let result = git.run(&Call::new("status").exits(&[0, 143]));
+    let Err(Error::Failed {
+        call: "status",
+        code: None,
+        ..
+    }) = result
+    else {
+        return Err(format!("expected a Git signal failure, got {result:?}").into());
+    };
     Ok(())
 }
 
