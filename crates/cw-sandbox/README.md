@@ -206,7 +206,8 @@ Seatbelt's:
   deny is written with a second deny on renaming or removing the same paths. A
   confined process cannot rename a read-denied entry, move a file out of a
   read-denied directory, or swap the directory with another, and so cannot read any
-  of it under a new name.
+  of it under a new name. `read_boundary` holds each tree it denies the same way,
+  except the readable trees it re-allows inside, which stay free to change.
 - **No profile, no run.** `probe` tries a profile before a caller builds on one, and
   asks the kernel first whether this process is already sandboxed. If a profile
   cannot be applied, `sandbox-exec` exits without running the program. There is no
@@ -297,9 +298,6 @@ The broker's:
 
 - `Profile::raw` is not read. A caller's line can allow anything, and a line placed
   after a deny outranks it.
-- `Profile::read_boundary` denies reads and nothing else. A directory it denies that
-  a write rule also covers can be renamed, and then read under the new name. Keep
-  those directories outside every write rule, or mask them.
 - A read deny costs the denied entry its removal: Seatbelt has one operation for
   removing a name and renaming it, so a confined process can write a read-denied
   file but cannot delete it, or replace it by renaming another file onto it.

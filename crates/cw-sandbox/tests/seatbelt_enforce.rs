@@ -658,6 +658,100 @@ fn a_read_boundary_opens_only_what_it_names_inside_a_denied_tree() {
     assert!(!ran.stdout.contains("hidden"), "{}", ran.stdout);
 }
 
+/// Where a write allow covers a read boundary's denied tree, nothing in it
+/// can be moved to a name that is readable. The readable tree inside it is
+/// left free: it is readable under any name.
+#[test]
+fn a_read_boundary_holds_what_it_denies_where_writes_are_allowed() {
+    if !seatbelt_or_skip("a_read_boundary_holds_what_it_denies_where_writes_are_allowed") {
+        return;
+    }
+    let tree = || {
+        let (dir, root) = root();
+        let state = root.join("state");
+        fs::create_dir_all(state.join("plugins/mine")).expect("the readable tree");
+        fs::create_dir_all(state.join("plugins/theirs")).expect("its sibling");
+        fs::create_dir_all(state.join("sessions")).expect("a directory of files");
+        fs::write(state.join("plugins/mine/data"), b"mine\n").expect("readable");
+        fs::write(state.join("plugins/theirs/data"), b"hidden\n").expect("denied");
+        fs::write(state.join("sessions/one"), b"one\n").expect("readable");
+        fs::write(state.join("sessions/two"), b"hidden\n").expect("denied");
+        (dir, root, state)
+    };
+    let writable = |root: &Path| {
+        let mut profile = open_but_read_only();
+        profile.raw(&format!(
+            "(allow file-write* (subpath \"{}\"))\n",
+            escape(root.to_str().expect("a UTF-8 root"))
+        ));
+        profile
+    };
+    let script = |root: &Path, state: &Path| {
+        format!(
+            "r={}; s={}; mv \"$s/plugins/theirs\" \"$r/out\"; echo move_tree=$?; \
+             mv \"$s/sessions/two\" \"$r/two\"; echo move_file=$?; \
+             mv \"$s/sessions\" \"$s/renamed\"; echo rename=$?; \
+             mv \"$s\" \"$r/state2\"; echo move_root=$?; \
+             cat \"$r/out/data\" \"$r/two\" \"$r/state2/sessions/two\"; echo read=$?; \
+             mv \"$s/plugins/mine/data\" \"$s/plugins/mine/moved\"; echo own_rename=$?; \
+             rm \"$s/plugins/mine/moved\"; echo own_remove=$?; \
+             echo new > \"$s/plugins/mine/new\"; echo own_create=$?; \
+             echo more >> \"$s/sessions/two\"; echo append=$?",
+            quoted(root),
+            quoted(state)
+        )
+    };
+
+    let (_dir, root, state) = tree();
+    let mut profile = writable(&root);
+    profile
+        .read_boundary(
+            std::slice::from_ref(&state),
+            &[state.join("plugins/mine")],
+            &[state.join("sessions/one")],
+        )
+        .expect("a read boundary");
+    let ran = run(&profile, &script(&root, &state));
+
+    assert_eq!(
+        results(&ran),
+        [
+            "move_tree=1",
+            "move_file=1",
+            "rename=1",
+            "move_root=1",
+            "read=1",
+            "own_rename=0",
+            "own_remove=0",
+            "own_create=0",
+            "append=0"
+        ],
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stdout.contains("hidden"), "{}", ran.stdout);
+    assert!(state.join("plugins/theirs/data").exists());
+
+    // The same tree under the read deny alone: the entry moves out and is
+    // read, which is what the second deny is for.
+    let (_dir, root, state) = tree();
+    let mut bare = writable(&root);
+    bare.raw(&format!(
+        "(deny file-read* (subpath \"{}\"))\n",
+        escape(state.to_str().expect("a UTF-8 root"))
+    ));
+    let ran = run(
+        &bare,
+        &format!(
+            "mv {}/plugins/theirs {}/out; echo move_tree=$?; cat {}/out/data; echo read=$?",
+            quoted(&state),
+            quoted(&root),
+            quoted(&root)
+        ),
+    );
+    assert_eq!(results(&ran), ["move_tree=0", "read=0"], "{}", ran.stderr);
+}
+
 #[test]
 fn the_network_clause_refuses_all_or_all_but_loopback() {
     if !seatbelt_or_skip("the_network_clause_refuses_all_or_all_but_loopback") {

@@ -323,6 +323,15 @@ impl Profile {
     /// itself alone, so resolution can pass through it without listing it
     /// or reading what else it holds.
     ///
+    /// Each denied tree is also denied `file-write-unlink`, as a read deny
+    /// of [`Self::read_denies`] is and for the same reason: where a write
+    /// allow covers the tree, an entry in it could otherwise be renamed or
+    /// moved out and read under the new name. A re-allowed tree is left
+    /// out of that deny. It is readable under any name, and a process that
+    /// may write it keeps deleting and replacing files there. Everything
+    /// else beneath a denied tree, a re-allowed file included, can be
+    /// written where a write rule allows and not removed or renamed.
+    ///
     /// # Errors
     ///
     /// As [`Self::mask_subpaths`].
@@ -340,9 +349,19 @@ impl Profile {
         let leaves = resolve("readable file", readable_files)?;
         let mut clauses = String::new();
         for path in &denied {
+            let filter = format!("(subpath \"{}\")", escape(path));
+            let kept: String = trees
+                .iter()
+                .filter(|tree| Path::new(tree).starts_with(path))
+                .map(|tree| format!(" (require-not (subpath \"{}\"))", escape(tree)))
+                .collect();
+            let held = if kept.is_empty() {
+                filter.clone()
+            } else {
+                format!("(require-all {filter}{kept})")
+            };
             clauses.push_str(&format!(
-                "(deny file-read* (subpath \"{}\"))\n",
-                escape(path)
+                "(deny file-read* {filter})\n(deny file-write-unlink {held})\n"
             ));
         }
         let mut metadata_ancestors = BTreeSet::new();

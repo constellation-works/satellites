@@ -542,7 +542,10 @@ fn a_read_boundary_lets_resolution_through_the_denied_directories_only() {
     let mut profile = Profile::empty();
     profile
         .read_boundary(
-            &[PathBuf::from("/cw-golden/state")],
+            &[
+                PathBuf::from("/cw-golden/state"),
+                PathBuf::from("/cw-golden/other"),
+            ],
             &[
                 PathBuf::from("/cw-golden/state/plugins/mine"),
                 PathBuf::from("/cw-golden/elsewhere"),
@@ -551,9 +554,15 @@ fn a_read_boundary_lets_resolution_through_the_denied_directories_only() {
         )
         .expect("a read boundary");
 
+    // Each denied tree is held in place as well, but for the readable tree
+    // inside it. A readable file stays held.
     assert_eq!(
         profile.text(),
         "(deny file-read* (subpath \"/cw-golden/state\"))\n\
+         (deny file-write-unlink (require-all (subpath \"/cw-golden/state\") \
+         (require-not (subpath \"/cw-golden/state/plugins/mine\"))))\n\
+         (deny file-read* (subpath \"/cw-golden/other\"))\n\
+         (deny file-write-unlink (subpath \"/cw-golden/other\"))\n\
          (allow file-read-metadata (literal \"/cw-golden/state\"))\n\
          (allow file-read-metadata (literal \"/cw-golden/state/plugins\"))\n\
          (allow file-read-metadata (literal \"/cw-golden/state/sessions\"))\n\
