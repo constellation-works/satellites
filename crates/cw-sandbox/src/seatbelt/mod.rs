@@ -10,7 +10,8 @@
 //! 3. [`Profile::pin_denied_ancestors`]: the directories above each denied
 //!    path, so none can be renamed aside.
 //! 4. The caller's own clauses, a re-allow for one program among them.
-//! 5. [`Profile::read_denies`]: last, so a read deny outranks them.
+//! 5. [`Profile::read_denies`]: last, so a read deny outranks them. Each
+//!    also refuses the rename of what it denies.
 //!
 //! The three rule clauses are separate calls so that a caller's lines keep
 //! their place between them. SBPL takes the last clause that matches.

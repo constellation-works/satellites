@@ -174,7 +174,9 @@ impl Profile {
     /// caller's may write. They are compared as given, so the caller names
     /// them physically. For a glob deny the matches that exist now are
     /// found and the writable directories above each are pinned; a name
-    /// created afterwards gets no pin. A denied entry is not itself pinned.
+    /// created afterwards gets no pin. A denied entry is not pinned here:
+    /// a write deny already holds its own, and [`Self::read_denies`] holds
+    /// a read-denied one in place.
     ///
     /// Returns the directories that could not be listed while looking for
     /// matches. They were skipped: a match inside one has no pin.
@@ -205,9 +207,18 @@ impl Profile {
         Ok(found.unlisted)
     }
 
-    /// Append a `file-read*` deny for each rule of `read` with a leading
-    /// `!`, in order. Rules without one are not written: what may be read
-    /// is the profile's start and the caller's own clauses.
+    /// Append, for each rule of `read` with a leading `!` and in order, a
+    /// `file-read*` deny and a `file-write-unlink` deny on the same paths.
+    /// Rules without a `!` are not written: what may be read is the
+    /// profile's start and the caller's own clauses.
+    ///
+    /// The second deny keeps a denied entry where its deny is. Seatbelt
+    /// matches names, so an entry that could be renamed, or moved out of a
+    /// denied directory, would be readable under its new name. Removing a
+    /// name and renaming it are one operation to Seatbelt, so a denied
+    /// entry cannot be deleted either, or replaced by a rename onto it. Its
+    /// contents can still be written where a write rule allows, and new
+    /// entries created inside a denied directory.
     ///
     /// Placed after a caller's re-allow, these denies outrank it.
     ///
@@ -219,7 +230,10 @@ impl Profile {
     pub fn read_denies(&mut self, read: &[String]) -> Result<()> {
         let mut clauses = String::new();
         for denied in read.iter().filter_map(|rule| rule.strip_prefix('!')) {
-            clauses.push_str(&format!("(deny file-read* {})\n", deny_filter(denied)?));
+            let filter = deny_filter(denied)?;
+            clauses.push_str(&format!(
+                "(deny file-read* {filter})\n(deny file-write-unlink {filter})\n"
+            ));
         }
         self.text.push_str(&clauses);
         Ok(())

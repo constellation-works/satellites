@@ -40,8 +40,9 @@ struct Glob {
 /// move. Each match that exists now is found, and its writable ancestors up
 /// to the anchor are pinned too. A name created later gets no pin. A read
 /// deny pins the same ancestors, so a read-denied match cannot be carried
-/// out of its deny; the match itself is not pinned, since that would deny
-/// writing it.
+/// out of its deny inside what holds it. The match itself is not pinned
+/// here, since a pin would deny writing it: the read-deny clause refuses
+/// its rename instead.
 pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]) -> Result<Pins> {
     let writable: Vec<(PathBuf, bool)> = modify
         .iter()

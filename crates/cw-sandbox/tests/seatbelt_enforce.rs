@@ -228,42 +228,97 @@ fn a_read_deny_after_a_callers_reallow_still_denies() {
     assert!(ran.stdout.contains("hidden\nread=0"), "{}", ran.stdout);
 }
 
-/// What the pins do not cover. A read-denied directory inside a writable
-/// tree is not itself pinned, since a pin would deny writing it, so it can
-/// be renamed and read under its new name. The README lists this.
+/// Seatbelt matches names, so a read-denied entry that could be renamed
+/// would be readable under its new name. Orbit's profile leaves it free to
+/// move; the read-deny clause here refuses the rename as well.
 #[test]
-fn a_read_denied_directory_in_a_writable_tree_can_be_renamed_and_then_read() {
-    if !seatbelt_or_skip("a_read_denied_directory_in_a_writable_tree_can_be_renamed_and_then_read")
-    {
+fn a_read_denied_entry_in_a_writable_tree_cannot_be_moved_out_of_its_deny() {
+    if !seatbelt_or_skip("a_read_denied_entry_in_a_writable_tree_cannot_be_moved_out_of_its_deny") {
         return;
     }
     let (_dir, root) = root();
     let workspace = root.join("ws");
     let secret = workspace.join("sub/secret");
-    fs::create_dir_all(&secret).expect("the denied directory");
+    fs::create_dir_all(secret.join("inner")).expect("the denied directory");
+    fs::create_dir_all(workspace.join("sub/other")).expect("a directory to swap it with");
     fs::write(secret.join("key"), b"hidden\n").expect("the denied file");
+    fs::write(secret.join("inner/deep"), b"hidden\n").expect("a denied file below it");
+    fs::write(workspace.join("sub/.env"), b"hidden\n").expect("a file a glob denies");
+    // `renameatx_np` with `RENAME_SWAP`: the two names change places in one
+    // call, which `mv` cannot ask for.
+    fs::write(
+        root.join("swap.pl"),
+        "my ($from, $to) = (\"sub/secret\", \"sub/other\");\n\
+         exit(syscall(488, -2, $from, -2, $to, 2) == 0 ? 0 : 1);\n",
+    )
+    .expect("the swap script");
     let modify = rules(&[format!("{}/**", workspace.display())]);
-    let read = rules(&[format!("!{}/**", secret.display())]);
+    let read = rules(&[
+        format!("!{}/**", secret.display()),
+        format!("!{}/**/.env", workspace.display()),
+    ]);
+    let script = format!(
+        "cd {}/ws; \
+         mv sub/secret sub/renamed; echo rename=$?; \
+         mv sub/secret/key key2; echo move_file_out=$?; \
+         mv sub/secret/inner inner2; echo move_directory_out=$?; \
+         /usr/bin/perl ../swap.pl; echo swap=$?; \
+         mv sub/.env sub/env.txt; echo rename_glob_match=$?; \
+         ln sub/secret/key hard; echo hard_link=$?; \
+         cat sub/renamed/key key2 inner2/deep sub/other/key sub/env.txt hard; echo read=$?; \
+         echo more >> sub/secret/key; echo append=$?; \
+         echo new > sub/secret/made; echo create_inside=$?; \
+         rm sub/secret/made; echo remove_inside=$?",
+        quoted(&root)
+    );
+
     let mut profile = open_but_read_only();
     profile.write_rules(&modify, None).expect("write rules");
     profile
         .pin_denied_ancestors(&read, &modify, &[])
         .expect("pins");
     profile.read_denies(&read).expect("read denies");
-
-    let ran = run(
-        &profile,
-        &format!(
-            "cd {}; cat ws/sub/secret/key; echo read=$?; \
-             mv ws/sub/secret ws/sub/renamed; echo rename=$?; \
-             cat ws/sub/renamed/key; echo read_renamed=$?",
-            quoted(&root)
-        ),
-    );
+    let ran = run(&profile, &script);
 
     assert_eq!(
         results(&ran),
-        ["read=1", "rename=0", "read_renamed=0"],
+        [
+            "rename=1",
+            "move_file_out=1",
+            "move_directory_out=1",
+            "swap=1",
+            "rename_glob_match=1",
+            "hard_link=1",
+            "read=1",
+            // What the unlink deny costs and what it leaves: the entry's
+            // contents can be written, and no name in it can be removed.
+            "append=0",
+            "create_inside=0",
+            "remove_inside=1"
+        ],
+        "{}",
+        ran.stderr
+    );
+    assert!(!ran.stdout.contains("hidden"), "{}", ran.stdout);
+
+    // The read deny alone, as Orbit writes it, lets each of these through.
+    let mut unpinned = open_but_read_only();
+    unpinned.write_rules(&modify, None).expect("write rules");
+    unpinned.raw(&format!(
+        "(deny file-read* (subpath \"{}\"))\n",
+        secret.display()
+    ));
+    let ran = run(
+        &unpinned,
+        &format!(
+            "cd {}/ws; mv sub/secret/inner inner2 && cat inner2/deep; echo moved_out=$?; \
+             mv sub/secret sub/renamed && cat sub/renamed/key; echo renamed=$?",
+            quoted(&root)
+        ),
+    );
+    assert_eq!(
+        results(&ran),
+        ["moved_out=0", "renamed=0"],
         "{}",
         ran.stderr
     );

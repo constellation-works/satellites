@@ -131,6 +131,10 @@ The operator added one condition when he accepted this: no Orbit switch lands be
 
 Cost: the crate's first release and all four Orbit switches wait for Orbit 1.0.0, and Orbit keeps its own copy of the code until then. A later stage's code can be on `agent-main` before an earlier stage is released, and Orbit's copy can move after a port has read it; the switch's comparison with the recorded commit is what catches that. A release still follows its own stage's green draft switch. What else a release carries is settled at that release.
 
+On 2026-12-19 the operator set a further bar: no kit crate is released, tagged or published until the release-readiness work for the whole kit closes (ORB-39093), or he says otherwise. That work is an adversarial review of every crate, its comparison with the public equivalents, and the CI checks the kit lacks. The crate side of stages 3 and 4 continues, and each stage's security review counts toward it.
+
+Cost: the crate's first release now waits on that work as well as on Orbit 1.0.0, whichever is later.
+
 ## The glob grammar has two definitions, held equal by a test
 
 **Status:** accepted by the operator 2026-12-19 · the crate carries its own copy; a parity test in Orbit fails when they differ
@@ -154,6 +158,7 @@ Cost: a grammar change must be made twice, in two repositories, and the parity t
 ## Task References
 
 - ORB-38893: the epic for the port.
+- ORB-39093: the kit's release-readiness epic, which every release now waits on.
 - ORB-38894: writes this design.
 - ORB-18147: the earlier port task, which set the method the first entry keeps. Its closure is in the [design, section 6.4](2_design.md#64-tasks-to-file-in-order).
 - ORB-18146: its archived Orbit-side counterpart, which asked for the switch proved by goldens.

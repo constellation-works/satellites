@@ -23,6 +23,7 @@ const RUNTIME: &str = "(subpath \"/usr\") (subpath \"/bin\") (subpath \"/System\
 #[cfg(unix)]
 const SCRIPT: &str = "echo made > made; echo \"write in the workspace: $?\"; \
                       cat config/secret/key 2>/dev/null; echo \"read of the secret: $?\"; \
+                      mv config/secret config/aside 2>/dev/null; echo \"move of the secret: $?\"; \
                       mv config aside 2>/dev/null; echo \"move of what holds it: $?\"";
 
 #[cfg(unix)]
@@ -56,7 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    denied path, so the secret cannot be reached by moving `config`.
     profile.write_rules(&modify, None)?;
     let unlisted = profile.pin_denied_ancestors(&read, &modify, &[])?;
-    // 3. The read denies last: they outrank every allow above.
+    // 3. The read denies last: they outrank every allow above, and each
+    //    also refuses renaming what it denies.
     profile.read_denies(&read)?;
     profile.network(Network::None);
     print!("{}", profile.text());

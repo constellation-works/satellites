@@ -202,6 +202,11 @@ Seatbelt's:
   that a read or a write rule denies gets a write deny on itself alone. For a glob
   deny the matches that exist are found, and the directories above each are pinned.
   Directories that could not be listed are returned, not skipped in silence.
+- **A read-denied path stays where its deny is.** Seatbelt matches names, so each read
+  deny is written with a second deny on renaming or removing the same paths. A
+  confined process cannot rename a read-denied entry, move a file out of a
+  read-denied directory, or swap the directory with another, and so cannot read any
+  of it under a new name.
 - **No profile, no run.** `probe` tries a profile before a caller builds on one, and
   asks the kernel first whether this process is already sandboxed. If a profile
   cannot be applied, `sandbox-exec` exits without running the program. There is no
@@ -292,10 +297,12 @@ The broker's:
 
 - `Profile::raw` is not read. A caller's line can allow anything, and a line placed
   after a deny outranks it.
-- A read-denied entry inside a writable tree is not pinned itself, because a pin
-  would also deny writing it. A confined process can rename it and read it under the
-  new name. Deny the write as well, or keep what must stay unread outside every
-  writable tree.
+- `Profile::read_boundary` denies reads and nothing else. A directory it denies that
+  a write rule also covers can be renamed, and then read under the new name. Keep
+  those directories outside every write rule, or mask them.
+- A read deny costs the denied entry its removal: Seatbelt has one operation for
+  removing a name and renaming it, so a confined process can write a read-denied
+  file but cannot delete it, or replace it by renaming another file onto it.
 - A pin is for a path that exists when the profile is written. A glob deny still
   denies a name created later, but the directories above that name are not pinned.
   A match inside a directory that could not be listed has no pin either.
@@ -378,7 +385,7 @@ that may read one directory and the system runtime.
 
 [`examples/seatbelt.rs`](examples/seatbelt.rs) writes a profile for one workspace
 and, on macOS, runs a shell under it: the workspace is writable, one directory in it
-is unreadable, and what holds that directory cannot be moved.
+is unreadable, and neither it nor what holds it can be moved.
 
 [`examples/broker.rs`](examples/broker.rs) serves one call to a child it starts
 inside a sandbox: `sandbox-exec` on macOS, a pid namespace on Linux.
