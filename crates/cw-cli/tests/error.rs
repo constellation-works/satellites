@@ -14,6 +14,10 @@ struct Missing(&'static str);
 #[error("bad \u{7f} \u{80} \u{85} \u{9f} text")]
 struct Controls;
 
+#[derive(Debug, thiserror::Error)]
+#[error("line\u{2028}break and \u{202e}bidi text")]
+struct Separators;
+
 fn report(
     format: Option<Format>,
     hint: Option<&str>,
@@ -81,6 +85,52 @@ fn json_mode_escapes_del_and_c1_controls_and_parses_back() -> TestResult {
     let value: serde_json::Value = serde_json::from_str(&err)?;
     assert_eq!(value["error"], "bad \u{7f} \u{80} \u{85} \u{9f} text");
     assert_eq!(value["hint"], hint);
+    Ok(())
+}
+
+#[test]
+fn json_mode_escapes_separators_and_bidi_as_json_unicode_and_parses_back() -> TestResult {
+    let hint = "two\u{2029}lines and \u{2066}isolate\u{2069}";
+    let error = Error::new(Kind::Refused, "bad_text", Separators);
+    let terminal = Terminal::decide(&Env::default(), "notes", Probe::piped(), Some(Format::Json));
+    let mut sink = Sink::new(terminal, Vec::new(), Vec::new());
+    sink.report(&error, Some(hint));
+    let err = String::from_utf8(sink.into_parts().1)?;
+
+    assert_eq!(
+        err,
+        concat!(
+            "{\"error\":\"line\\u2028break and \\u202ebidi text\",\"code\":\"bad_text\",",
+            "\"hint\":\"two\\u2029lines and \\u2066isolate\\u2069\"}\n"
+        )
+    );
+    let value: serde_json::Value = serde_json::from_str(&err)?;
+    assert_eq!(value["error"], "line\u{2028}break and \u{202e}bidi text");
+    assert_eq!(value["hint"], hint);
+    Ok(())
+}
+
+#[test]
+fn text_mode_escapes_separators_with_braces_in_report_notice_and_warn() -> TestResult {
+    let terminal = Terminal::decide(&Env::default(), "notes", Probe::piped(), None);
+    let mut sink = Sink::new(terminal, Vec::new(), Vec::new());
+    sink.report(
+        &Error::new(Kind::Refused, "bad_text", Separators),
+        Some("two\u{2029}lines"),
+    );
+    sink.notice("a\u{2028}b");
+    sink.warn("c\u{202e}d");
+    let err = String::from_utf8(sink.into_parts().1)?;
+
+    assert_eq!(
+        err,
+        concat!(
+            "error: line\\u{2028}break and \\u{202e}bidi text\n",
+            "hint: two\\u{2029}lines\n",
+            "a\\u{2028}b\n",
+            "warning: c\\u{202e}d\n",
+        )
+    );
     Ok(())
 }
 
