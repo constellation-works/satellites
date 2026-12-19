@@ -1,4 +1,4 @@
-//! Confine a child process: path rules, inherited descriptors and Linux Landlock.
+//! Confine a child process: path rules, inherited descriptors, Linux Landlock and a call broker.
 //!
 //! The crate compiles a confinement and attaches it to a
 //! [`std::process::Command`]. It does not run, wait for or stop the child,
@@ -13,17 +13,26 @@
 //! - [`fd`]: handing a child chosen descriptors at fixed numbers. Unix.
 //! - [`landlock`]: grants and the carve-out on every Unix; the ruleset on
 //!   Linux.
+//! - [`process`]: what names a process for its whole life, and its parent.
+//!   Unix; it answers on Linux and macOS.
+//! - [`broker`]: a per-run socket on which a host serves calls to its
+//!   confined child, with each peer placed by the kernel. Unix; peers are
+//!   authenticated on Linux and macOS.
 //!
-//! Every failure is a refusal made before the child starts. A right the
-//! kernel cannot hold, or a path that cannot be resolved, is an
-//! [`Error`]; there is no weaker mode.
+//! Every failure of a confinement is a refusal made before the child
+//! starts. A right the kernel cannot hold, or a path that cannot be
+//! resolved, is an [`Error`]; there is no weaker mode. The broker fails the
+//! same way: a peer it cannot place is closed, never served.
 //!
 //! The crate uses `libc` in [`fd`] and in the Landlock ruleset, for the
 //! calls a child makes between `fork` and `exec` and for the three Landlock
-//! syscalls.
+//! syscalls, and in [`process`] and [`broker`], to read a process's
+//! identity and a socket peer's credentials.
 
 #![deny(unsafe_code)]
 
+#[cfg(unix)]
+pub mod broker;
 mod error;
 #[cfg(unix)]
 #[expect(
@@ -35,6 +44,8 @@ pub mod fd;
 pub mod landlock;
 #[cfg(unix)]
 pub mod path;
+#[cfg(unix)]
+pub mod process;
 pub mod rule;
 
 pub use error::{Error, Result, Right};

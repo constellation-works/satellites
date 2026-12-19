@@ -27,7 +27,7 @@ Add the crate you need to your Rust project. For example, to use the file and lo
 | [cw-app](crates/cw-app) | The one path from a CLI or MCP surface to a program's commands: the command context, the environment captured once, and an append-only audit log | [0.1.0](https://crates.io/crates/cw-app/0.1.0) |
 | [cw-cli](crates/cw-cli) | What every command line repeats: one terminal decision, a payload-only stdout with borderless tables, errors with exit codes, logging to stderr, grouped root help | [0.1.1](https://crates.io/crates/cw-cli/0.1.1) |
 | [cw-mcp](crates/cw-mcp) | A stdio MCP server over a list of typed, synchronous tools: input schemas derived from the input types, structured results, one mapping from an error to a tool error | [0.1.0](https://crates.io/crates/cw-mcp/0.1.0) |
-| [cw-sandbox](crates/cw-sandbox) | Confine a child process: path rules, inherited descriptors and Linux Landlock. Bubblewrap, Seatbelt and a call broker follow, by the [design](docs/design/process-sandbox/1_overview.md) | Not released |
+| [cw-sandbox](crates/cw-sandbox) | Confine a child process: path rules, inherited descriptors, Linux Landlock and a call broker. Bubblewrap and Seatbelt follow, by the [design](docs/design/process-sandbox/1_overview.md) | Not released |
 
 ## Design
 

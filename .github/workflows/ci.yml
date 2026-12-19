@@ -79,6 +79,10 @@ jobs:
       # kernel without the Landlock ABI a test needs fails it; anywhere else
       # the test prints a SKIP line and passes (STD-04 R8, R10).
       CW_SANDBOX_REQUIRE_LANDLOCK: "1"
+      # cw-sandbox's broker tests run their peer inside a real sandbox: a pid
+      # namespace here, `sandbox-exec` on macOS. A host that cannot start
+      # one fails the test here and skips it anywhere else.
+      CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.
@@ -89,6 +93,10 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
         with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }
+      # The broker tests make a pid namespace without privilege, through a
+      # user namespace, which this image's AppArmor policy refuses by default.
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: make ci
   macos:
     # Native file handling and process behavior differ from Linux.
@@ -103,4 +111,5 @@ jobs:
     timeout-minutes: 30
     env:
       STANDARDS_STRICT: "1"
+      CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
     steps: *checks

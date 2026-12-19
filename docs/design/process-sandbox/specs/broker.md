@@ -1,6 +1,6 @@
 # cw-sandbox — Broker contract
 
-What `cw_sandbox::broker` promises once stage 2 lands, and what it leaves to the caller. It is Orbit's plugin broker with Orbit's request schema taken out. Read at orbit `77e31a430b`; file names below are under `crates/orbit-runtime/src/host/plugin/broker/`.
+What `cw_sandbox::broker` promises once stage 2 lands, and what it leaves to the caller. It is Orbit's plugin broker with Orbit's request schema taken out. Read at orbit `77e31a430b`, and ported at `6a10b9f0fb`, between which these files did not change; file names below are under `crates/orbit-runtime/src/host/plugin/broker/`.
 
 ## 1. What it is for
 
@@ -41,24 +41,31 @@ Two things follow and are part of the contract:
 
 ## 4. Surface
 
+As stage 2 built it. Every item's contract is in its doc comment.
+
 ```rust
-/// A private directory holding one run's socket.
+/// A private directory holding one run's socket. Dropping it removes what it created.
 pub struct RunSocket { /* … */ }
 impl RunSocket {
     /// Sweep `parent`, then create `<parent>/<random>/` at mode 0700 and reserve the socket path in it.
     pub fn create(parent: &Path) -> Result<Self, Error>;
+    pub fn dir(&self) -> &Path;
     pub fn path(&self) -> &Path;
-    /// Remove run directories under `parent` whose recorded owner is no longer that process.
-    pub fn sweep_orphaned(parent: &Path);
+    /// What the sweep made by `create` did.
+    pub fn swept(&self) -> &Sweep;
+    /// Remove run directories under `parent` whose recorded owner is confirmed gone.
+    pub fn sweep_orphaned(parent: &Path) -> Sweep;
+    /// As a drop, and report a directory that had to stay.
+    pub fn remove(self) -> Result<(), Error>;
 }
 
-/// What a peer must be inside.
-pub enum Anchor {
-    /// Linux: the pid namespace led by a descendant of `sandbox_pid`.
-    Namespace(/* … */),
-    /// macOS: a descendant of the `sandbox-exec` process `sandbox_pid`.
-    Ancestor(/* … */),
-}
+/// What a sweep removed, and what it left with no running owner confirmed.
+pub struct Sweep { pub removed: Vec<PathBuf>, pub kept: Vec<(PathBuf, Kept)> }
+pub enum Kept { NoOwnerRecord, BadOwnerRecord, OwnerUnknown { pid: u32 }, NotOurs, Failed { kind: io::ErrorKind } }
+
+/// What a peer must be inside: on Linux the pid namespace led by a descendant of
+/// `sandbox_pid`, on macOS the `sandbox-exec` process `sandbox_pid` itself.
+pub struct Anchor(/* … */);
 impl Anchor {
     pub fn for_sandbox(sandbox_pid: u32) -> Result<Self, Error>;
 }
@@ -78,15 +85,21 @@ pub trait Handler: Send + Sync {
 pub enum Refusal { Busy { in_flight: usize, queued: usize }, TooLarge { declared: u32, cap: u32 } }
 
 /// Not answered.
-pub enum Closed { NoAnchor, Unauthenticated { pid: Option<u32>, reason: String }, IncompleteRequest { pid: u32 }, PeerChanged { pid: u32, reason: String } }
+pub enum Closed { NoAnchor, Unauthenticated { pid: Option<u32>, reason: String }, IncompleteRequest { pid: u32 }, PeerChanged { pid: u32, reason: String }, HandlerPanicked { pid: u32 } }
 
+/// Owns its run socket. Dropping it stops the listener and removes what the run created.
 pub struct Server { /* … */ }
 impl Server {
-    pub fn bind(socket: &RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self, Error>;
+    pub fn bind(socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self, Error>;
     /// Name the sandbox peers must be inside. Connections wait for this, up to `limits.anchor_wait`.
     pub fn anchor(&self, anchor: Anchor);
-    pub fn shutdown(self);
+    /// Admit nobody from now on: the sandbox could not be identified.
+    pub fn refuse_all(&self);
+    pub fn socket(&self) -> &Path;
+    pub fn shutdown(self) -> Result<(), Error>;
 }
+
+pub struct Limits { pub request_cap: u32, pub operation: Duration, pub request: Duration, pub anchor_wait: Duration, pub in_flight: usize, pub queued: usize }
 
 /// One request from inside the sandbox.
 pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Vec<u8>, ExchangeError>;
@@ -104,7 +117,15 @@ pub struct Timing {
 pub enum ExchangeError { Connect(io::Error), ServerIdentity(io::Error), DeadlineSpent, Send { send: io::Error, read: io::Error }, Read(io::Error), ResponseTooLarge { declared: u32 } }
 ```
 
-`Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). The names above are the proposal; stage 2's port fixes them. Three shapes are fixed now because they are behaviour:
+`Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). The port differs from what this section first proposed in five places:
+
+- **The server owns its run socket.** `Server::bind` takes the `RunSocket`, as Orbit's broker owns its directory, so one drop stops the listener and removes the directory, and no order between two drops can leave a socket behind.
+- **`Anchor` is opaque.** Which kind a platform has is not the caller's choice, so the two kinds are not public variants.
+- **`Server::refuse_all`.** Orbit closes its anchor slot when the sandbox cannot be identified, so peers waiting for an anchor are closed at once and not after the anchor wait. The caller needs the same act. It does not reach back: a connection admitted under an anchor set earlier keeps that anchor and is served if it still passes the second check.
+- **A sweep and a removal report.** `sweep_orphaned` returns a `Sweep`, and `RunSocket::remove` and `Server::shutdown` return a `Result`, because the crate logs nothing and section 8 gives each of them something to leave in place.
+- **`Closed::HandlerPanicked`.** See section 8.
+
+Three shapes were fixed before the port because they are behaviour:
 
 - **Two outcomes, not one.** `Refusal` is answered and `Closed` is not. Merging them would either answer an unauthenticated peer or silence a busy one.
 - **Two timings, not one.** Orbit's ordinary call uses a per-operation timeout of 310 s with no total bound; only a call that carries its own deadline bounds the whole exchange, with a connect that retries until that deadline (`client.rs:165–205`, `:333–336`). A single mandatory total deadline would change the ordinary call.
@@ -119,7 +140,7 @@ Each is ported from Orbit and each is a line in stage 2's security review.
 3. **The peer is checked twice.** Once on accept and again after the request is read, immediately before the handler runs, so a peer that exits or is replaced while its request is in flight is closed without an answer.
 4. **Nothing is dispatched before the frame is complete.** The length is compared with the cap before any body is allocated. A stream that does not deliver a whole frame by the request deadline is closed (STD-05 §R18). One connection carries one exchange.
 5. **Waiting is bounded; the handler is not.** Every socket read and write has a timeout, and the request must arrive within a deadline that starts when a worker takes the connection, not when it was queued. At most four calls run and sixteen wait; the next authenticated peer is answered `Busy`. The server puts no time limit on the handler: it sets `cancelled` when the peer closes, sends extra input, or the server shuts down (`server.rs:399–420`), and stopping is the handler's part.
-6. **The socket is private to the user.** The run directory is created at `0700` one component at a time without following a link, and is refused if its path does not fit `sun_path` (`socket.rs:33`, `:44–58`, `:228`). An `owner` file records the server's pid and start time when the start time can be read (`socket.rs:62–72`). The sweep removes only a directory whose recorded owner is no longer that process, and leaves a directory with no owner record alone (`socket.rs:119–125`).
+6. **The socket is private to the user.** The run directory is created at `0700` one component at a time without following a link, and is refused if its path does not fit `sun_path` (`socket.rs:33`, `:44–58`, `:228`). An `owner` file records the server's pid and start time when the start time can be read (`socket.rs:62–72`). The sweep leaves a directory with no owner record alone (`socket.rs:119–125`). Orbit removes any other directory whose recorded owner does not answer with the recorded start time; the port removes one only when the owner is confirmed gone (section 8).
 7. **The client knows who answered.** `exchange` checks that the server's user id is its own before it sends (`client.rs:468`, `:491`), and reads no more than its response cap (`client.rs:20`).
 8. **A missing kernel facility is a refusal.** If the peer cannot be placed, because a query fails or the facility is absent, the connection is closed. It is never treated as authenticated.
 
@@ -132,6 +153,9 @@ Each is ported from Orbit and each is a line in stage 2's security review.
 - **No confidentiality on the wire.** The socket is local and its directory private; the crate adds no encryption.
 - **No fairness between peers inside one sandbox.** Every process in the anchored sandbox is the same peer to the broker.
 - **No cleanup of a run directory without an owner record.** If the server's start time could not be read, its directory is never swept and stays until the caller removes it.
+- **No cleanup a sweep is not sure of.** A directory whose owner could not be looked up, whose record is inexact, or which holds anything the crate does not create stays and is reported each time.
+- **No sweep across pid namespaces.** A pid is looked up in the sweeping process's own namespace, so a broker directory shared with another pid namespace must not be swept from one that cannot see the owners.
+- **No recovery from a panic that aborts.** Section 8's recovery is for a panic that unwinds, and it leaves the handler's own state to the handler.
 
 ## 7. Requirements on the host
 
@@ -143,17 +167,22 @@ Each is ported from Orbit and each is a line in stage 2's security review.
 
 On Linux the anchor is a pid namespace (`peer.rs:39`), so the broker pairs with a Bubblewrap sandbox. A child confined by Landlock alone shares the host's pid namespace and cannot be anchored. That is Orbit's rule today and the port keeps it.
 
-## 8. To establish in stage 2
+## 8. Established in stage 2
 
-Each becomes a test or a recorded gap before the stage's candidate is released.
+Each test named here is in `crates/cw-sandbox/tests/`.
 
-- The mode of the socket file itself, beyond its directory's.
-- What a worker thread does when the handler panics, and whether the admitted count is released.
-- A test for the refusal on a Linux kernel without `CONFIG_PROC_CHILDREN`, which the source implies and no test was found for.
-- Whether `cw_fs::private_root` checks at least what Orbit's `create_private_dir_chain` checks.
-- Who removes a run directory when the server fails between creating it and serving, and when the owner file could not be written.
+- **The socket file's mode.** It follows the process's umask, as in Orbit: nothing sets it. The run directory and its parent, both `0700`, keep other users out (`broker.rs`, `a_bound_socket_is_reached_only_through_private_directories`).
+- **A handler that panics.** In Orbit the worker thread ends and its admitted place is never released, so four panics leave a server that answers `Busy` to everyone. The port catches a panic that unwinds out of any of the handler's three methods, on a worker or on the accept thread: the peer sees a close, nothing is retried, and the worker and the place stay. The place is given back by a guard, so no path through a connection keeps it. A panic in `call` or `refusal` is reported once as `Closed::HandlerPanicked`; one in `closed` is dropped, so a report is never itself reported (`broker.rs`, `a_handler_that_panics_keeps_its_worker_and_its_place`, `a_handler_whose_callbacks_panic_keeps_the_server_serving`).
+- **What a sweep takes as proof.** Orbit's sweep removes a run directory whenever the recorded pid does not answer with the recorded start time, which a failed lookup of a running owner also satisfies (`socket.rs:110–148`), and it would unlink a live socket. The port asks the kernel whether the pid exists before it reads anything about it. It removes a directory only when the pid does not exist or belongs to a process with another start time, the record is a regular file of this user holding exactly a pid and a start time, and the directory holds nothing but this user's socket and owner file. Everything else is left untouched and returned in `Sweep::kept` (`broker_socket.rs`, the `a_sweep_` tests; `src/broker/tests/socket.rs` for an owner that runs and cannot be described). Orbit's sweep keeps its behaviour until its switch, which takes this one.
+- **No `CONFIG_PROC_CHILDREN`.** No CI kernel lacks it, so the missing option itself is not tested. Its effect is that no namespace leader is found beneath the process, and that path is tested with a process that has none: `Anchor::for_sandbox` fails with `Error::Anchor` after five seconds (`broker.rs`, `a_process_with_no_pid_namespace_beneath_it_cannot_be_an_anchor`).
+- **`cw_fs::dir::private_root` against `create_private_dir_chain`.** It checks more. Orbit creates two components under a root it has canonicalized, refuses a link at either, and sets each to `0700`. `private_root` walks every ancestor to `/`: each must be owned by this user or root, not writable by group or others unless sticky, and not a link this user owns; the directory itself must be this user's, not a link, and already `0700` if it exists. It refuses a wrong mode where Orbit repairs it (`broker_socket.rs`, `a_symlinked_parent_is_refused`, `a_parent_beneath_a_symlink_of_this_user_is_refused`, `a_parent_others_can_enter_is_refused`).
+- **Who removes a run directory on a failure path.** The `RunSocket`, when dropped: after a failed owner write, after a failed bind, and when a server thread cannot start (`broker_socket.rs`, `dropping_a_run_socket_removes_its_directory`). It removes the owner file it wrote, the socket only once its server bound it, and the directory if that empties it. A bind that fails because the name is taken leaves what holds the name, and so the directory, in place (`broker.rs`, `a_socket_name_that_is_taken_is_reported_and_left_in_place`); Orbit unlinks it. `RunSocket::remove` and `Server::shutdown` report a directory that stayed (`broker_socket.rs`, `removing_a_run_socket_reports_a_directory_it_had_to_leave`; `broker.rs`, `shutdown_reports_a_run_directory_it_could_not_remove`).
+- **What `refuse_all` closes.** Connections waiting for an anchor and every later one. Work admitted earlier is served (`broker.rs`, `a_server_told_to_refuse_all_still_serves_what_it_had_admitted`).
+
+One difference between the platforms was found and is in the README: a live peer that closes its connection before a worker reads its whole request is closed unserved on macOS, where the kernel refuses a read timeout on such a socket, and dispatched on Linux (`broker.rs`, `a_peer_that_closes_before_its_request_is_read_is_served_only_on_linux`). Orbit behaves the same way.
 
 ## 9. Readers and size
 
 - **The owner file.** One line, a pid and a start time, under each run directory. Read by the sweep and by nobody else. At most one per live run; removed with the run.
+- **The sweep report.** Returned to whoever swept, and kept by the `RunSocket` a `create` made. One entry per run directory removed or left in doubt, so it is bounded by the directories under the parent. The crate keeps none of it after that value is dropped.
 - **Closed connections and refusals.** The crate logs nothing. It reports each to `Handler::closed` or `Handler::refusal`, and the caller decides whether to record it. Orbit keeps its present warning for a refused connection and its present audit rows.
