@@ -2,60 +2,68 @@
 title: cw-sandbox — Overview
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-04
-status: Draft
+updated_date: 2026-12-19
+status: Accepted
 feature: process-sandbox
 doc_role: overview
-stage: proposed
-next: The operator decides the open entries in the decisions.
-summary: A kit crate that confines a child process to named read roots, write roots and a network rule with Landlock, Bubblewrap or Seatbelt, fails closed when the host cannot hold the boundary, and hands the confined command to cw-supervise.
+stage: building
+next: Create the crate with stage 1's modules, rules, path, fd and landlock (ORB-38923).
+summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
 
 # cw-sandbox — Overview
 
-A proposal for the crate the README lists as "a cross-platform process sandbox (Landlock, Bubblewrap, Seatbelt)", not yet approved. `cw-supervise` bounds a child in time and output. `cw-sandbox` would bound what the child can reach on the machine: which files it reads, which it writes, and which IP TCP and UDP operations it may initiate. The [design](2_design.md) holds the scope and the API, and the [decisions](4_decisions.md) the choices still open.
+On 2026-12-19 the operator ordered Orbit's generic sandbox modules, the broker included, ported into `cw-sandbox`. This folder is the design for that port. The operator approved it on 2026-12-19, with every recommendation in the [decisions](4_decisions.md) accepted. It replaces the 2026-12-04 proposal that stood here, a new crate around a `Boundary` of path roots: that proposal was never approved, and the [decisions](4_decisions.md#the-crate-is-a-port-of-orbits-code-not-a-new-design) record what happens to each of its open questions.
+
+The [design](2_design.md) holds the line between what moves and what stays, the crate's surface and the staged plan. Two specs hold the detail: the [module map](specs/module-map.md) gives every Orbit file a verdict and a reason, and the [broker contract](specs/broker.md) states what the broker promises.
 
 ## 1. Motivation
 
-Read on 2026-12-04 from orbit's `agent-main` (`409269a`). Orbit confines children with three OS mechanisms, all in `crates/orbit-exec` (about 12,000 lines with tests):
+Orbit confines children with three OS mechanisms and lets a confined child reach the host through one socket. Read at orbit `77e31a430b` (lines exclude tests):
 
-| Mechanism | Orbit's module | What orbit confines with it | What it holds |
+| Part | Where in Orbit | Lines | What it does |
 | --- | --- | --- | --- |
-| Landlock (Linux kernel LSM) | `linux_landlock/` | plugin backends, from paths the operator granted | reads, writes, TCP bind and connect; refuses below the ABI a right needs |
-| Bubblewrap (`bwrap`, user namespaces) | `linux_sandbox/` | CLI agents (Claude, Codex, Gemini, Grok) | writes, through a read-only `/` with writable binds; a mask over credential paths; private `/dev`, `/proc`, `/tmp`; a pid namespace |
-| Seatbelt (`sandbox-exec`, SBPL) | `macos_sandbox/` | CLI agents and plugin backends on macOS | writes, read denies, network; deny by default with broad reads allowed |
-| Bubblewrap and Seatbelt, deny-read profile | `build_sandbox/` | install-time plugin builds and scripts | reads and writes to a constructed root; no network, or TCP to port 443 only through Landlock |
+| Landlock | `crates/orbit-exec/src/linux_landlock/` | 1,844 | restricts a child from a list of path grants; refuses a right the kernel's ABI cannot hold |
+| Bubblewrap | `crates/orbit-exec/src/linux_sandbox/` | 3,127 | compiles an ordered rule list into `bwrap` mounts over a read-only host root |
+| Seatbelt | `crates/orbit-exec/src/macos_sandbox/` | 1,737 | compiles the same rule list into an SBPL profile for `sandbox-exec` |
+| Build profiles | `crates/orbit-exec/src/build_sandbox/` | 2,542 | deny-by-default profiles for plugin builds and scripts, on the two backends above |
+| Broker | `crates/orbit-runtime/src/host/plugin/broker/` | 2,172 | a per-run Unix socket whose server authenticates each peer against the sandbox it started |
 
-Most of that code is Orbit policy: resolving `fsProfile` globs, provider state directories, the `.orbit` store exceptions, Cargo cache grants, plugin-broker masks. Under it sits a smaller layer that any tool running an untrusted child needs and that is hard to get right:
+Under Orbit's policy sits code any tool that runs an untrusted child needs and that is costly to get right: three Landlock syscalls with no libc wrapper, a deny made from allows because Landlock has none, wrappers trusted only at absolute paths, wrapper probes that apply a sandbox instead of looking for a binary, SBPL text that must be escaped, and a socket that proves who is calling by asking the kernel. Today that code can only be used from inside Orbit.
 
-- **Landlock has no libc wrapper.** Orbit issues the three syscalls by hand, with its own copies of the ABI structures, and builds the ruleset in the parent so the child only calls `prctl(PR_SET_NO_NEW_PRIVS)` and `landlock_restrict_self` between `fork` and `exec`.
-- **Landlock has no deny rule.** A read deny under a read root is made by granting the root's other children and not the denied path's ancestors (`linux_landlock/boundary.rs`, `workspace.rs`).
-- **Each right needs a minimum ABI**, and orbit refuses a boundary the kernel cannot hold rather than running the child with the right open: ABI 2 for `REFER`, 3 for `TRUNCATE`, 4 for TCP.
-- **The wrappers are found only at trusted absolute paths** (`/usr/bin/bwrap`, a root-owned bundled copy, `/usr/bin/sandbox-exec`), never through `PATH`, because a wrapper found on `PATH` can be a fake that confines nothing.
-- **Availability is probed by applying a sandbox**, not by finding the binary: Bubblewrap can be present while user namespaces are disabled, and Seatbelt refuses a second profile inside a sandboxed process (exit 71, `sandbox_apply`).
-- **A missing sandbox is a refusal**, never an unconfined run, unless the caller opts out by name ([orbit decision: availability is a host precondition](https://github.com/constellation-works/orbit/blob/agent-main/docs/design/policy-sandbox/4_decisions.md#sandbox-availability-is-a-host-precondition-not-a-runtime-fallback)).
-- **SBPL is text.** A path must be resolved to its physical location and escaped before it is written into a `subpath`, `literal` or `regex` filter.
-
-These are mechanism ([STD-02](../../standards/STD-02-architecture-and-errors/STD-02.md) §R4). They are the layer this crate would own.
+The earlier task for this, ORB-18147, set the method the design keeps: port the code, do not redesign it, and let Orbit's own goldens prove nothing changed.
 
 ## 2. Core Concepts
 
-- **Boundary.** What the child may reach, as concrete absolute paths and one network rule: read roots, write roots, read denies beneath them, and network `None`, `Any` or a list of TCP ports. `None` denies TCP bind/connect and UDP bind/connect/send; `Tcp` permits TCP bind/connect only on listed ports and denies those UDP operations; `Any` adds no network restriction. These rules cover IPv4 and IPv6, including loopback, under the preconditions and exclusions in the [design](2_design.md#network-contract). No globs and no policy language; the caller resolves its own rules to paths first.
-- **Backend.** One OS mechanism that enforces a boundary: Landlock, Bubblewrap or Seatbelt.
-- **Probe.** A check that applies a trivial sandbox on this host and reports which backends work and, for Landlock, which ABI.
-- **Confined command.** A `std::process::Command` changed so that the child starts inside the boundary: wrapped in `bwrap` or `sandbox-exec`, or given a Landlock hook that runs before `exec`. The caller passes it to `cw_supervise::Run`.
-- **Enforcement report.** For each part of the boundary, whether the backend holds it in the kernel or leaves it to the host; network reports the effective mode and TCP and UDP separately. A boundary that asks for something the chosen backend cannot hold fails before spawn.
+- **Clause.** One unit of a sandbox artifact: a Landlock path grant, a group of `bwrap` arguments, a group of SBPL lines. The crate owns every clause; the caller chooses which clauses and in what order.
+- **Writer.** The crate type that collects clauses into one artifact and turns a `std::process::Command` into a confined one: a Landlock ruleset, a Bubblewrap plan, a Seatbelt profile.
+- **Rule list.** An ordered list of absolute path globs, each optionally negated with `!`, where the last match wins. It is the grammar Orbit's resolved `fsProfile` already uses, so Orbit's lists pass through unchanged.
+- **Probe.** A check of whether a backend can confine on this host. For the two wrappers it applies a trivial sandbox, so one that is installed but cannot confine counts as unavailable. For Landlock it is the kernel's ABI number, and a right that number cannot hold is refused.
+- **Broker.** A server on a per-run Unix socket that hands a request to the caller's handler only after the kernel confirms the peer runs inside the sandbox the server was anchored to.
+- **Anchor.** What the broker compares a peer against: on Linux the sandbox's pid namespace, on macOS the `sandbox-exec` process the caller spawned.
+- **Candidate.** The `agent-main` commit a stage proposes to release. Orbit's switch is proved against it before the operator publishes it.
 
 ## 3. At a Glance
 
 | Concern | Where |
 | --- | --- |
-| The crate | a new `crates/cw-sandbox/`, depending on no kit crate |
-| How it meets `cw-supervise` | [design, section 5](2_design.md#5-with-cw-supervise) |
-| What stays with Orbit | [design, section 7](2_design.md#7-what-stays-with-each-tool) |
-| What v1 leaves out | [design, section 8](2_design.md#8-out-of-scope) |
-| Choices for the operator | [decisions](4_decisions.md) |
+| The line between crate and Orbit | [design, section 2](2_design.md#2-the-line) |
+| Every Orbit file, with its verdict | [module map](specs/module-map.md) |
+| The crate's surface and dependencies | [design, section 3](2_design.md#3-the-crate) |
+| The broker boundary | [design, section 4](2_design.md#4-the-broker) and the [broker contract](specs/broker.md) |
+| Platforms | [design, section 5](2_design.md#5-platforms) |
+| The stages, their tasks and gates | [design, section 6](2_design.md#6-the-staged-port) |
+| How Orbit pins the crate | [design, section 7](2_design.md#7-how-orbit-pins-the-crate) |
+| The security review of each stage | [design, section 8](2_design.md#8-security-review-per-stage) |
+| The choices and what each costs | [decisions](4_decisions.md) |
 
 ## 4. Who takes it
 
-No tool is committed. Orbit takes no `cw-*` crate today and has its own supervisor, so it would adopt only under a design of its own in orbit, starting with the plugin backend boundary, whose shape this crate's `Boundary` follows. A second tool that runs untrusted children (a build step, a hook, an agent's command) is the reason to build it; [decision 1](4_decisions.md#1-build-the-crate-now-or-wait-for-a-second-adopter) asks whether to wait for one.
+Orbit, stage by stage, and not before Orbit 1.0.0 is out. It takes no `cw-*` crate today, so stage 1 is also its first kit dependency. No other tool is committed. The crate is written to be used without Orbit: it names no Orbit path, provider, task or policy type, and its README and example confine a child from a plain rule list.
+
+## Task References
+
+- ORB-38893: the epic for the port.
+- ORB-38894: wrote this design.
+- ORB-38923: creates the crate with stage 1's modules.
+- ORB-18147: the earlier port task, closed as superseded when the first staged task is filed ([design, section 6.4](2_design.md#64-tasks-to-file-in-order)).
