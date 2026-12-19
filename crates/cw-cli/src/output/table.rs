@@ -75,9 +75,10 @@ impl Column {
         }
     }
 
-    /// The narrowest this column is cut to, when it is truncatable.
+    /// The narrowest this column is cut to, when it is truncatable: never
+    /// narrower than its header as the table writes it, escaped.
     fn floor(&self) -> usize {
-        MIN_TRUNCATED_WIDTH.max(self.header.width())
+        MIN_TRUNCATED_WIDTH.max(escape(&self.header).width())
     }
 
     /// The same column, right-aligned: for numbers.

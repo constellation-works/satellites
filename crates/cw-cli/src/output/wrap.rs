@@ -189,12 +189,16 @@ fn is_zero_width(character: char) -> bool {
 }
 
 /// The display columns of one unit from [`units`]: the unit as a whole, so
-/// an emoji presentation selector widens the character before it.
+/// an emoji presentation selector widens the character before it. A unit
+/// that starts with an escaped character is that escape and then whatever
+/// follows it, a zero-width joiner and the character it joins for instance.
 fn unit_width(unit: &str) -> usize {
     let mut chars = unit.chars();
     match (chars.next(), chars.next()) {
         (Some(character), None) => char_width(character),
-        (Some(character), Some(_)) if is_escaped(character) => char_width(character),
+        (Some(character), Some(_)) if is_escaped(character) => {
+            char_width(character) + unit[character.len_utf8()..].width()
+        }
         _ => unit.width(),
     }
 }
