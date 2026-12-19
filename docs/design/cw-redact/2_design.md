@@ -60,15 +60,23 @@ A live value is matched by exact text. The crate matches each value in these for
 
 All forms of all values compile into one Aho-Corasick automaton, matched leftmost-longest. The need is cost: Orbit scans the text once per value (`env.rs:162–172`) on every string field of every tracing event, so cost grows with the number of values. One automaton makes it flat.
 
-**Eligibility** decides whether a value is safe to match as a substring (§R14 forbids masking an ordinary word). It applies to values found by name, where nobody vouched for the value:
+**Eligibility** filters candidate values found by name, where nobody vouched for the value. It lowers the risk of masking known ordinary words and short numeric ids (the ordinary-word clause of STD-05@3 §R14), and it inspects only the candidate value globally — never the surrounding identifier at a match site (see [the live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears)):
 
-- at least `min_chars` characters after trimming; the default is 8, as scribe and canon have it, and Orbit passes 4 to keep its behaviour;
-- not an ordinary word: the union of Orbit's 11 and canon's 14;
-- not a run of fewer than 12 decimal digits, which recurs inside ids and timestamps (Orbit).
+- at least `min_chars` **Unicode scalar values** (`chars().count()`) after trimming (`value.trim()`), **not** UTF-8 bytes (`value.len()`). The default is 8, matching scribe's and canon's length unit (`chars().count()`). Orbit (`redaction/env.rs:485–490` at `bfd9364f64`) checks UTF-8 bytes (`trimmed.len() >= 4`), so passing `min_chars = 4` does **not** reproduce Orbit's byte floor: a trimmed multibyte value of 1–3 characters with 4 or more UTF-8 bytes (such as `éé`, `abé`, `🔑` or `日本語`) is accepted by Orbit and rejected by `min_chars = 4`;
+- not an ordinary word, matched case-insensitively (`eq_ignore_ascii_case`) after trimming: the disjoint union of Orbit's 11 words (`user`, `true`, `false`, `none`, `null`, `root`, `main`, `test`, `prod`, `local`, `auto`, `env.rs:492–498`) and canon's 14 words (`authentication`, `authorization`, `credential`, `credentials`, `definitely`, `development`, `example`, `password`, `passwords`, `placeholder`, `production`, `secret`, `secrets`, `token`, `redact.rs:22–37`) — 25 words total;
+- not a run of fewer than 12 ASCII decimal digits, which recurs inside ids and timestamps (Orbit). For pure ASCII digits, byte length and character count coincide, so `< 12` bytes and `< 12` characters are equivalent.
 
-A value the caller hands over explicitly is matched as long as it is not empty, as Orbit's `redact_secret_values_text` does.
+Trimming applies only to the eligibility check; matching uses the original value and its encoded forms, as Orbit does. A value the caller hands over explicitly is matched as long as it is not empty, as Orbit's `redact_secret_values_text` does.
 
-Values match anywhere, not only as whole tokens. Canon's whole-token rule spares `abc<value>def`, and a secret pasted into a URL or concatenated into a log line is exactly that. Eligibility is what protects ordinary text; a boundary rule protects it by leaking.
+Intended migration behaviour for each adopter's named values:
+
+| Adopter | Floor in `cw-redact` | Intentional changes from the cited revision |
+| --- | --- | --- |
+| Orbit (`bfd9364f64`, stage 5) | `min_chars = 4` (deliberate change, not byte-for-byte parity) | Switches from UTF-8 bytes (`trimmed.len() >= 4`) to characters, rejecting trimmed 1–3-character values of ≥ 4 UTF-8 bytes unless registered explicitly (or Orbit decides before stage 5 to add a byte-length compatibility check). Adopts the 25-word union, sparing canon's 14 words (5–14 ASCII letters, all eligible at floor 4). Trimming and `< 12`-digit exclusion match Orbit. |
+| scribe (`7b528fd1e0`, stage 1) | `min_chars = 8` (default) | Length unit stays characters (`MIN_SECRET_CHARS`). Gains trimming (whitespace-padded values trimming below 8 characters are rejected), the 25-word union (10 of canon's words are 8+ characters and were previously masked; Orbit's 11 and canon's 4 shorter words stay under 8 characters), and `< 12`-digit exclusion (8–11 ASCII digits were previously masked). |
+| canon (`5b9291cb19`, stage 1) | `min_chars = 8` (default) | Length unit stays characters (`MIN_VALUE_CHARS`). Gains trimming (values trimming below 8 characters or to one of the 10 long ordinary words are rejected) and `< 12`-digit exclusion (8–11 ASCII digits were previously masked). Canon's 14 words already match case-insensitively because all 14 are ASCII letters; Orbit's 11 words are 4–5 characters and stay under 8 characters. Named values match anywhere instead of only as whole tokens, pending the [open decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears). |
+
+Values match anywhere, not only as whole tokens. Canon's whole-token rule spares `abc<value>def`, and a secret pasted into a URL or concatenated into a log line is exactly that. Eligibility reduces ordinary-word collisions globally, while matching anywhere deliberately trades away canon's whole-token boundary so concatenated secrets do not leak. That trade-off does **not** by itself satisfy STD-05@3 §R14's ordinary-identifier clause; reconciling it is an [open decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears).
 
 **Which variables are secret** stays the caller's choice: scribe passes its configured names, canon its list. For a caller that wants the heuristic, `secret_name` is Orbit's `is_sensitive_env_name`, with the exceptions passed in instead of naming Orbit's variables.
 
@@ -225,6 +233,32 @@ No Vectorscan: both leading Rust scanners use it to scan gigabytes of repositori
 | C4, values | generated: random values, in every form, in varied surroundings, at every chunk split | a property test in the crate |
 
 CredData's secret values are replaced by generated ones of the same character set and length. A checksum cannot hold on a generated value, so C1 is scored with checksum filters off, and checksum rules are proved by their own examples instead. SecretBench is larger (97,479 candidates, 15,084 true); its access terms were not checked for this draft.
+
+#### C2 named-value eligibility parity cases
+
+In addition to the three projects' existing redaction tests, corpus C2 includes named-value rows that pin character-vs-byte length, trimming, digit exclusion and ordinary-word list differences at both `min_chars = 4` (Orbit's migration setting) and `min_chars = 8` (the default, for scribe and canon). Each row records whether the value is eligible (masked) in each copy at its cited revision and in `cw-redact`:
+
+| Case | Value (trimmed chars / bytes) | Orbit `bfd9364f64` | scribe `7b528fd1e0` | canon `5b9291cb19` | `cw-redact` (`min_chars = 4`) | `cw-redact` (`min_chars = 8`) | Intentional difference |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Below both floors | `"aé"` (2 / 3) | skip | skip | skip | skip | skip | none |
+| 2-char, 4-byte | `"éé"` (2 / 4) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| 3-char, 4-byte | `"abé"` (3 / 4) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| 1-char, 4-byte | `"🔑"` (1 / 4) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| 3-char, 9-byte | `"日本語"` (3 / 9) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| At 4-char floor | `"éééé"` (4 / 8) | mask | skip | skip | mask | skip | none (at each adopter's floor) |
+| Below 8-char floor | `"αβγδεζη"` (7 / 14) | mask | skip | skip | mask | skip | none (at each adopter's floor) |
+| At 8-char floor | `"éééééééé"` (8 / 16) | mask | mask | mask | mask | mask | none |
+| Padded under 8 chars | `"  abcdef  "` (6 / 6; 10 untrimmed) | mask | mask | mask | mask | skip | scribe, canon: trimming added |
+| Padded short word | `"  user  "` (4 / 4; 8 untrimmed) | skip | mask | mask | skip | skip | scribe, canon: trimming + word list |
+| 8 ASCII digits | `"12345678"` (8 / 8) | skip | mask | mask | skip | skip | scribe, canon: `< 12`-digit rule |
+| 12 ASCII digits | `"123456789012"` (12 / 12) | mask | mask | mask | mask | mask | none |
+| Orbit ordinary word | `"user"`, `"USER"`, `"true"`, `"auto"` (4 / 4) | skip | skip | skip | skip | skip | none |
+| canon short word (5–7) | `"token"`, `"TOKEN"`, `"secret"`, `"secrets"`, `"example"` (5–7) | mask | skip | skip | skip | skip | Orbit: 25-word union |
+| canon long word (8–14) | `"password"`, `"Password"`, `"production"`, `"authentication"`, … (10 words) | mask | mask | skip | skip | skip | Orbit, scribe: 25-word union |
+| Padded ordinary word | `" password "` (8 / 8; 10 untrimmed) | mask | mask | mask | skip | skip | Orbit, scribe, canon: trimming + 25-word union |
+| Explicit contrast | `"éé"`, `"password"` via explicit `value` | mask | n/a (no explicit-value API) | mask (whole token) | mask | mask | canon: whole token → anywhere; otherwise none (bypasses eligibility) |
+
+Every row marked as an intentional difference is decided before its adopter switches (stage 1 for scribe and canon; stage 5 for Orbit). In C2, `"password"`, `"Password"`, `"production"`, `"authentication"`, `"authorization"`, `"credential"`, `"credentials"`, `"definitely"`, `"development"`, `"passwords"` and `"placeholder"` are tested individually, alongside all 11 Orbit words and all 4 shorter canon words (`"example"`, `"secret"`, `"secrets"`, `"token"`).
 
 ### 5.2 Reference tools
 
