@@ -186,7 +186,7 @@ Every stage has the same tasks and the same order of events.
 
 1. **Port** (a task in `ws_satellites`). The stage's modules land on `agent-main` with their tests, docs and example. The task records, for each file, the Orbit file and commit it came from and what was replaced at its edge. `make ci-fast`, `make ci-lint` and CI on Linux and macOS pass. The head of that work is the stage's **candidate**. A candidate depends only on published versions of its sibling crates; if the stage had to change a sibling, that sibling is released with it.
 2. **Review of the crate.** A different model reviews the candidate against the stage's guarantees ([section 8](#8-security-review-per-stage)).
-3. **Switch, as a draft** (a task in `ws_orbit`). Orbit's modules are replaced by calls on the crate and Orbit's copies of the moved code are deleted, in one pull request pinned to the candidate ([section 7](#7-how-orbit-pins-the-crate)). Every gate in [section 6.2](#62-orbits-gates-by-platform) must pass on the draft's head, with no golden changed. Orbit's own design folder, `docs/design/policy-sandbox`, is updated in the same pull request.
+3. **Switch, as a draft** (a task in `ws_orbit`). Orbit's modules are replaced by calls on the crate and Orbit's copies of the moved code are deleted, in one pull request pinned to the candidate ([section 7](#7-how-orbit-pins-the-crate)). Every gate in [section 6.2](#62-orbits-gates-by-platform) must pass on the draft's head, with no golden changed. The same pull request updates what Orbit's own rules tie to such a change: `ARCHITECTURE.md` and `docs/architecture/` for the new dependency (Orbit `AGENTS.md:15`), the design folder `docs/design/policy-sandbox`, and the test commands in the Linux sandbox runbook.
 4. **Review of the switch.** A different model reviews the Orbit diff: nothing that stays was moved, nothing that moved was changed, and no gate lost its tests.
 5. **Release.** The operator publishes the candidate. This is the only step that cannot be undone, which is why steps 2 to 4 come first.
 6. **Re-pin and prove again.** The draft's dependency becomes the published version. The lockfile and source change is reviewed, and every gate in section 6.2 is run again on the new head, the macOS run included. What was proved in step 3 was the repository's build; this proves the published one.
@@ -204,7 +204,7 @@ These are the gates a switch must pass, as Orbit's workflows name them at `77e31
 | --- | --- | --- | --- |
 | any | `make goldens` | `Makefile:227` | the `bwrap` argument and SBPL goldens, byte for byte |
 | Linux | the test shards | `ci.yml` | every non-ignored test, including `orbit-cli`'s `plugin_broker_sandbox` and `github_broker_sandbox`, which run real Bubblewrap where the probe allows and are not named in any workflow |
-| Linux | Linux sandbox/policy enforcement gate | `ci.yml:1587` | the tests of `orbit-exec`, `orbit-policy` and `orbit-tools`, including the Bubblewrap integration tests; fails on an empty selection |
+| Linux | Linux sandbox/policy enforcement gate | `ci.yml:1587` | the ignored `linux_sandbox::` tests in `orbit-exec`'s `sandbox` test binary, under real Bubblewrap (:1603–1605) |
 | Linux | Linux Landlock ruleset gate | `ci.yml:1615` | `linux_landlock::tests::ruleset::` and the fetch ruleset test, with the kernel capability required; fails on an empty selection |
 | Linux | Linux plugin build sandbox gate | `ci.yml:1659` | the two native plugin-build tests, with the capability required; fails unless it selects exactly two |
 | macOS | Run orbit-exec sandbox tests (real sandbox-exec) | `ci-macos.yml:168` | the macOS goldens and enforcement tests, with `ORBIT_REQUIRE_SANDBOX_EXEC=1` |
@@ -215,6 +215,8 @@ These are the gates a switch must pass, as Orbit's workflows name them at `77e31
 Two of these select tests by the path of a unit test that a stage moves: the Landlock ruleset gate and the macOS broker step. A switch never deletes or empties such a gate. It keeps a test in Orbit under that selection that drives the real kernel through the crate, or retargets the selection in the same pull request ([STD-04](../../standards/STD-04-testing-and-verification/STD-04.md) §R10). The Landlock gate checks its own count. The macOS broker step is a plain `cargo test` filter, which passes with nothing selected, so the review of stage 2's switch compares the number of tests it ran before and after.
 
 The three Linux gates run only when a change's scope includes their crate (`ci.yml:1588`, `:1616`, `:1660`), so the record of a switch names each gate that ran, and a gate that was scoped out is run by hand. The two `orbit-cli` broker suites have no step of their own on macOS; stage 2's switch names the command that runs `plugin_broker_sandbox` there, or records that nothing does.
+
+Orbit also names some of these tests outside its workflows: a contract test spells out `plugin::broker::tests::sandbox` as an evidence command (`crates/orbit-types/tests/contracts/workflow/host_evidence.rs:216`). A switch that moves or renames a test searches Orbit for its path and updates every use.
 
 ### 6.3 The stages
 
