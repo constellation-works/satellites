@@ -2,7 +2,7 @@
 title: cw-supervise — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-18
+updated_date: 2026-12-19
 status: Accepted
 feature: cw-supervise
 doc_role: design
@@ -98,6 +98,6 @@ The umbrella scope was written before the crate. These points of it no longer ho
 | `End` is `Exited`, `TimedOut`, `OutputLimit` | Also `Interrupted(StopSignal)`; `Outcome` also has `swept` |
 | Stopped descendants are a non-goal, and `SIGTERM` then `SIGKILL` | The polite stop sends `SIGTERM` then `SIGCONT` |
 | "satellites still pins STD-02@3, so the standards sync comes first" | Done; the repository adopts the current canon ([`canon.toml`](../../../canon.toml)) |
-| `cw-sandbox` (ORB-18147) is in `someday`; a task comment says its supervision should build on this crate | A new proposal, [process-sandbox](../process-sandbox/1_overview.md), whose confined command is handed to this crate |
+| `cw-sandbox` (ORB-18147) was in `someday`; a task comment said its supervision should build on this crate | ORB-18147 was closed as superseded when the port's first task (ORB-38923) was filed. The approved [process-sandbox](../process-sandbox/1_overview.md) port is in its building stage; supervision stays a separate crate, and the caller hands its confined command to this crate or to its own runner |
 | scribe adopts after its SQLite phases; orbit-office whenever taken up | Each tool's own task and record; not tracked here |
 | Phasing: one task per phase, tagged `cw-supervise` | Phase 1 (the crate, its README, example and tests) is built (ORB-26738) |
