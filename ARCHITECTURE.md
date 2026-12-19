@@ -237,21 +237,26 @@ wire/
 
 Owns the compilation of a confinement and its attachment to a command: path
 rules, inherited descriptors and Linux Landlock. It does not run the child.
-May import `cw-base`, `cw-fs` and `cw-supervise`; it uses `cw-base` today and
-`cw-supervise` in its tests.
+It also owns the broker: the socket a host serves its confined child on, and
+the check of who is calling. May import `cw-base`, `cw-fs` and `cw-supervise`;
+it uses `cw-base` and `cw-fs` today and `cw-supervise` in its tests.
 
 ```
+broker/
 error/
 fd/
 landlock/
 path/
+process/
 rule/
 ```
 
+- `broker/` — a per-run socket directory, the bounded listener, peer authentication against the sandbox the caller spawned, and the client's one exchange. Owns the socket-credential calls in `broker/peer.rs` and carries opaque bytes: a request's meaning is the caller's.
 - `error/` — why a confinement could not be compiled or applied, with its error kinds.
 - `fd/` — handing a child chosen descriptors at fixed numbers. Owns the `pre_exec` hook that maps them.
 - `landlock/` — the ABI check, grants, the carve-out that makes a deny from allows, the boundary and the ruleset. Owns the Landlock syscalls in `landlock/ruleset.rs`, Linux only.
 - `path/` — the physical location of a path that need not exist, and creating a write root there.
+- `process/` — a process's start key and parent, and on Linux the pid namespace beneath a process. Owns the `/proc` reads and `proc_pidinfo`.
 - `rule/` — the path glob grammar, an ordered rule list, and expansion against the filesystem.
 
 ## Standing against the v5 and v6 architecture rules

@@ -109,18 +109,6 @@ impl RunSocket {
         Ok(created)
     }
 
-    /// The directory that holds the socket.
-    #[must_use]
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// The path the socket is bound at.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.socket
-    }
-
     /// Remove the run directories under `parent` whose recorded owner is no
     /// longer that process.
     ///
@@ -135,6 +123,18 @@ impl RunSocket {
         if parent.is_absolute() && matches!(cw_fs::dir::private_root(parent, false), Ok(Some(_))) {
             sweep(parent);
         }
+    }
+
+    /// The directory that holds the socket.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The path the socket is bound at.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.socket
     }
 }
 

@@ -41,7 +41,9 @@ pub enum Closed {
         reason: String,
     },
     /// The peer sent no complete request before the request deadline, or
-    /// closed first.
+    /// closed first. On macOS this is also what a peer that closed before a
+    /// worker read its request is reported as, even if the request was
+    /// whole: the kernel refuses the read's timeout on such a socket.
     IncompleteRequest {
         /// The peer's pid.
         pid: u32,
@@ -246,16 +248,16 @@ impl Server {
         self.anchor.close();
     }
 
-    /// Stop the server and remove its socket and directory. The same as
-    /// dropping it.
-    pub fn shutdown(self) {
-        drop(self);
-    }
-
     /// The path of the socket a client connects to.
     #[must_use]
     pub fn socket(&self) -> &Path {
         self.socket.path()
+    }
+
+    /// Stop the server and remove its socket and directory. The same as
+    /// dropping it.
+    pub fn shutdown(self) {
+        drop(self);
     }
 }
 
@@ -355,23 +357,6 @@ struct Acceptor {
 }
 
 impl Acceptor {
-    fn run(self) {
-        while !self.stop.load(Ordering::SeqCst) {
-            if !self.wait_readable() {
-                break;
-            }
-            while !self.stop.load(Ordering::SeqCst) {
-                match self.listener.accept() {
-                    Ok((stream, _)) => self.admit(stream),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    // Nothing is pending, or the accept failed: wait for the
-                    // listener to be readable again.
-                    Err(_) => break,
-                }
-            }
-        }
-    }
-
     /// Block until a connection is pending or shutdown was requested.
     fn wait_readable(&self) -> bool {
         let mut fds = [
@@ -444,6 +429,23 @@ impl Acceptor {
             self.admitted.fetch_sub(1, Ordering::SeqCst);
         }
     }
+
+    fn run(self) {
+        while !self.stop.load(Ordering::SeqCst) {
+            if !self.wait_readable() {
+                break;
+            }
+            while !self.stop.load(Ordering::SeqCst) {
+                match self.listener.accept() {
+                    Ok((stream, _)) => self.admit(stream),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    // Nothing is pending, or the accept failed: wait for the
+                    // listener to be readable again.
+                    Err(_) => break,
+                }
+            }
+        }
+    }
 }
 
 struct Worker {
@@ -455,29 +457,6 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(self) {
-        loop {
-            let next = match self.pending.lock() {
-                Ok(pending) => pending.recv(),
-                Err(_) => return,
-            };
-            let Ok(admitted) = next else {
-                return;
-            };
-            if !self.stop.load(Ordering::SeqCst) {
-                let pid = admitted.peer.pid;
-                // A handler that panics must not take the worker or its
-                // admitted place with it: four panics would leave a server
-                // that answers `Busy` for ever. The connection is dropped,
-                // so the peer sees a close.
-                if catch_unwind(AssertUnwindSafe(|| self.serve(admitted))).is_err() {
-                    self.handler.closed(Closed::HandlerPanicked { pid });
-                }
-            }
-            self.admitted.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
     fn serve(&self, admitted: Admitted) {
         let Admitted {
             mut stream,
@@ -550,6 +529,29 @@ impl Worker {
             let _finish = Finish(&finished);
             self.handler.call(body, peer_pid, Arc::clone(&cancelled))
         })
+    }
+
+    fn run(self) {
+        loop {
+            let next = match self.pending.lock() {
+                Ok(pending) => pending.recv(),
+                Err(_) => return,
+            };
+            let Ok(admitted) = next else {
+                return;
+            };
+            if !self.stop.load(Ordering::SeqCst) {
+                let pid = admitted.peer.pid;
+                // A handler that panics must not take the worker or its
+                // admitted place with it: four panics would leave a server
+                // that answers `Busy` for ever. The connection is dropped,
+                // so the peer sees a close.
+                if catch_unwind(AssertUnwindSafe(|| self.serve(admitted))).is_err() {
+                    self.handler.closed(Closed::HandlerPanicked { pid });
+                }
+            }
+            self.admitted.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

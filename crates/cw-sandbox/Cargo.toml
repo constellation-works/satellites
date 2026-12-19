@@ -1,7 +1,7 @@
 [package]
 name = "cw-sandbox"
 version.workspace = true
-description = "Confine a child process: path rules, inherited descriptors and Linux Landlock."
+description = "Confine a child process: path rules, inherited descriptors, Linux Landlock and a call broker."
 readme = "README.md"
 keywords = ["sandbox", "landlock", "process"]
 categories = ["os::unix-apis", "development-tools"]

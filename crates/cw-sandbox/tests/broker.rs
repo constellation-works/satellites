@@ -22,6 +22,10 @@
               scenario to the peer inside it, and plants the file a bind must trip over"
 )]
 
+use cw_sandbox::Error;
+use cw_sandbox::broker::{
+    Anchor, Closed, ExchangeError, Handler, Limits, Refusal, RunSocket, Server, Timing, exchange,
+};
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -30,11 +34,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-use cw_sandbox::Error;
-use cw_sandbox::broker::{
-    Anchor, Closed, ExchangeError, Handler, Limits, Refusal, RunSocket, Server, Timing, exchange,
-};
 
 /// The request cap of the oversized test.
 const CAP: u32 = 16;
@@ -188,6 +187,11 @@ impl Sandboxed {
         Self(child)
     }
 
+    /// The pid of the sandbox process this test spawned.
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
     /// Close the peer's input, wait for the sandbox to end and return the
     /// outcome the peer printed.
     fn outcome(&mut self) -> String {
@@ -212,11 +216,6 @@ impl Sandboxed {
             .find_map(|line| line.strip_prefix("OUTCOME:"))
             .unwrap_or_else(|| panic!("the peer printed no outcome: {output}"))
             .to_owned()
-    }
-
-    /// The pid of the sandbox process this test spawned.
-    fn pid(&self) -> u32 {
-        self.0.id()
     }
 }
 
@@ -449,6 +448,15 @@ fn sandboxed_peer() {
                 .spawn()
                 .expect("start the process that keeps the connection");
             third
+        }
+        "abandon" => {
+            let (_running, queued, third) = fill(&socket, b"hold", b"late");
+            drop(queued);
+            // An answer to this one tells the test the connection above is
+            // closed. This process stays, so the peer has not changed.
+            let fourth = ask(&socket, b"fourth");
+            let _ = io::stdin().read_to_end(&mut Vec::new());
+            format!("{third}|{fourth}")
         }
         "panic" => [
             b"panic".as_slice(),
@@ -708,6 +716,47 @@ fn a_peer_that_exits_before_its_request_is_read_is_closed() {
     );
 }
 
+/// A whole request from a live peer that has closed its connection: the
+/// two platforms differ, and the README says so.
+#[test]
+fn a_peer_that_closes_before_its_request_is_read_is_served_only_on_linux() {
+    if !sandbox_or_skip("a_peer_that_closes_before_its_request_is_read_is_served_only_on_linux") {
+        return;
+    }
+    let running = Running::start(Limits {
+        in_flight: 1,
+        queued: 1,
+        ..Limits::default()
+    });
+    let mut peer = Sandboxed::start("abandon", running.server.socket());
+    running.anchor(&peer);
+    running
+        .handler
+        .wait_for("the peer to close its queued connection", |handler| {
+            handler.refusals().len() == 2
+        });
+
+    running.handler.release();
+
+    // Darwin refuses a read timeout on a socket whose peer has closed, so
+    // the request is never read.
+    #[cfg(target_os = "macos")]
+    {
+        running.handler.wait_for("the close", |handler| {
+            handler
+                .closed()
+                .iter()
+                .any(|closed| matches!(closed, Closed::IncompleteRequest { .. }))
+        });
+        assert_eq!(running.handler.bodies(), ["hold"]);
+    }
+    #[cfg(target_os = "linux")]
+    running.handler.wait_for("the queued call", |handler| {
+        handler.bodies() == ["hold", "late"]
+    });
+    assert_eq!(peer.outcome(), "busy|busy");
+}
+
 #[test]
 fn a_handler_that_panics_keeps_its_worker_and_its_place() {
     if !sandbox_or_skip("a_handler_that_panics_keeps_its_worker_and_its_place") {
@@ -776,6 +825,25 @@ fn a_socket_that_cannot_be_bound_leaves_no_run_directory() {
 
     assert!(matches!(error, Error::Io { .. }), "{error:?}");
     assert!(!dir.exists(), "a failed bind removes the run directory");
+}
+
+/// The socket file's own mode follows the umask: what keeps another user
+/// out is the directory it is in and the one above that.
+#[test]
+fn a_bound_socket_is_reached_only_through_private_directories() {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+
+    let running = Running::start(Limits::default());
+    let socket = running.server.socket();
+    let dir = socket.parent().expect("the run directory");
+    let parent = dir.parent().expect("the broker directory");
+
+    let bound = std::fs::symlink_metadata(socket).expect("the bound socket");
+    assert!(bound.file_type().is_socket());
+    for private in [dir, parent] {
+        let mode = std::fs::symlink_metadata(private).expect("metadata").mode();
+        assert_eq!(mode & 0o7777, 0o700, "{}", private.display());
+    }
 }
 
 #[test]

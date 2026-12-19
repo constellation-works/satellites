@@ -7,13 +7,12 @@
     reason = "fixture setup: a failure in a helper is a broken fixture, not the case under test"
 )]
 
+use cw_sandbox::broker::{ExchangeError, Timing, exchange};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
-
-use cw_sandbox::broker::{ExchangeError, Timing, exchange};
 
 const RESPONSE: &[u8] = b"a response long enough to still be arriving at the deadline";
 

@@ -45,16 +45,6 @@ const MAX_ANCESTRY_DEPTH: usize = 256;
 #[derive(Debug)]
 pub struct Anchor(Inner);
 
-#[derive(Debug)]
-enum Inner {
-    /// The pid namespace of the sandbox.
-    #[cfg(target_os = "linux")]
-    Namespace(Namespace),
-    /// The sandbox process; peers must descend from it.
-    #[cfg(target_os = "macos")]
-    Ancestor(StartKey),
-}
-
 impl Anchor {
     /// The anchor for the sandbox process the caller spawned and still
     /// holds.
@@ -74,7 +64,7 @@ impl Anchor {
         {
             let leader = linux::namespace_leader(sandbox_pid).map_err(|_error| Error::Anchor {
                 pid: sandbox_pid,
-                reason: "no pid namespace leader was found beneath it",
+                reason: "no pid namespace leader was found beneath it through /proc",
             })?;
             Namespace::led_by(leader)
                 .map(|namespace| Self(Inner::Namespace(namespace)))
@@ -109,6 +99,16 @@ impl Anchor {
             Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
         }
     }
+}
+
+#[derive(Debug)]
+enum Inner {
+    /// The pid namespace of the sandbox.
+    #[cfg(target_os = "linux")]
+    Namespace(Namespace),
+    /// The sandbox process; peers must descend from it.
+    #[cfg(target_os = "macos")]
+    Ancestor(StartKey),
 }
 
 /// A pid namespace, named by its leader as the host sees it.

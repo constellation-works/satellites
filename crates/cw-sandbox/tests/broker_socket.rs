@@ -12,13 +12,12 @@
               what was left there"
 )]
 
-use std::fs;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
-use std::path::{Path, PathBuf};
-
 use cw_sandbox::Error;
 use cw_sandbox::broker::RunSocket;
 use cw_sandbox::process::start_key;
+use std::fs;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
 
 /// A root for a test's broker directory. Short, because the temporary
 /// directory a host configures can be too long for a socket address.

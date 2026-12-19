@@ -6,7 +6,7 @@ from .blank_line import MOD_HEAD, strip_attributes
 from .lexer import lex
 
 
-ALLOWED_SINGULARS = {"status"}
+ALLOWED_SINGULARS = {"macos", "process", "status"}
 
 
 def crate_root(path):

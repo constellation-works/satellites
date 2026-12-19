@@ -5,8 +5,8 @@ Confine a child process. The crate compiles a confinement and attaches it to a
 own runner. It reads no environment variable and ships no list of system paths:
 every root arrives as an argument.
 
-This release holds the path rules, the descriptor hand-off and Linux Landlock.
-Bubblewrap, Seatbelt and a call broker follow, by the plan in the
+This release holds the path rules, the descriptor hand-off, Linux Landlock and the
+call broker. Bubblewrap and Seatbelt follow, by the plan in the
 [design](../../docs/design/process-sandbox/1_overview.md).
 
 ```rust,no_run
@@ -45,6 +45,49 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `path` | Unix | `physical`, where a path that need not exist physically lies; `create_write_root`, which creates a directory there |
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset`, `Guard` and `tcp_connect_only` |
+| `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
+| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
+
+## The broker
+
+A confined child sometimes needs something only its host may do. The host serves
+such calls on a Unix socket, and the crate answers one question for it: is the
+process on the other end inside the sandbox the host spawned? The answer comes from
+the kernel, never from anything the child says.
+
+```rust,no_run
+# use std::sync::Arc;
+# use cw_sandbox::broker::{Anchor, Handler, Limits, RunSocket, Server};
+# fn serve(
+#     parent: &std::path::Path,
+#     handler: Arc<dyn Handler>,
+#     sandbox: &mut std::process::Command,
+# ) -> Result<(), Box<dyn std::error::Error>> {
+// A private directory for this run, and the server on its socket. Until an
+// anchor is set, nobody is served.
+let server = Server::bind(RunSocket::create(parent)?, handler, Limits::default())?;
+
+// Start the sandbox, and tell the child where the socket is. The path is
+// not a credential.
+let mut child = sandbox.env("BROKER_SOCKET", server.socket()).spawn()?;
+
+// Name the sandbox. If it cannot be identified, admit nobody.
+match Anchor::for_sandbox(child.id()) {
+    Ok(anchor) => server.anchor(anchor),
+    Err(_) => server.refuse_all(),
+}
+child.wait()?;
+
+// Stops the listener and removes the socket and its directory.
+server.shutdown();
+# Ok(())
+# }
+```
+
+Inside the sandbox the child calls `broker::exchange(socket, body, timing)` and gets
+the handler's bytes back. A frame is a four-byte big-endian length and a body. The
+crate reads no body and writes none: what a request means, what an authenticated
+peer may ask for and what the two answered refusals say are the handler's.
 
 ## Guarantees
 
@@ -86,7 +129,48 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   `exec` with `no_new_privs` set, so everything it spawns inherits it.
 - **Deterministic and quiet.** The same inputs on the same filesystem give the same
   grants. The crate does not log: what a caller may want to log is returned, as
-  `Compiled::notices` and `Ruleset::vanished`.
+  `Compiled::notices` and `Ruleset::vanished`, or handed to `Handler::closed`.
+
+The broker's:
+
+- **Only a peer inside the anchored sandbox reaches the handler.** The peer must run
+  as the server's own user. On Linux its pid namespace must be the one whose leader
+  was found beneath the sandbox process, and that leader must still be the same
+  process, so a recycled namespace does not pass. On macOS its parent chain must
+  reach the `sandbox-exec` process the caller spawned, with start times in order; an
+  orphaned peer is refused.
+- **A peer that cannot be placed is closed.** A failed query, a missing kernel
+  facility and an anchor that was never set all end the same way: the connection is
+  closed with no reply, so nothing shows whether the socket belongs to a live run.
+- **The peer is checked twice.** Once when it connects and again after its request
+  was read, just before the handler runs. A peer that exited or was replaced in
+  between is closed without an answer, even if another process kept its connection.
+  Where the kernel offers a descriptor for the peer (Linux 6.5), a recycled pid
+  cannot stand in; elsewhere the start time is compared.
+- **Nothing is dispatched before the frame is complete.** The declared length is
+  compared with the cap before any body is read or allocated. A request that is not
+  whole by its deadline is closed, however steadily it arrives. One connection
+  carries one exchange.
+- **Waiting is bounded.** Every socket read and write has a timeout. The request
+  deadline starts when a worker takes the connection, not when it was queued. At
+  most `Limits::in_flight` calls run and `Limits::queued` wait; the next
+  authenticated peer is answered with the handler's bytes for `Refusal::Busy`
+  without its request being read.
+- **A handler that panics costs one connection.** Its peer sees a close, the worker
+  and its place stay, and `Closed::HandlerPanicked` is reported.
+- **The socket is private to the user.** The directory a run directory is created
+  under must be this user's at mode `0700`, with no ancestor another user can write
+  or replace; a missing one is created that way. The run directory is `0700` and the
+  socket path is refused before anything is created if it does not fit a socket
+  address. It is never moved to a temporary directory.
+- **Nothing is left behind.** Dropping a `Server` or a `RunSocket` removes the
+  socket, the owner file and the directory, on every failure path too. A server that
+  was killed is swept by the next `RunSocket::create` under the same parent, and by
+  `RunSocket::sweep_orphaned`: only a directory whose recorded owner is no longer
+  that process is removed.
+- **The client knows who answered.** `exchange` checks that the process serving the
+  socket runs as its own user before it sends, and reads no more than its response
+  cap. With a deadline, the whole exchange ends at it.
 
 ## What it does not promise
 
@@ -114,6 +198,30 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
   collapses it by name and leaves it relative.
 
+- The broker separates a confined child from its host. It is not a boundary between
+  two unconfined processes of one user, which can do what the handler does without
+  asking. It authorizes nothing: it says where a peer is, and the handler decides
+  what that peer may ask for. Every process in the anchored sandbox is the same peer.
+- The socket's path is not a secret, and there is no token. The random part of a
+  run directory's name only avoids collisions.
+- The server puts no time limit on `Handler::call` and no cap on what it returns.
+  It sets `cancelled` when the peer closes or sends more input and when the server
+  shuts down; stopping is the handler's part, and `Server::shutdown` waits for it.
+- On Linux the anchor is a pid namespace, so the broker pairs with a sandbox that
+  has one. A child confined by Landlock alone shares the host's pid namespace and
+  cannot be anchored. Finding the namespace needs `/proc` and a kernel built with
+  `CONFIG_PROC_CHILDREN`; without them `Anchor::for_sandbox` fails after five
+  seconds.
+- The socket file's own mode follows the process's umask. Its directory is what
+  keeps other users out.
+- A run directory whose owner could not be recorded, because the process's start
+  time was unreadable, is never swept: only dropping its `RunSocket` removes it.
+- A peer that closes its connection before a worker reads its request, and is still
+  running, is closed unserved on macOS. On Linux its request is dispatched, to a
+  call that is cancelled.
+- An `exchange` error names the step that failed. It does not say whether the server
+  dispatched the request.
+
 ## Errors
 
 `Error::kind()` classifies every failure with `cw_base::Kind`: `Io` for a failed
@@ -127,14 +235,22 @@ operating-system cause is on `source()`.
 `rule` builds everywhere. `path`, `fd` and the grant half of `landlock` build on
 Unix, so a caller can test what it would grant on macOS. `Ruleset`, `Guard` and
 `tcp_connect_only` exist on Linux only; elsewhere `landlock::abi()` is negative and
-`landlock::probe()` says why. The crate uses `libc` in `src/fd/` and in
-`src/landlock/ruleset.rs`, for the calls a child makes between `fork` and `exec` and
-for the three Landlock syscalls.
+`landlock::probe()` says why. `process` and `broker` build on Unix. They answer on
+Linux and macOS: on another Unix `process::start_key` is `None`,
+`Anchor::for_sandbox` is an error and every peer is closed.
 
-## Example
+The crate uses `libc` in `src/fd/` and in `src/landlock/ruleset.rs`, for the calls a
+child makes between `fork` and `exec` and for the three Landlock syscalls, and in
+`src/process/` and `src/broker/`, to read a process's identity, a socket peer's
+credentials and a connect's deadline.
+
+## Examples
 
 [`examples/read_only.rs`](examples/read_only.rs) prints a file from a child
 that may read one directory and the system runtime.
+
+[`examples/broker.rs`](examples/broker.rs) serves one call to a child it starts
+inside a sandbox: `sandbox-exec` on macOS, a pid namespace on Linux.
 
 ## License
 
