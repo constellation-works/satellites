@@ -186,9 +186,13 @@ fn the_probe_finds_a_wrapper_that_confines_a_child() {
     }
 }
 
+/// Bubblewrap sets `PWD` to the directory it starts the program in. The
+/// rest is what the caller put on the command.
 #[test]
-fn a_child_gets_only_the_environment_it_is_given() {
-    let Some(wrapper) = wrapper_or_skip("a_child_gets_only_the_environment_it_is_given") else {
+fn a_child_gets_the_environment_it_is_given_and_its_working_directory() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_child_gets_the_environment_it_is_given_and_its_working_directory")
+    else {
         return;
     };
     let plan = Plan::host_readonly(wrapper).expect("the host view");
@@ -200,7 +204,9 @@ fn a_child_gets_only_the_environment_it_is_given() {
     let ran = finish(command);
 
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    assert_eq!(ran.stdout, "ONLY=1\n");
+    let mut variables: Vec<&str> = ran.stdout.lines().collect();
+    variables.sort_unstable();
+    assert_eq!(variables, ["ONLY=1", "PWD=/"]);
 }
 
 #[test]

@@ -128,6 +128,9 @@ impl Plan {
     /// argument names. The caller adds the environment, the working
     /// directory, the streams and any other inherited descriptor.
     ///
+    /// Bubblewrap itself sets one variable for the program: `PWD`, the
+    /// directory it starts the program in.
+    ///
     /// # Errors
     ///
     /// [`Error::RenderOnly`] for a plan from [`Self::render_only`];

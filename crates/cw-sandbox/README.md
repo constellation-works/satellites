@@ -295,6 +295,9 @@ Seatbelt's:
 - **A failed probe is a refusal.** Anything but a child that ran is `Failed` or
   `Unselected`. `probe_as` drops every group and the user before the wrapper runs.
 - **A plan written for reading cannot be launched**, and no plan can off Linux.
+- **The child's environment is what the caller adds.** The command starts with
+  none. Bubblewrap sets one variable itself: `PWD`, the directory it starts the
+  program in.
 
 The broker's:
 
