@@ -51,6 +51,11 @@ pub struct Boundary {
     /// with a wildcard is carved at the paths it matches when the grants are
     /// compiled; a name it matches afterwards is not held, and
     /// [`Notice::ExclusionsHeldAtCompile`] reports that rule.
+    ///
+    /// Write a wildcard rule's prefix, the part before its first wildcard,
+    /// as a physical path. It is compared with the roots as written, so a
+    /// rule that reaches a root only through a symbolic link is not
+    /// expanded and withholds nothing, and no notice reports it.
     pub read_exclusions: Vec<String>,
     /// Directories or files the child may also modify. A directory that does
     /// not exist yet is created, owner-only, when the grants are compiled:
