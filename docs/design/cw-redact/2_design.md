@@ -106,14 +106,34 @@ Rarity needs a byte-pair vocabulary of over a megabyte. It sits behind a `wide` 
 
 ### 3.4 Spans
 
-Findings are spans over the original text. Overlapping spans merge into one; a merged span takes the label of a live value over a shape, and of the earlier rule otherwise. The text is rendered once.
+Findings are spans over the original text. Overlapping spans merge into one: a merged span is a run of findings whose spans overlap, directly or through a chain. The text is rendered once.
+
+A merged span takes the label of its winning finding. The winner is chosen from one kind: a live value if the run has one, otherwise a shape. Within that kind it is the first finding by:
+
+1. the earliest start;
+2. the longer span;
+3. the smaller name (for a live value) or `id` (for a shape), compared as bytes.
+
+The builder refuses two rules with the same `id`, so rule 3 always decides between two shapes that tie on the first two. Two findings from one rule that tie there carry the same label, so the tie changes nothing.
+
+Rule order and value order take no part in this choice. Two things stay invariant, and they differ:
+
+- **Spans** do not depend on rule order, value order or labels. A merged span is the union of its run, and that union is the same whichever finding names it. Adding or removing a rule can change spans, because it changes the findings.
+- **Rendered markers** do not depend on rule order or value order, because the choice reads only kind, position, length and name or `id`. They do depend on which rules exist: a rule added later that wins a merged span changes that span's label, and so its marker. A rule's `label` is part of the marker contract ([section 3.7](#37-markers)).
 
 This replaces Orbit's sequence of replace-all passes and the segment bookkeeping `pattern.rs` and `values.rs` keep to recover original offsets after each pass. Two properties come with it:
 
 - **Idempotent.** Redacting redacted text changes nothing, because a marker matches no rule. The crate checks this when a redactor is built: it renders the marker for every label and scans the result. A marker that produces a finding is a build error.
-- **Order-free.** A result does not depend on the order of the rules.
+- **Order-free.** Rules and values can be added in any order. The invariants above say what that guarantees.
 
-One case needs a second pass. A live value can sit inside a longer credential that no pattern matches until the value is hidden: Orbit's `sk-` rule over literal-masked text (`pattern.rs:341–350`). So when a value was found, the shape rules also run over the text with each value span replaced by a placeholder, and those findings join the merge. Orbit's tests for exposed boundaries are the cases this must pass.
+One case needs a second pass. A live value can sit inside a longer credential that no pattern matches until the value is hidden: Orbit's `sk-` rule over literal-masked text (`pattern.rs:341–350`). So when a value was found, the shape rules also run over the text with each value span replaced by a placeholder, and those findings join the merge under the same key. Orbit's tests for exposed boundaries are the cases this must pass.
+
+**Tests.** Proposed, through the public API (`Redactor::builder`, `text`, `scan`), each run with both orders of the rules:
+
+- Two shape rules, `alpha` (label `ALPHA`) and `beta` (label `BETA`), whose matches overlap in three ways: the same start with different lengths, where the longer match's label wins; the same start and length, where `alpha` wins; and different starts, where the earlier start wins even when the later match is longer. Each asserts equal `text()` and `scan()` output in both orders, and the expected label.
+- A live value named `deploy-token` and a shape rule `github-token`, with distinct labels, overlapping on one secret. The value's label must be the same in all four combinations of rule order and value order.
+- A build with two rules that share an `id` fails.
+- A property test (C4) generates rule sets and values, shuffles their order, and asserts equal spans and markers.
 
 ### 3.5 Structured text and bytes
 
@@ -132,7 +152,7 @@ A captured stream arrives in chunks, and a secret can straddle two. `Stream` hol
 
 ### 3.7 Markers
 
-The three projects persist three marker formats, and each is a contract in its own stored data. The caller supplies the marker as a function of the finding's label and length. The crate ships one default, `[REDACTED:<label>]`. Orbit's upper-case set, scribe's `[redacted:<label>]` and canon's length-capped `***` are each a few lines in their project.
+The three projects persist three marker formats, and each is a contract in its own stored data. The caller supplies the marker as a function of the finding's label and length. For a merged span these are the label of its winning finding and the span's length, as [section 3.4](#34-spans) defines. The crate ships one default, `[REDACTED:<label>]`. Orbit's upper-case set, scribe's `[redacted:<label>]` and canon's length-capped `***` are each a few lines in their project.
 
 ## 4. The crate
 
@@ -159,7 +179,7 @@ redactor.with_values(more)      // a new redactor that shares the compiled rules
 - A `Redactor` is immutable, `Send + Sync`, and cheap to clone. It reads no environment and no file, and makes no network call.
 - A program that learns secrets as it runs (Orbit, when it mints a token or starts a child) keeps its own registry and swaps in `with_values`. The expiry and the cap are that program's policy.
 - `Debug` on a `Redactor` prints value names and rule ids, never a value (§R13), as scribe's does.
-- `scan` exists because `text` is built on it. Orbit's `is_high_confidence_single_token_credential` is `is_credential`.
+- `scan` exists because `text` is built on it. A merged finding names its winning finding's rule id or value name ([section 3.4](#34-spans)), so `scan` and the rendered marker agree. Orbit's `is_high_confidence_single_token_credential` is `is_credential`.
 
 ### 4.2 Modules
 
