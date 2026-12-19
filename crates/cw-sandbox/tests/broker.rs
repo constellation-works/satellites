@@ -323,12 +323,18 @@ fn unconnected() -> OwnedFd {
 
 /// A root for a test's broker directory, which the test names beneath it so
 /// that it is created private. Short, because the temporary directory a host
-/// configures can be too long for a socket address.
+/// configures can be too long for a socket address. Owner-only (`0700`)
+/// whatever the umask.
 fn short_root() -> tempfile::TempDir {
-    tempfile::Builder::new()
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::Builder::new()
         .prefix("cwb")
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
-        .expect("short broker test root")
+        .expect("short broker test root");
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private broker test root");
+    root
 }
 
 /// One exchange, as the string a test compares: the response, or `closed`

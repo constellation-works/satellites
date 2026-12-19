@@ -23,11 +23,16 @@ use std::process::Command;
 
 /// A root for a test's broker directory. Short, because the temporary
 /// directory a host configures can be too long for a socket address.
+/// Owner-only (`0700`) whatever the umask.
 fn short_root() -> tempfile::TempDir {
-    tempfile::Builder::new()
+    let root = tempfile::Builder::new()
         .prefix("cwb")
+        .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
-        .expect("short broker test root")
+        .expect("short broker test root");
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
+        .expect("private broker test root");
+    root
 }
 
 fn mode(path: &Path) -> u32 {

@@ -95,10 +95,27 @@ impl App for WriteNote {
     }
 }
 
-/// A private data directory in a fresh scratch directory (the scratch
-/// directory itself is open to other users, which the audit log refuses).
+/// A temporary directory that is owner-only (`0700` on Unix) whatever the umask.
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "modes are Unix-only"))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+/// A data directory path inside an owner-only scratch directory.
 fn data_dir() -> std::io::Result<(tempfile::TempDir, std::path::PathBuf)> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     Ok((scratch, root))
 }
@@ -239,7 +256,7 @@ fn a_failed_command_logs_its_code_never_its_message_or_arguments() -> TestResult
 
 #[test]
 fn a_read_only_command_creates_no_file_and_takes_no_lock() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     let runtime = Runtime::new(&root, ());
 

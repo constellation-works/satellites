@@ -18,7 +18,9 @@
 #                    reach the host's;
 #   TMPDIR           a fresh owner-only (0700, whatever the umask) directory
 #                    whose path has a space and a non-ASCII letter, so a
-#                    fixture that splits or re-encodes paths breaks.
+#                    fixture that splits or re-encodes paths breaks;
+#   umask            0002, so a test that leaves a private root ancestor
+#                    group-writable fails here rather than on a developer host.
 #
 # Afterwards it checks that the suite passed, no git hook marker exists, the
 # home tree is byte for byte as it was, and TMPDIR holds nothing (every temp
@@ -109,16 +111,19 @@ chmod -R a-w "$home"
 home_before="$(snapshot)"
 
 status=0
-env HOME="$home" \
-    XDG_CONFIG_HOME="$home/.config" \
-    XDG_DATA_HOME="$home/.local/share" \
-    XDG_STATE_HOME="$home/.local/state" \
-    XDG_CACHE_HOME="$home/.cache" \
-    XDG_RUNTIME_DIR="$home/.run" \
-    XDG_CONFIG_DIRS="$home/.config-dirs" \
-    XDG_DATA_DIRS="$home/.data-dirs" \
-    TMPDIR="$tmp" \
-    "$@" || status=$?
+(
+    umask 0002
+    exec env HOME="$home" \
+        XDG_CONFIG_HOME="$home/.config" \
+        XDG_DATA_HOME="$home/.local/share" \
+        XDG_STATE_HOME="$home/.local/state" \
+        XDG_CACHE_HOME="$home/.cache" \
+        XDG_RUNTIME_DIR="$home/.run" \
+        XDG_CONFIG_DIRS="$home/.config-dirs" \
+        XDG_DATA_DIRS="$home/.data-dirs" \
+        TMPDIR="$tmp" \
+        "$@"
+) || status=$?
 
 [[ "$status" -eq 0 ]] || fail "the suite exited $status under the hostile environment"
 if [[ -e "$marker" ]]; then
