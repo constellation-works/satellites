@@ -35,6 +35,8 @@ pub mod fd;
 pub mod landlock;
 #[cfg(unix)]
 pub mod path;
+#[cfg(unix)]
+pub mod process;
 pub mod rule;
 
 pub use error::{Error, Result, Right};
