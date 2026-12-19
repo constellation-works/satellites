@@ -24,11 +24,6 @@
 //! deadline.
 
 #![expect(
-    clippy::disallowed_methods,
-    reason = "the preflight looks at the database, its -journal and its -wal by name, without \
-        opening them, so it can tell whether they changed while it read"
-)]
-#![expect(
     clippy::disallowed_types,
     reason = "the preflight opens the -wal itself, read-only and without following a link, to walk \
         its frames; SQLite holds no lock on that file, so closing the descriptor drops none"
@@ -40,7 +35,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use super::deadline::Deadline;
-use super::file::sidecar;
+use super::file::{sidecar, stat};
 use super::reader::main_file_version;
 use super::wal::{self, HEADER_LEN, Header, Versions};
 use super::{inspect, resolve};
@@ -301,19 +296,6 @@ fn read_header(file: &mut File) -> io::Result<Vec<u8>> {
         .take(u64::try_from(HEADER_LEN).unwrap_or(32))
         .read_to_end(&mut header)?;
     Ok(header)
-}
-
-/// The entry at `path` by name, not following a link; `None` when absent.
-fn stat(path: &Path) -> Result<Option<Metadata>> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(Error::File(cw_fs::Error::Io {
-            action: "inspect",
-            path: path.to_path_buf(),
-            source,
-        })),
-    }
 }
 
 /// The `-wal` at `path`, opened read-only without following a link, and its
