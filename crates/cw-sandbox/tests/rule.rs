@@ -256,3 +256,22 @@ fn a_relative_rule_with_no_existing_ancestor_is_refused() {
     assert!(matches!(error, Error::NoAncestor { .. }), "got {error:?}");
     assert_eq!(error.kind(), cw_base::Kind::Refused);
 }
+
+/// The mark says how a rule list uses a rule, not which paths it names.
+#[test]
+fn a_rule_with_a_leading_bang_expands_to_what_its_body_matches() {
+    let (_temp, root) = root();
+    touch(&root.join("keep/a.env"));
+    touch(&root.join("keep/b.txt"));
+    let plain = rule(&root, "keep/*.env");
+    let marked = format!("!{plain}");
+
+    let matches = expand_each([marked.as_str(), plain.as_str()]).expect("expand");
+
+    assert_eq!(matches[marked.as_str()], matches[plain.as_str()]);
+    let found: Vec<&Path> = matches[marked.as_str()]
+        .iter()
+        .map(|entry| entry.entry.as_path())
+        .collect();
+    assert_eq!(found, [root.join("keep/a.env")]);
+}

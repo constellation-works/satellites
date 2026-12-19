@@ -304,6 +304,43 @@ fn a_wildcard_read_exclusion_is_held_for_its_current_matches_and_reported() {
     );
 }
 
+/// The roots are physical, so a rule written through a symbolic link has to
+/// be resolved before it is compared with them, or it is taken for a rule
+/// about some other tree and withholds nothing.
+#[test]
+fn a_wildcard_read_exclusion_written_through_a_link_is_held() {
+    let (_temp, base) = root();
+    let root = base.join("root");
+    write(&root.join("app/token.env"), "TOKEN");
+    write(&root.join("app/main.rs"), "CODE");
+    symlink(&root, base.join("link")).expect("link to the root");
+    symlink(root.join("app"), base.join("app-link")).expect("link beneath the root");
+
+    for rule in [
+        format!("{}/link/**/*.env", base.display()),
+        format!("{}/app-link/*.env", base.display()),
+        format!("{}/link/app/../app/t*", base.display()),
+    ] {
+        let compiled = compile(&Boundary {
+            read: vec![root.clone()],
+            read_exclusions: vec![rule.clone()],
+            ..Boundary::default()
+        });
+
+        assert!(
+            !grants_read(&compiled.grants, &root.join("app/token.env")),
+            "{rule}: {:?}",
+            compiled.grants
+        );
+        assert!(grants_read(&compiled.grants, &root.join("app/main.rs")));
+        assert_eq!(
+            compiled.notices,
+            [Notice::ExclusionsHeldAtCompile { rules: vec![rule] }],
+            "the notice names the rule as the caller wrote it"
+        );
+    }
+}
+
 /// A wildcard rule that cannot reach any granted path is not walked at all.
 #[test]
 fn a_wildcard_read_exclusion_outside_every_grant_carves_nothing() {

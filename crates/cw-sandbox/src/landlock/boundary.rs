@@ -52,10 +52,9 @@ pub struct Boundary {
     /// compiled; a name it matches afterwards is not held, and
     /// [`Notice::ExclusionsHeldAtCompile`] reports that rule.
     ///
-    /// Write a wildcard rule's prefix, the part before its first wildcard,
-    /// as a physical path. It is compared with the roots as written, so a
-    /// rule that reaches a root only through a symbolic link is not
-    /// expanded and withholds nothing, and no notice reports it.
+    /// A wildcard rule's prefix, the part before its first wildcard, is
+    /// resolved to its physical path like every other path here, so a rule
+    /// written through a symbolic link holds.
     pub read_exclusions: Vec<String>,
     /// Directories or files the child may also modify. A directory that does
     /// not exist yet is created, owner-only, when the grants are compiled:
@@ -286,8 +285,9 @@ fn note_carved_write(
 /// The paths the read exclusions name now: an exact or subtree rule's own
 /// path, present or not, and every existing match of a wildcard rule that
 /// can reach one of `granted`, which is every path the ruleset carves with
-/// this set. A wildcard rule whose literal prefix shares no line of descent
-/// with any of those paths carves nothing, so its tree is not walked.
+/// this set. A wildcard rule whose literal prefix, resolved to its physical
+/// path, shares no line of descent with any of those paths carves nothing,
+/// so its tree is not walked.
 fn read_exclusion_paths<'a>(
     rules: &[String],
     granted: impl IntoIterator<Item = &'a PathBuf>,
@@ -295,19 +295,25 @@ fn read_exclusion_paths<'a>(
 ) -> Result<BTreeSet<PathBuf>> {
     let roots: Vec<PathBuf> = granted.into_iter().map(|root| physical(root)).collect();
     let mut excluded = BTreeSet::new();
+    let mut asked = Vec::new();
     let mut wildcard = Vec::new();
     for rule in rules {
         let body = rule.strip_suffix("/**").unwrap_or(rule);
         if body.contains(['*', '?']) {
             // `Boundary::grants` refused a relative rule, so `literal` starts
-            // with `/` and the prefix below ends on that byte or a later `/`.
+            // with `/` and the cut falls on that byte or on a later `/`.
             let literal = &rule[..rule.find(['*', '?']).unwrap_or(rule.len())];
-            let prefix = Path::new(&literal[..literal.rfind('/').unwrap_or(0).max(1)]);
+            let cut = literal.rfind('/').unwrap_or(0).max(1);
+            // The roots are physical, so the rule's prefix is resolved too:
+            // a rule written through a symbolic link names the same tree,
+            // and is matched in the spelling the roots have.
+            let prefix = physical(Path::new(&rule[..cut]));
             if roots
                 .iter()
-                .any(|root| root.starts_with(prefix) || prefix.starts_with(root))
+                .any(|root| root.starts_with(&prefix) || prefix.starts_with(root))
             {
-                wildcard.push(rule.clone());
+                wildcard.push(rejoin(&prefix, &rule[cut..]));
+                asked.push(rule.clone());
             }
         } else {
             excluded.insert(physical(Path::new(body)));
@@ -317,8 +323,24 @@ fn read_exclusion_paths<'a>(
         return Ok(excluded);
     }
     excluded.extend(rule::expand(&wildcard)?);
-    notices.push(Notice::ExclusionsHeldAtCompile { rules: wildcard });
+    // The notice names each rule as the caller wrote it.
+    notices.push(Notice::ExclusionsHeldAtCompile { rules: asked });
     Ok(excluded)
+}
+
+/// A wildcard rule with its literal prefix replaced by that prefix's
+/// physical path. `tail` is the rest of the rule, from the `/` that ended
+/// the prefix, or from the first name when the prefix is the root. A `*` or
+/// `?` in the resolved prefix reads as a wildcard, which can only widen what
+/// the rule withholds.
+fn rejoin(prefix: &Path, tail: &str) -> String {
+    let rendered = prefix.to_string_lossy();
+    let head = rendered.trim_end_matches('/');
+    if tail.starts_with('/') {
+        format!("{head}{tail}")
+    } else {
+        format!("{head}/{tail}")
+    }
 }
 
 /// A read root that is absent grants nothing, and creating it would be a

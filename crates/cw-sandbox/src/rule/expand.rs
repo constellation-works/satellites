@@ -71,6 +71,8 @@ pub fn expand(rules: &[String]) -> Result<BTreeSet<PathBuf>> {
 /// Rules are grouped by the directory their literal prefix resolves to, and
 /// each such directory is walked once, however many rules share it. A
 /// candidate is canonicalized at most once, however many rules it matches.
+/// A rule with a leading `!` expands to what the rule without it matches:
+/// the mark says how a rule list uses the rule, not which paths it names.
 ///
 /// # Errors
 ///
@@ -149,8 +151,10 @@ fn match_target(candidate: &Path) -> Result<Target> {
 
 /// The directory a rule's matches all lie beneath: the rule up to its first
 /// wildcard, cut back to the last `/` before it. A rule with no wildcard is
-/// its own prefix.
+/// its own prefix. A leading `!` is not part of the rule's path, as in
+/// [`Glob::new`].
 fn static_prefix(rule: &str) -> PathBuf {
+    let rule = rule.strip_prefix('!').unwrap_or(rule);
     let wildcard = rule.find(['*', '?']).unwrap_or(rule.len());
     let literal = &rule[..wildcard];
     let boundary = literal.rfind('/').unwrap_or(0);
