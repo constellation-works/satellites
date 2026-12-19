@@ -1,4 +1,4 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci clean cleanup-branches cleanup-branches-confirm
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
@@ -43,6 +43,7 @@ help:
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Everything above; what CI runs"
+	@echo "  make redact-bench     Run the standalone cw-redact baseline (network and builds)"
 	@echo "  make build | fmt | clean"
 	@echo "  make cleanup-branches          Preview owned targets. PLAN=<fresh file> writes a new plan."
 	@echo "                                 STAGED and IGNORED mark retained worktrees. Preview succeeds."
@@ -181,6 +182,9 @@ ci-lint: clippy doc deny
 
 # Full pass. Keep aligned with .github/workflows/ci.yml.
 ci: ci-fast ci-lint test hostile-env-test
+
+redact-bench:
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/redact-bench/bench.py
 
 clean:
 	$(CARGO) clean
