@@ -408,6 +408,55 @@ fn a_resolved_directory_name_that_is_not_utf8_keeps_its_bytes() {
     );
 }
 
+/// A backslash is a character of a file name. Read as a separator it would
+/// split the name in two, and a one-segment wildcard would miss the file.
+#[test]
+fn a_wildcard_read_exclusion_withholds_a_name_that_holds_a_backslash() {
+    let (_temp, base) = root();
+    write(&base.join("app/a\\b.env"), "TOKEN");
+    write(&base.join("app/main.rs"), "CODE");
+
+    let compiled = compile(&Boundary {
+        read: vec![base.clone()],
+        read_exclusions: vec![format!("{}/app/*.env", base.display())],
+        ..Boundary::default()
+    });
+
+    assert!(
+        !grants_read(&compiled.grants, &base.join("app/a\\b.env")),
+        "the file is withheld: {:?}",
+        compiled.grants
+    );
+    assert!(grants_read(&compiled.grants, &base.join("app/main.rs")));
+}
+
+/// A wildcard covers a name that is not UTF-8, and the path withheld keeps
+/// its bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wildcard_read_exclusion_withholds_a_name_that_is_not_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let (_temp, base) = root();
+    let token = base.join("app").join(OsStr::from_bytes(b"caf\xe9.env"));
+    write(&token, "TOKEN");
+    write(&base.join("app/main.rs"), "CODE");
+
+    let compiled = compile(&Boundary {
+        read: vec![base.clone()],
+        read_exclusions: vec![format!("{}/app/*.env", base.display())],
+        ..Boundary::default()
+    });
+
+    assert!(
+        !grants_read(&compiled.grants, &token),
+        "the file is withheld: {:?}",
+        compiled.grants
+    );
+    assert!(grants_read(&compiled.grants, &base.join("app/main.rs")));
+}
+
 /// A wildcard rule that cannot reach any granted path is not walked at all.
 #[test]
 fn a_wildcard_read_exclusion_outside_every_grant_carves_nothing() {

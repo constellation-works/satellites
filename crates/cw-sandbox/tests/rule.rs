@@ -12,6 +12,8 @@
 use cw_sandbox::Error;
 use cw_sandbox::rule::{Glob, List, Target, expand, expand_each};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 /// Whether this target matches paths without regard to case.
@@ -280,12 +282,71 @@ fn a_rule_with_a_leading_bang_expands_to_what_its_body_matches() {
     );
 }
 
-/// A path is matched as text with a backslash read as `/`. The README
-/// states this as a limit; this test holds the statement to the code.
+/// A backslash is a character of a file name on the hosts this crate
+/// confines, never a separator: one name stays one segment.
 #[test]
-fn a_backslash_in_a_name_is_read_as_a_separator() {
-    let star = glob("/d/*.env");
-    assert!(star.matches(Path::new("/d/a.env")));
-    assert!(!star.matches(Path::new("/d/a\\b.env")));
-    assert!(glob("/d/**/*.env").matches(Path::new("/d/a\\b.env")));
+fn a_backslash_in_a_name_is_part_of_the_name() {
+    let name = Path::new("/d/a\\b.env");
+
+    assert!(glob("/d/*.env").matches(name));
+    assert!(glob("/d/a?b.env").matches(name));
+    assert!(glob("/d/a\\b.env").matches(name));
+    assert!(!glob("/d/a/b.env").matches(name));
+    assert!(!glob("/d/*/b.env").matches(name));
+
+    let rules = ["/d/**".to_owned(), "!/d/*.env".to_owned()];
+    let list = List::compile(&rules).expect("compile");
+    assert!(!list.allows(name));
+    assert_eq!(list.deciding_rule(name), Some("!/d/*.env"));
+}
+
+#[test]
+fn a_rule_expands_to_a_file_whose_name_holds_a_backslash() {
+    let (_temp, root) = root();
+    touch(&root.join("a\\b.env"));
+    touch(&root.join("plain.env"));
+    touch(&root.join("a/b.env"));
+
+    let found = expand(&[rule(&root, "*.env")]).expect("expand");
+
+    assert_eq!(
+        found,
+        BTreeSet::from([root.join("a\\b.env"), root.join("plain.env")])
+    );
+}
+
+/// A name that is not UTF-8 is read with the replacement character in
+/// place of the bytes that are not text. Every wildcard covers it, and a
+/// rule that spells a real name does not.
+#[test]
+fn a_name_that_is_not_utf8_is_covered_by_a_wildcard_and_by_no_real_name() {
+    let name = Path::new("/d").join(OsStr::from_bytes(b"caf\xe9.env"));
+
+    assert!(glob("/d/*.env").matches(&name));
+    assert!(glob("/d/caf?.env").matches(&name));
+    assert!(glob("/d/**").matches(&name));
+    assert!(glob("**/*.env").matches(&name));
+    assert!(!glob("/d/caf\u{e9}.env").matches(&name));
+    assert!(!glob("/d/caf.env").matches(&name));
+    // The stated limit: only a rule that holds the replacement character
+    // itself matches the name without a wildcard.
+    assert!(glob("/d/caf\u{fffd}.env").matches(&name));
+
+    let rules = ["/d/**".to_owned(), "!/d/*.env".to_owned()];
+    let list = List::compile(&rules).expect("compile");
+    assert!(!list.allows(&name));
+}
+
+/// The path an expansion returns keeps its bytes: only the match reads it
+/// as text. macOS refuses to create such a name, so this runs on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rule_expands_to_a_file_whose_name_is_not_utf8() {
+    let (_temp, root) = root();
+    let file = root.join(OsStr::from_bytes(b"caf\xe9.env"));
+    touch(&file);
+
+    let found = expand(&[rule(&root, "*.env")]).expect("expand");
+
+    assert_eq!(found, BTreeSet::from([file]));
 }

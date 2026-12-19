@@ -699,6 +699,46 @@ fn a_read_exclusion_written_through_a_link_hides_the_file() {
     output.assert_withheld("TOKEN_SENTINEL");
 }
 
+/// A one-segment wildcard exclusion withholds a file whose name holds a
+/// backslash, and one whose name is not UTF-8: each is one name.
+#[test]
+fn a_read_exclusion_hides_a_name_with_a_backslash_and_one_that_is_not_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    if !kernel_has(MINIMUM_ABI, "the read boundary") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let slashed = fixture.root.join("app/a\\b.env");
+    let bytes = fixture
+        .root
+        .join("app")
+        .join(OsStr::from_bytes(b"caf\xe9.env"));
+    let code = fixture.root.join("app/main.rs");
+    write(&slashed, "SLASHED_SENTINEL");
+    write(&bytes, "BYTES_SENTINEL");
+    write(&code, "CODE_SENTINEL");
+    let boundary = Boundary {
+        read: vec![fixture.root.clone()],
+        read_exclusions: vec![format!("{}/app/*.env", fixture.root.display())],
+        ..Boundary::default()
+    };
+
+    let output = confined(
+        &boundary,
+        READ_ONLY,
+        &[],
+        r#"cat "$SLASHED"; cat "$BYTES"; cat "$CODE"; echo DONE"#,
+        &[("SLASHED", &slashed), ("BYTES", &bytes), ("CODE", &code)],
+    );
+
+    output.assert_returned("DONE");
+    output.assert_returned("CODE_SENTINEL");
+    output.assert_withheld("SLASHED_SENTINEL");
+    output.assert_withheld("BYTES_SENTINEL");
+}
+
 /// Grants are a union, so a caller's extra grant above a denied tree is
 /// carved like a root, or it would hand back what the deny withholds.
 #[test]

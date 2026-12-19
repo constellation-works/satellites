@@ -90,10 +90,11 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   the grants are compiled. A name it matches that is created later is not withheld,
   and `Notice::ExclusionsHeldAtCompile` names the rule. An exact rule or a
   `<path>/**` rule holds for later names too.
-- A glob is matched against a path written as text, with a backslash read as `/` and
-  a byte that is not UTF-8 read as the replacement character. A file whose own name
-  holds one can fall outside a rule a reader would expect to cover it: `*.env` does
-  not match a file named `a\b.env`.
+- A rule cannot spell a name that is not UTF-8. A glob is matched against a path as
+  text, with bytes that are not UTF-8 read as the replacement character, U+FFFD. A
+  wildcard covers such a name, so `*.env` withholds it. A rule without one matches
+  it only if the rule itself holds U+FFFD, and then it also matches a file really
+  named with that character.
 - Write rights cannot be taken back beneath a write root: a read deny inside one
   stops reads, not writes.
 - A scope without `confine_writes` leaves writes to the kernel's default, and one

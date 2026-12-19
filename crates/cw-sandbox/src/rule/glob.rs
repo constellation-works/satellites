@@ -4,8 +4,14 @@
 //! anything, `*` is anything inside one segment, `?` is one character that
 //! is not `/`, and every other character is itself. A rule ending in `/**`
 //! matches its prefix and everything beneath it; `.` matches the empty path.
+//!
+//! A path is matched as the text of its name. `/` is the only separator: a
+//! backslash in a name is a character of that name. Bytes that are not
+//! UTF-8 are read as the replacement character, U+FFFD, so a wildcard covers
+//! a name that holds them and no rule spells such a name exactly.
 
 use regex::{Regex, RegexBuilder};
+use std::borrow::Cow;
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -35,7 +41,12 @@ impl Glob {
         }
     }
 
-    /// Whether the glob matches `path`, written with `/` separators.
+    /// Whether the glob matches `path`.
+    ///
+    /// The path is matched as text, with `/` as the only separator. A
+    /// backslash is a character of a name. Bytes that are not UTF-8 are
+    /// read as U+FFFD, which `*`, `?` and `**` match like any other
+    /// character.
     #[must_use]
     pub fn matches(&self, path: &Path) -> bool {
         self.regex.is_match(&render(path))
@@ -56,8 +67,19 @@ impl Glob {
 }
 
 /// `path` as the text a glob is matched against.
-pub(crate) fn render(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+///
+/// On the hosts this crate confines, Linux and macOS, `/` is the only
+/// separator and a backslash is an ordinary byte of a name, so the text is
+/// the path itself. Reading a backslash as `/` there would split one name
+/// into two segments, and a rule such as `*.env` would then miss a file
+/// named `a\b.env`. Only Windows, where it is the separator, has it read so.
+pub(crate) fn render(path: &Path) -> Cow<'_, str> {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        Cow::Owned(text.replace('\\', "/"))
+    } else {
+        text
+    }
 }
 
 fn compile(rule: &str) -> Result<Regex, regex::Error> {
