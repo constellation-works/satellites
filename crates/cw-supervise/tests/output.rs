@@ -92,14 +92,16 @@ fn kill_cap_crossed_during_timeout_cleanup_keeps_timed_out() -> TestResult {
     // The SIGTERM trap is the only stdout writer, so output past the cap can
     // only follow the deadline, which selects the timeout first. The one
     // second deadline leaves the shell time to install the trap beforehand.
+    // `wait` returns as soon as the trap runs, so the child starts a single
+    // absolute-path `sleep` instead of a process per loop iteration, and the
+    // cleared environment keeps it independent of the caller's HOME and PATH.
     let started = Instant::now();
-    let outcome = Run::new(
-        sh("trap 'printf XY' TERM; while :; do sleep 0.05; done", &[]),
-        Duration::from_secs(1),
-    )
-    .stdout(Cap::kill(1))
-    .grace(Duration::from_millis(200))
-    .run()?;
+    let mut command = sh("trap 'printf XY' TERM; /bin/sleep 30 & wait", &[]);
+    command.env_clear();
+    let outcome = Run::new(command, Duration::from_secs(1))
+        .stdout(Cap::kill(1))
+        .grace(Duration::from_millis(200))
+        .run()?;
 
     assert!(matches!(outcome.end, End::TimedOut), "{outcome:?}");
     assert!(prefix(&outcome.stdout, 1, b'X'), "{:?}", outcome.stdout);
