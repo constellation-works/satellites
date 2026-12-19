@@ -130,6 +130,9 @@ fn a_quote_and_a_backslash_in_a_path_are_escaped() {
         regex_escape("a.b(c)[d]{e}|^$+\\"),
         "a\\.b\\(c\\)\\[d\\]\\{e\\}\\|\\^\\$\\+\\\\"
     );
+    // In a regex these two are quantifiers. Left alone, `a*b?c` would match
+    // `aaabc` and not the name it was written for.
+    assert_eq!(regex_escape("a*b?c"), "a\\*b\\?c");
     assert_eq!(
         subpath(Path::new("/cw-golden/a\"b")).expect("a subpath"),
         "(subpath \"/cw-golden/a\\\"b\")"
@@ -416,6 +419,39 @@ fn a_scratch_root_makes_what_is_beneath_it_writable_but_not_itself() {
     );
 }
 
+/// A scratch root is resolved like every other path of the profile. One
+/// spelled through a link names the same tree, and its pins are written.
+#[test]
+fn a_scratch_root_spelled_through_a_link_pins_the_same_tree() {
+    let (_dir, root) = root();
+    fs::create_dir_all(root.join("real/job/secret")).expect("a nested directory");
+    symlink(root.join("real"), root.join("link")).expect("a link to it");
+    let read = rules(&[&format!("!{}/real/job/secret/**", root.display())]);
+
+    let mut direct = Profile::empty();
+    direct
+        .pin_denied_ancestors(&read, &[], &[root.join("real")])
+        .expect("pins");
+    let mut linked = Profile::empty();
+    linked
+        .pin_denied_ancestors(&read, &[], &[root.join("link")])
+        .expect("pins");
+    let relative = Profile::empty().pin_denied_ancestors(&read, &[], &[PathBuf::from("real")]);
+
+    assert_eq!(
+        direct.text(),
+        format!(
+            "(deny file-write* (literal \"{}/real/job\"))\n",
+            root.display()
+        )
+    );
+    assert_eq!(linked.text(), direct.text());
+    assert!(
+        matches!(relative, Err(Error::Relative { .. })),
+        "{relative:?}"
+    );
+}
+
 #[test]
 fn a_directory_that_cannot_be_listed_is_skipped_and_reported() {
     let (_dir, root) = root();
@@ -473,6 +509,32 @@ fn loopback_repeats_the_socket_denies_written_before_it() {
     let mut none = Profile::empty();
     none.network(Network::None);
     assert_eq!(none.text(), "(deny network*)\n");
+}
+
+/// A clause is repeated whole. A masked path that holds a newline spans two
+/// lines of the profile, and repeating its first line alone would leave a
+/// string open.
+#[test]
+fn loopback_repeats_a_socket_deny_whose_path_spans_lines_whole() {
+    let mut profile = Profile::empty();
+    profile.raw("; (deny network-outbound (a comment is not a clause))\n");
+    profile
+        .mask_subpaths(&[PathBuf::from(
+            "/cw-golden/new\nline (deny network-outbound \"x",
+        )])
+        .expect("a mask");
+    let before = profile.text().len();
+    profile.network(Network::Loopback);
+
+    assert_eq!(
+        &profile.text()[before..],
+        "(deny network*)\n\
+         (allow network* (local ip \"localhost:*\"))\n\
+         (allow network* (remote ip \"localhost:*\"))\n\
+         (allow network* (local unix-socket))\n\
+         (allow network* (remote unix-socket))\n\
+         (deny network-outbound (remote unix-socket (subpath \"/cw-golden/new\nline (deny network-outbound \\\"x\")))\n"
+    );
 }
 
 #[test]

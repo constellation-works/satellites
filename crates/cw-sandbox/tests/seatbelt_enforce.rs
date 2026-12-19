@@ -17,7 +17,7 @@
               what it left, and reads the one switch that makes a skip a failure"
 )]
 
-use cw_sandbox::seatbelt::{Network, Probe, Profile, probe, probe_fresh};
+use cw_sandbox::seatbelt::{Network, Probe, Profile, escape, probe, probe_fresh, regex_escape};
 use cw_supervise::{Cap, End, Run};
 use std::fs;
 use std::io::{self, Write as _};
@@ -491,6 +491,43 @@ fn a_masked_path_with_wildcard_characters_is_that_one_path() {
     assert_eq!(results(&ran), ["masked=1", "beside=0"], "{}", ran.stderr);
 }
 
+/// A caller that writes its own regex clause escapes a name with
+/// `regex_escape`. A `*` and a `?` in the name are then that character,
+/// not a quantifier that would miss the name and deny another.
+#[test]
+fn a_name_escaped_for_a_callers_regex_is_that_one_name() {
+    if !seatbelt_or_skip("a_name_escaped_for_a_callers_regex_is_that_one_name") {
+        return;
+    }
+    let (_dir, root) = root();
+    for name in ["a*b?c", "aaaaabc", "ac"] {
+        fs::create_dir(root.join(name)).expect("a directory");
+        fs::write(root.join(name).join("key"), b"content\n").expect("a file in it");
+    }
+    let named = root.join("a*b?c");
+    let mut profile = open_but_read_only();
+    profile.raw(&format!(
+        "(deny file-read* (regex \"^{}/\"))\n",
+        escape(&regex_escape(named.to_str().expect("a UTF-8 root")))
+    ));
+
+    let ran = run(
+        &profile,
+        &format!(
+            "cd {}; cat 'a*b?c/key'; echo named=$?; cat aaaaabc/key; echo repeated=$?; \
+             cat ac/key; echo omitted=$?",
+            quoted(&root)
+        ),
+    );
+
+    assert_eq!(
+        results(&ran),
+        ["named=1", "repeated=0", "omitted=0"],
+        "{}",
+        ran.stderr
+    );
+}
+
 /// A program whose name starts with `-` is run as a program. Without the
 /// separator `sandbox-exec` would read it as one of its own options and
 /// run the first argument instead.
@@ -639,6 +676,17 @@ fn the_network_clause_refuses_all_or_all_but_loopback() {
     assert_eq!(connect(Network::Any), "connect=0");
     assert_eq!(connect(Network::Loopback), "connect=0");
     assert_eq!(connect(Network::None), "connect=1");
+
+    // A masked directory whose name holds a newline: the socket deny that
+    // loopback repeats is a whole clause, so the profile still applies.
+    let (_dir, root) = root();
+    let masked = root.join("new\nline");
+    fs::create_dir(&masked).expect("the masked directory");
+    let mut profile = open_but_read_only();
+    profile.mask_subpaths(&[masked]).expect("a mask");
+    profile.network(Network::Loopback);
+    let ran = run(&profile, &script);
+    assert_eq!(results(&ran), ["connect=0"], "{}", ran.stderr);
 }
 
 /// The deny-default start, with nothing but what the test adds: programs

@@ -171,8 +171,8 @@ impl Profile {
     ///
     /// Writable means beneath a positive rule of `modify`, or strictly
     /// beneath one of `scratch_roots`, the trees every profile of the
-    /// caller's may write. They are compared as given, so the caller names
-    /// them physically. For a glob deny the matches that exist now are
+    /// caller's may write, each resolved to its physical location like
+    /// every other path here. For a glob deny the matches that exist now are
     /// found and the writable directories above each are pinned; a name
     /// created afterwards gets no pin. A denied entry is not pinned here:
     /// a write deny already holds its own, and [`Self::read_denies`] holds
@@ -242,19 +242,19 @@ impl Profile {
     /// Append the network clause.
     ///
     /// [`Network::Loopback`] denies the network and re-allows loopback
-    /// addresses and Unix sockets. The outbound Unix-socket denies already
-    /// in the profile, as [`Self::mask_subpaths`] writes them, are repeated
-    /// after that re-allow so they still hold. A mask added later holds by
+    /// addresses and Unix sockets. Every `(deny network-outbound ...)`
+    /// clause already in the profile, as [`Self::mask_subpaths`] writes
+    /// them, is repeated whole after that re-allow so it still holds, a
+    /// clause whose path spans lines included. A mask added later holds by
     /// its own position.
     pub fn network(&mut self, network: Network) {
         match network {
             Network::Any => {}
             Network::None => self.text.push_str("(deny network*)\n"),
             Network::Loopback => {
-                let socket_denies: Vec<String> = self
-                    .text
-                    .lines()
-                    .filter(|line| line.starts_with("(deny network-outbound "))
+                let socket_denies: Vec<String> = clauses(&self.text)
+                    .into_iter()
+                    .filter(|clause| clause.starts_with("(deny network-outbound "))
                     .map(str::to_owned)
                     .collect();
                 self.text.push_str("(deny network*)\n");
@@ -379,4 +379,49 @@ impl Profile {
         self.text.push_str(&clauses);
         Ok(())
     }
+}
+
+/// Each top-level clause of `text`, whole: from its opening parenthesis to
+/// the one that closes it.
+///
+/// A parenthesis inside a string literal is part of the string, and one
+/// after a `;` is part of a comment. Reading by line instead would cut a
+/// clause whose path holds a newline in two.
+fn clauses(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    let (mut in_string, mut escaped, mut in_comment) = (false, false, false);
+    for (index, character) in text.char_indices() {
+        if in_comment {
+            in_comment = character != '\n';
+        } else if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+        } else {
+            match character {
+                '"' => in_string = true,
+                ';' => in_comment = true,
+                '(' => {
+                    if depth == 0 {
+                        start = index;
+                    }
+                    depth += 1;
+                }
+                ')' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        found.push(&text[start..=index]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
 }

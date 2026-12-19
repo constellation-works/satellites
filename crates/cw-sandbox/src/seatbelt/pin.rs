@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::filter::{glob_deny_matcher, rule_anchor};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, absolute};
+use crate::path::physical;
 
 /// What [`pins`] found.
 pub(super) struct Pins {
@@ -31,8 +32,8 @@ struct Glob {
 
 /// The writable entries above each path `read` or `modify` denies.
 ///
-/// Writable means beneath a positive `modify` rule, or strictly beneath one
-/// of `scratch_roots`.
+/// Writable means beneath a positive `modify` rule, or strictly beneath the
+/// physical location of one of `scratch_roots`.
 ///
 /// A glob deny is anchored at the directory above its first wildcard, but
 /// its regex reaches entries at any depth below that, so pinning the
@@ -48,6 +49,13 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         .iter()
         .filter(|rule| !rule.starts_with('!'))
         .map(|rule| rule_anchor("write rule", rule))
+        .collect::<Result<_>>()?;
+    // Resolved like every other path of the profile. The entries they are
+    // compared with are physical, so a root spelled through a link would
+    // match nothing and its pins would be dropped without a word.
+    let scratch_roots: Vec<PathBuf> = scratch_roots
+        .iter()
+        .map(|root| absolute("scratch root", root).map(|()| physical(root)))
         .collect::<Result<_>>()?;
     let is_writable = |entry: &Path| {
         writable

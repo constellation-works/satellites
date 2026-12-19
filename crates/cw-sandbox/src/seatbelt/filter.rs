@@ -33,8 +33,11 @@ pub fn escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Escape `value` so that an SBPL regex matches it as written. The result
-/// still needs [`escape`] before it goes into a string literal.
+/// Escape `value` so that an SBPL regex matches it as written: every
+/// character the regex reads as an operator gets a backslash, `*` and `?`
+/// among them, which in a regex are quantifiers and not this crate's
+/// wildcards. The result still needs [`escape`] before it goes into a
+/// string literal.
 #[must_use]
 pub fn regex_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -311,7 +314,7 @@ fn glob_rule_to_regex(rule: &str) -> String {
 fn push_regex_escaped(out: &mut String, character: char) {
     if matches!(
         character,
-        '.' | '+' | '(' | ')' | '|' | '^' | '$' | '{' | '}' | '[' | ']' | '\\'
+        '.' | '+' | '*' | '?' | '(' | ')' | '|' | '^' | '$' | '{' | '}' | '[' | ']' | '\\'
     ) {
         out.push('\\');
     }
