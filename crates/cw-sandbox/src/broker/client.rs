@@ -306,7 +306,7 @@ fn finish_connect(stream: UnixStream, deadline: Instant) -> io::Result<UnixStrea
     }
 }
 
-fn require_same_uid(server: u32, caller: u32) -> io::Result<()> {
+pub(super) fn require_same_uid(server: u32, caller: u32) -> io::Result<()> {
     if server == caller {
         Ok(())
     } else {

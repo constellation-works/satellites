@@ -50,9 +50,8 @@ enum Inner {
     /// The pid namespace of the sandbox.
     #[cfg(target_os = "linux")]
     Namespace(Namespace),
-    /// The sandbox process; peers must descend from it. Tests use the same
-    /// walk on Linux, where they cannot make a namespace.
-    #[cfg(any(target_os = "macos", test))]
+    /// The sandbox process; peers must descend from it.
+    #[cfg(target_os = "macos")]
     Ancestor(StartKey),
 }
 
@@ -102,18 +101,11 @@ impl Anchor {
         }
     }
 
-    /// An anchor on a process itself, for tests whose clients are this
-    /// process or its children.
-    #[cfg(test)]
-    pub(crate) fn ancestor(sandbox: StartKey) -> Self {
-        Self(Inner::Ancestor(sandbox))
-    }
-
     fn admits(&self, pid: u32) -> Result<(), String> {
         match &self.0 {
             #[cfg(target_os = "linux")]
             Inner::Namespace(namespace) => namespace.admits(pid),
-            #[cfg(any(target_os = "macos", test))]
+            #[cfg(target_os = "macos")]
             Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
         }
     }
