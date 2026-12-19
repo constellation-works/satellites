@@ -236,7 +236,9 @@ name = "cw-sandbox"
 version = "0.1.0"
 dependencies = [
  "cw-base",
+ "cw-fs",
  "cw-supervise",
+ "getrandom",
  "libc",
  "regex",
  "tempfile",

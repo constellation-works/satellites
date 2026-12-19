@@ -166,6 +166,40 @@ pub enum Error {
         /// Where it resolved before it was created.
         expected: PathBuf,
     },
+    /// The directory a broker's run directories are created under is not a
+    /// private directory of this user, or could not be shown to be one.
+    #[error("broker directory `{}` is not a private directory of this user", path.display())]
+    Parent {
+        /// The directory as the caller named it.
+        path: PathBuf,
+        /// Why it was refused.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// A broker socket's path does not fit a socket address. The socket is
+    /// never moved somewhere shorter: a temporary directory is one a
+    /// sandbox may replace or write.
+    #[error(
+        "broker socket path `{}` is {length} bytes and a socket address holds {limit}; use a \
+         shorter directory",
+        path.display()
+    )]
+    SocketPath {
+        /// The path the socket would have had.
+        path: PathBuf,
+        /// Its length in bytes.
+        length: usize,
+        /// The longest path a socket address holds.
+        limit: usize,
+    },
+    /// The sandbox a broker's peers must be inside could not be identified.
+    #[error("cannot anchor the broker to sandbox process {pid}: {reason}")]
+    Anchor {
+        /// The pid of the sandbox process the caller spawned.
+        pid: u32,
+        /// What could not be established.
+        reason: &'static str,
+    },
     /// A path found by walking a directory is not beneath it. A bug to
     /// report.
     #[error(
@@ -203,7 +237,10 @@ impl Error {
             | Self::Relative { .. }
             | Self::Link { .. }
             | Self::NotDirectory { .. }
-            | Self::Moved { .. } => Kind::Refused,
+            | Self::Moved { .. }
+            | Self::Parent { .. }
+            | Self::SocketPath { .. }
+            | Self::Anchor { .. } => Kind::Refused,
             Self::Escaped { .. } => Kind::Internal,
         }
     }

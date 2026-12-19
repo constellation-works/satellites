@@ -24,6 +24,8 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(unix)]
+pub mod broker;
 mod error;
 #[cfg(unix)]
 #[expect(
