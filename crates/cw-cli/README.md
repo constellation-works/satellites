@@ -116,11 +116,17 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   break after it. It applies to `emit`, `emit_text` and `emit_text_spans` alike, changes
   nothing in table or plain output, and writes through the same latch, so a closed stdout
   and every other write failure behave as above.
-- `notice`, `warn` and `report` escape the same characters in their text the same
-  way (`\n`, `\t`, `\r`, else `\u{...}`): a line feed, carriage return, tab or ESC in
-  the argument comes out escaped, never as control, so a value cannot forge a second
-  `error:` or `warning:` line. Several stderr lines need `notice_lines`/`warn_lines`,
-  one escaped line per entry; passing raw text with a line feed never writes two lines.
+- `notice` and `warn` write text in every mode, and `report` writes text in human mode.
+  Those three escape the same characters in their text the same way (`\n`, `\t`, `\r`,
+  else `\u{...}`): a line feed, carriage return, tab or ESC in the argument comes out
+  escaped, never as control, so a value cannot forge a second `error:` or `warning:`
+  line. Several stderr lines need `notice_lines`/`warn_lines`, one escaped line per
+  entry; passing raw text with a line feed never writes two lines.
+  In JSON mode `report` writes its envelope as JSON and uses the JSON spellings above
+  instead: `\b`, `\t`, `\n`, `\f` and `\r`, and `\uXXXX` for the rest. So a line
+  separator reads `\u2028` in the JSON envelope where the human form reads `\u{2028}`.
+  Both spellings parse back to the same text; read the JSON with a parser, not by matching
+  the human spelling.
   `emit_text` instead keeps line breaks and tabs for the detail view and escapes the
   rest.
 - `emit_text_spans` applies the same escaping to each span before painting its role;
