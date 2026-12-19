@@ -127,9 +127,9 @@ A release is the operator's act and cannot be undone. Kit adopters pin exact cra
 
 Cost: four release acts from the operator, each stage waits on one between its reviews and its landing, and Orbit's gates run twice per stage.
 
-The operator added one condition when he accepted this: no Orbit switch lands before Orbit 1.0.0 ([design, section 6.3](2_design.md#63-the-stages)). The condition binds landing only. Stage 1's port and its security review proceed before that release.
+The operator added one condition when he accepted this: no Orbit switch lands before Orbit 1.0.0 ([design, section 6.3](2_design.md#63-the-stages)). The condition binds the switches only. On 2026-12-19 he ordered the crate side of stages 2 to 4 ported ahead of it, so every port and its security review proceed before that release.
 
-Cost: the crate's first release and all four Orbit switches wait for Orbit 1.0.0, and Orbit keeps its own copy of the code until then.
+Cost: the crate's first release and all four Orbit switches wait for Orbit 1.0.0, and Orbit keeps its own copy of the code until then. A later stage's code can be on `agent-main` before an earlier stage is released, and Orbit's copy can move after a port has read it; the switch's comparison with the recorded commit is what catches that. A release still follows its own stage's green draft switch. What else a release carries is settled at that release.
 
 ## The glob grammar has two definitions, held equal by a test
 
