@@ -29,6 +29,7 @@ cw-sqlite: cw-base cw-fs
 cw-app: cw-base cw-fs
 cw-cli: cw-base cw-app
 cw-mcp: cw-base cw-app
+cw-sandbox: cw-base cw-fs cw-supervise
 '
 
 # crate: the modules its sources must not name (space-separated). Found in a

@@ -1,0 +1,40 @@
+//! Confine a child process: path rules, inherited descriptors and Linux Landlock.
+//!
+//! The crate compiles a confinement and attaches it to a
+//! [`std::process::Command`]. It does not run, wait for or stop the child,
+//! and it does not build the child's environment. It reads no environment
+//! variable and ships no list of system paths: every root arrives as an
+//! argument.
+//!
+//! - [`rule`]: the path glob grammar, an ordered rule list where the last
+//!   match wins, and expansion of rules against the filesystem. Any target.
+//! - [`path`]: the physical location of a path that need not exist, and
+//!   creating a write root there. Unix.
+//! - [`fd`]: handing a child chosen descriptors at fixed numbers. Unix.
+//! - [`landlock`]: grants and the carve-out on every Unix; the ruleset on
+//!   Linux.
+//!
+//! Every failure is a refusal made before the child starts. A right the
+//! kernel cannot hold, or a path that cannot be resolved, is an
+//! [`Error`]; there is no weaker mode.
+//!
+//! The crate uses `libc` in [`fd`] and in the Landlock ruleset, for the
+//! calls a child makes between `fork` and `exec` and for the three Landlock
+//! syscalls.
+
+#![deny(unsafe_code)]
+
+mod error;
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "mapping descriptors into a child between fork and exec needs libc"
+)]
+pub mod fd;
+#[cfg(unix)]
+pub mod landlock;
+#[cfg(unix)]
+pub mod path;
+pub mod rule;
+
+pub use error::{Error, Result, Right};

@@ -1,0 +1,258 @@
+//! The glob grammar, the rule list and rule expansion, through the public API.
+
+#![expect(
+    clippy::expect_used,
+    reason = "fixture setup: a failure in a helper is a broken fixture, not the case under test"
+)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "rule fixture: builds the directory trees, files and links a rule is expanded against"
+)]
+
+use cw_sandbox::Error;
+use cw_sandbox::rule::{Glob, List, Target, expand, expand_each};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// Whether this target matches paths without regard to case.
+const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", windows));
+
+fn glob(rule: &str) -> Glob {
+    Glob::new(rule).expect("the rule translates")
+}
+
+/// A canonical temporary root: on macOS the temporary directory is spelled
+/// through a link.
+fn root() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().canonicalize().expect("canonical root");
+    (temp, path)
+}
+
+fn touch(path: &Path) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+    std::fs::write(path, b"x").expect("write file");
+}
+
+fn rule(root: &Path, tail: &str) -> String {
+    format!("{}/{tail}", root.display())
+}
+
+#[test]
+fn each_operator_translates_to_its_pattern() {
+    for (rule, pattern) in [
+        (".", "^$"),
+        ("/**", "^.*$"),
+        ("**", "^.*$"),
+        ("/a/**", "^/a(?:/.*)?$"),
+        ("**/secrets/**", "^(?:.*/)?secrets(?:/.*)?$"),
+        ("/a/**/b", "^/a/(?:.*/)?b$"),
+        ("/a/*.rs", r"^/a/[^/]*\.rs$"),
+        ("/a/?", "^/a/[^/]$"),
+        ("/a/b+c", r"^/a/b\+c$"),
+        ("/a/**b", "^/a/.*b$"),
+    ] {
+        assert_eq!(glob(rule).pattern(), pattern, "rule `{rule}`");
+    }
+}
+
+#[test]
+fn a_subtree_rule_matches_its_root_and_everything_beneath_it_only() {
+    let subtree = glob("/work/data/**");
+    assert!(subtree.matches(Path::new("/work/data")));
+    assert!(subtree.matches(Path::new("/work/data/a/b.txt")));
+    assert!(!subtree.matches(Path::new("/work/database")));
+    assert!(!subtree.matches(Path::new("/work")));
+}
+
+/// A `*` or `?` in a subtree rule's prefix stays an operator. Escaping the
+/// prefix whole would make `**/secrets/**` match nothing and void a deny.
+#[test]
+fn a_wildcard_in_a_subtree_prefix_is_still_a_wildcard() {
+    let deny = glob("**/secrets/**");
+    assert!(deny.matches(Path::new("/work/secrets")));
+    assert!(deny.matches(Path::new("/work/deep/secrets/key")));
+    assert!(deny.matches_text("secrets/key"));
+    assert!(!deny.matches(Path::new("/work/secrets-old/key")));
+}
+
+#[test]
+fn a_star_and_a_question_mark_stay_inside_one_segment() {
+    let star = glob("/work/*.env");
+    assert!(star.matches(Path::new("/work/prod.env")));
+    assert!(!star.matches(Path::new("/work/nested/prod.env")));
+    let one = glob("/work/file?");
+    assert!(one.matches(Path::new("/work/file1")));
+    assert!(!one.matches(Path::new("/work/file")));
+    assert!(!one.matches(Path::new("/work/file/")));
+}
+
+/// A newline is not a separator: `**` crosses it, and so do `*` and `?`.
+#[test]
+fn a_newline_in_a_name_does_not_end_a_match() {
+    assert!(glob("/work/**").matches_text("/work/a\nb/c"));
+    assert!(glob("/work/*").matches_text("/work/a\nb"));
+    assert!(glob("/work/a?b").matches_text("/work/a\nb"));
+}
+
+#[test]
+fn a_leading_bang_is_not_part_of_the_glob() {
+    assert_eq!(glob("!/work/**").pattern(), glob("/work/**").pattern());
+}
+
+#[test]
+fn case_follows_the_target_filesystem() {
+    assert_eq!(
+        glob("/Work/File").matches(Path::new("/work/file")),
+        CASE_INSENSITIVE
+    );
+}
+
+#[test]
+fn the_last_matching_rule_decides() {
+    let rules = [
+        "/work/**".to_owned(),
+        "!/work/secrets/**".to_owned(),
+        "/work/secrets/public/**".to_owned(),
+        "!**/.env".to_owned(),
+    ];
+    let list = List::compile(&rules).expect("the rules translate");
+
+    assert!(list.allows(Path::new("/work/src/main.rs")));
+    assert!(!list.allows(Path::new("/work/secrets/key")));
+    assert!(list.allows(Path::new("/work/secrets/public/readme")));
+    assert!(!list.allows(Path::new("/work/secrets/public/.env")));
+    assert!(!list.allows(Path::new("/elsewhere")), "no rule matches");
+
+    assert_eq!(
+        list.deciding_rule(Path::new("/work/secrets/key")),
+        Some("!/work/secrets/**")
+    );
+    assert_eq!(list.deciding_rule(Path::new("/elsewhere")), None);
+}
+
+#[test]
+fn a_later_allow_overrides_an_earlier_deny_whatever_their_width() {
+    let rules = ["!/work/a/b/c".to_owned(), "/work/**".to_owned()];
+    let list = List::compile(&rules).expect("the rules translate");
+    assert!(list.allows(Path::new("/work/a/b/c")));
+}
+
+#[test]
+fn a_rule_expands_to_every_existing_match_beneath_its_prefix() {
+    let (_temp, root) = root();
+    touch(&root.join(".env"));
+    touch(&root.join("app/.env"));
+    touch(&root.join("app/deep/.env"));
+    touch(&root.join("app/env.txt"));
+
+    let matches = expand(&[rule(&root, "**/.env")]).expect("expand");
+
+    assert_eq!(
+        matches,
+        BTreeSet::from([
+            root.join(".env"),
+            root.join("app/.env"),
+            root.join("app/deep/.env"),
+        ])
+    );
+}
+
+#[test]
+fn rules_that_share_a_root_are_each_keyed_by_their_own_spelling() {
+    let (_temp, root) = root();
+    touch(&root.join("a.key"));
+    touch(&root.join("b.pem"));
+    let keys = rule(&root, "*.key");
+    let pems = rule(&root, "*.pem");
+    let none = rule(&root, "*.none");
+
+    let matches =
+        expand_each([keys.as_str(), pems.as_str(), keys.as_str(), none.as_str()]).expect("expand");
+
+    assert_eq!(matches.len(), 3, "a repeated rule is expanded once");
+    let entries = |rule: &str| -> Vec<PathBuf> {
+        matches[rule]
+            .iter()
+            .map(|found| found.entry.clone())
+            .collect()
+    };
+    assert_eq!(entries(&keys), [root.join("a.key")]);
+    assert_eq!(entries(&pems), [root.join("b.pem")]);
+    assert!(entries(&none).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_matched_link_resolves_to_its_target() {
+    let (_temp, root) = root();
+    touch(&root.join("real/secret.txt"));
+    std::fs::create_dir(root.join("links")).expect("links dir");
+    std::os::unix::fs::symlink(root.join("real/secret.txt"), root.join("links/alias.txt"))
+        .expect("symlink");
+    let alias = rule(&root, "links/*.txt");
+
+    let matches = expand_each([alias.as_str()]).expect("expand");
+    let found = matches[alias.as_str()].iter().next().expect("one match");
+
+    assert_eq!(found.entry, root.join("links/alias.txt"));
+    assert_eq!(
+        found.target,
+        Target::Resolved(root.join("real/secret.txt")),
+        "the grant or deny must land on the file the link reaches"
+    );
+    assert_eq!(
+        expand(&[alias]).expect("expand"),
+        BTreeSet::from([root.join("real/secret.txt")])
+    );
+}
+
+/// A dangling link is a match with nothing behind it: it resolves to
+/// nothing, and naming the entry itself keeps it covered.
+#[cfg(unix)]
+#[test]
+fn a_matched_dangling_link_is_reported_as_dangling_and_kept_by_its_own_name() {
+    let (_temp, root) = root();
+    std::os::unix::fs::symlink("nowhere", root.join("ghost.env")).expect("symlink");
+    let ghost = rule(&root, "*.env");
+
+    let matches = expand_each([ghost.as_str()]).expect("expand");
+    let found = matches[ghost.as_str()].iter().next().expect("one match");
+
+    assert_eq!(found.target, Target::Dangling(PathBuf::from("nowhere")));
+    assert_eq!(found.target.resolved(), None);
+    assert_eq!(
+        expand(&[ghost]).expect("expand"),
+        BTreeSet::from([root.join("ghost.env")])
+    );
+}
+
+/// A rule spelled through a link still finds what lies behind it: the walk
+/// runs under the physical directory and the rule is matched under its own
+/// spelling as well.
+#[cfg(unix)]
+#[test]
+fn a_rule_spelled_through_a_linked_directory_matches_the_physical_files() {
+    let (_temp, root) = root();
+    touch(&root.join("real/notes.txt"));
+    std::os::unix::fs::symlink(root.join("real"), root.join("alias")).expect("symlink");
+
+    let matches = expand(&[rule(&root, "alias/*.txt")]).expect("expand");
+
+    assert_eq!(matches, BTreeSet::from([root.join("real/notes.txt")]));
+}
+
+#[test]
+fn a_rule_whose_prefix_does_not_exist_yet_expands_from_its_nearest_ancestor() {
+    let (_temp, root) = root();
+    let matches = expand(&[rule(&root, "not/yet/here/*.txt")]).expect("expand");
+    assert!(matches.is_empty());
+}
+
+#[test]
+fn a_relative_rule_with_no_existing_ancestor_is_refused() {
+    let error = expand(&["no-such-directory-here/*.txt".to_owned()])
+        .expect_err("nothing to resolve the rule under");
+    assert!(matches!(error, Error::NoAncestor { .. }), "got {error:?}");
+    assert_eq!(error.kind(), cw_base::Kind::Refused);
+}

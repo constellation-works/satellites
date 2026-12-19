@@ -233,6 +233,27 @@ wire/
 - `wire/` — the protocol and the runtime, kept private: the only folder
   that names the SDK or the runtime.
 
+## `cw-sandbox` — process confinement
+
+Owns the compilation of a confinement and its attachment to a command: path
+rules, inherited descriptors and Linux Landlock. It does not run the child.
+May import `cw-base`, `cw-fs` and `cw-supervise`; it uses `cw-base` today and
+`cw-supervise` in its tests.
+
+```
+error/
+fd/
+landlock/
+path/
+rule/
+```
+
+- `error/` — why a confinement could not be compiled or applied, with its error kinds.
+- `fd/` — handing a child chosen descriptors at fixed numbers. Owns the `pre_exec` hook that maps them.
+- `landlock/` — the ABI check, grants, the carve-out that makes a deny from allows, the boundary and the ruleset. Owns the Landlock syscalls in `landlock/ruleset.rs`, Linux only.
+- `path/` — the physical location of a path that need not exist, and creating a write root there.
+- `rule/` — the path glob grammar, an ordered rule list, and expansion against the filesystem.
+
 ## Standing against the v5 and v6 architecture rules
 
 This is a standing note, not a deviation record. Per Adopting v5 and
@@ -245,7 +266,8 @@ re-pin.
 The crates here are foundation and mechanism kit (R4 and R5), not a layered
 product: `cw-base` holds the shared error and clock with no file,
 environment or process use, and `cw-fs`, `cw-sqlite`, `cw-supervise`,
-`cw-testkit`, `cw-git`, `cw-app`, `cw-cli` and `cw-mcp` hold reusable mechanisms
+`cw-testkit`, `cw-git`, `cw-app`, `cw-cli`, `cw-mcp` and `cw-sandbox` hold reusable
+mechanisms
 with no product domain, operation or composition of their own. The product
 layering rules therefore have no product layer to bind yet: there is no
 domain crate holding records and rules, no application crate holding one
