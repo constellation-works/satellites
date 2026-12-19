@@ -83,6 +83,10 @@ jobs:
       # namespace here, `sandbox-exec` on macOS. A host that cannot start
       # one fails the test here and skips it anywhere else.
       CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
+      # cw-sandbox's Bubblewrap tests run real children under `bwrap`. A
+      # host where its probe fails, with no Bubblewrap or no user
+      # namespace, fails them here and skips them anywhere else.
+      CW_SANDBOX_REQUIRE_BWRAP: "1"
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.
@@ -93,10 +97,20 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
         with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }
-      # The broker tests make a pid namespace without privilege, through a
-      # user namespace, which this image's AppArmor policy refuses by default.
+      # The broker and Bubblewrap tests make namespaces without privilege,
+      # through a user namespace, which this image's AppArmor policy refuses
+      # by default.
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Bubblewrap comes from the image's own distribution archive, like
+      # every other program on the image; the tests print its version. The
+      # probe then decides whether it is usable: it must list the
+      # descriptor binds and run a child.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          /usr/bin/bwrap --version
       - run: make ci
   macos:
     # Native file handling and process behavior differ from Linux.

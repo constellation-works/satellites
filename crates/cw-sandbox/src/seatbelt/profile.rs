@@ -5,10 +5,11 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::filter::{WriteScope, allow_filter, deny_filter, escape, physical_text, text};
+use super::filter::{allow_filter, deny_filter, escape, physical_text, text};
 use super::pin::pins;
 use super::probe::wrapper;
 use crate::error::Result;
+use crate::rule::WriteScope;
 
 /// What a confined process may reach over the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +332,11 @@ impl Profile {
     /// may write it keeps deleting and replacing files there. Everything
     /// else beneath a denied tree, a re-allowed file included, can be
     /// written where a write rule allows and not removed or renamed.
+    ///
+    /// The hold covers a denied tree and what is beneath it, not what is
+    /// above it. A denied tree under a writable directory moves when that
+    /// directory is renamed: pin it with [`Self::pin_denied_ancestors`],
+    /// given a deny rule for the tree.
     ///
     /// # Errors
     ///

@@ -9,6 +9,9 @@
 
 mod create;
 mod physical;
+mod place;
 
+pub(crate) use create::create_private_dir;
 pub use create::create_write_root;
 pub use physical::physical;
+pub(crate) use place::keeps_place;
