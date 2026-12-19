@@ -666,6 +666,39 @@ fn a_read_exclusion_hides_the_file_and_a_read_deny_hides_the_listing_too() {
     output.assert_withheld("LISTED_VAULT");
 }
 
+/// A wildcard exclusion written through a symbolic link names the same
+/// files as one written with the physical path, and withholds them.
+#[test]
+fn a_read_exclusion_written_through_a_link_hides_the_file() {
+    if !kernel_has(MINIMUM_ABI, "the read boundary") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let token = fixture.root.join("app/token.env");
+    let code = fixture.root.join("app/main.rs");
+    write(&token, "TOKEN_SENTINEL");
+    write(&code, "CODE_SENTINEL");
+    let link = fixture.host.join("link");
+    std::os::unix::fs::symlink(&fixture.root, &link).expect("link to the root");
+    let boundary = Boundary {
+        read: vec![fixture.root.clone()],
+        read_exclusions: vec![format!("{}/**/*.env", link.display())],
+        ..Boundary::default()
+    };
+
+    let output = confined(
+        &boundary,
+        READ_ONLY,
+        &[],
+        r#"cat "$TOKEN"; cat "$CODE"; echo DONE"#,
+        &[("TOKEN", &token), ("CODE", &code)],
+    );
+
+    output.assert_returned("DONE");
+    output.assert_returned("CODE_SENTINEL");
+    output.assert_withheld("TOKEN_SENTINEL");
+}
+
 /// Grants are a union, so a caller's extra grant above a denied tree is
 /// carved like a root, or it would hand back what the deny withholds.
 #[test]

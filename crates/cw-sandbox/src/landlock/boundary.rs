@@ -52,10 +52,12 @@ pub struct Boundary {
     /// compiled; a name it matches afterwards is not held, and
     /// [`Notice::ExclusionsHeldAtCompile`] reports that rule.
     ///
-    /// Write a wildcard rule's prefix, the part before its first wildcard,
-    /// as a physical path. It is compared with the roots as written, so a
-    /// rule that reaches a root only through a symbolic link is not
-    /// expanded and withholds nothing, and no notice reports it.
+    /// A wildcard rule is split at the last `/` before its first wildcard.
+    /// The directory before it is resolved to its physical path like every
+    /// other path here, so a rule written through a symbolic link holds,
+    /// and it is then walked as a path: a `*`, `?` or byte that is not
+    /// UTF-8 in the resolved name is itself. Only the rest of the rule is
+    /// matched as a glob, against each path below that directory.
     pub read_exclusions: Vec<String>,
     /// Directories or files the child may also modify. A directory that does
     /// not exist yet is created, owner-only, when the grants are compiled:
@@ -98,9 +100,11 @@ impl Boundary {
     ///
     /// [`crate::Error::Relative`] for a relative path in the boundary or in
     /// `extra`, before anything is created. The errors of
-    /// [`create_write_root`] for a write root, of [`rule::expand`] for a read
-    /// exclusion with a wildcard, and [`crate::Error::Io`] when a directory
-    /// that had to be walked cannot be read.
+    /// [`create_write_root`] for a write root, [`crate::Error::Glob`] and
+    /// [`crate::Error::Unresolved`] for a read exclusion with a wildcard that
+    /// cannot be translated or whose match cannot be resolved, and
+    /// [`crate::Error::Io`] when a directory that had to be walked cannot be
+    /// read.
     pub fn grants(&self, extra: Extra<'_>) -> Result<Compiled> {
         self.require_absolute(extra)?;
         let mut notices = Vec::new();
@@ -286,8 +290,9 @@ fn note_carved_write(
 /// The paths the read exclusions name now: an exact or subtree rule's own
 /// path, present or not, and every existing match of a wildcard rule that
 /// can reach one of `granted`, which is every path the ruleset carves with
-/// this set. A wildcard rule whose literal prefix shares no line of descent
-/// with any of those paths carves nothing, so its tree is not walked.
+/// this set. A wildcard rule whose literal prefix, resolved to its physical
+/// path, shares no line of descent with any of those paths carves nothing,
+/// so its tree is not walked.
 fn read_exclusion_paths<'a>(
     rules: &[String],
     granted: impl IntoIterator<Item = &'a PathBuf>,
@@ -295,19 +300,27 @@ fn read_exclusion_paths<'a>(
 ) -> Result<BTreeSet<PathBuf>> {
     let roots: Vec<PathBuf> = granted.into_iter().map(|root| physical(root)).collect();
     let mut excluded = BTreeSet::new();
+    let mut asked = Vec::new();
     let mut wildcard = Vec::new();
     for rule in rules {
         let body = rule.strip_suffix("/**").unwrap_or(rule);
         if body.contains(['*', '?']) {
-            // `Boundary::grants` refused a relative rule, so `literal` starts
-            // with `/` and the prefix below ends on that byte or a later `/`.
+            // `Boundary::grants` refused a relative rule, so the rule starts
+            // with `/` and there is a `/` before its first wildcard.
             let literal = &rule[..rule.find(['*', '?']).unwrap_or(rule.len())];
-            let prefix = Path::new(&literal[..literal.rfind('/').unwrap_or(0).max(1)]);
+            let slash = literal.rfind('/').unwrap_or(0);
+            // The roots are physical, so the rule's directory is resolved
+            // too: a rule written through a symbolic link names the same
+            // tree. From here the directory is a path, never glob text
+            // again, so its name cannot be reread as a wildcard and keeps
+            // every byte. Only the tail is matched as a glob.
+            let directory = physical(Path::new(if slash == 0 { "/" } else { &rule[..slash] }));
             if roots
                 .iter()
-                .any(|root| root.starts_with(prefix) || prefix.starts_with(root))
+                .any(|root| root.starts_with(&directory) || directory.starts_with(root))
             {
-                wildcard.push(rule.clone());
+                wildcard.push((directory, rule[slash..].to_owned()));
+                asked.push(rule.clone());
             }
         } else {
             excluded.insert(physical(Path::new(body)));
@@ -316,8 +329,9 @@ fn read_exclusion_paths<'a>(
     if wildcard.is_empty() {
         return Ok(excluded);
     }
-    excluded.extend(rule::expand(&wildcard)?);
-    notices.push(Notice::ExclusionsHeldAtCompile { rules: wildcard });
+    excluded.extend(rule::expand_beneath(&wildcard)?);
+    // The notice names each rule as the caller wrote it.
+    notices.push(Notice::ExclusionsHeldAtCompile { rules: asked });
     Ok(excluded)
 }
 

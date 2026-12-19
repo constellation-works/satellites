@@ -69,7 +69,10 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   ancestor at all, so it cannot be listed either. A read exclusion keeps its directory
   listable. Both are carved out of the boundary's roots and of the caller's `carved`
   grants. A write root at or above a restriction stays writable there and is not
-  readable there.
+  readable there. A deny, an exact exclusion and the directory of a wildcard
+  exclusion are each resolved to their physical path first, so a restriction written
+  through a symbolic link holds. That directory is then walked as a path, so a
+  wildcard character or a byte that is not UTF-8 in its resolved name is itself.
 - **A named path must exist when the ruleset opens it.** Only a grant found by
   walking a directory may vanish before then; it is skipped and listed by
   `Ruleset::vanished`.
@@ -87,10 +90,10 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   the grants are compiled. A name it matches that is created later is not withheld,
   and `Notice::ExclusionsHeldAtCompile` names the rule. An exact rule or a
   `<path>/**` rule holds for later names too.
-- A wildcard read exclusion is compared with the roots as it is written. Write its
-  prefix, the part before the first wildcard, as a physical path: a rule that reaches a
-  root only through a symbolic link is not expanded and withholds nothing, with no
-  notice. Pass the rule through `path::physical` first if its spelling is not yours.
+- A glob is matched against a path written as text, with a backslash read as `/` and
+  a byte that is not UTF-8 read as the replacement character. A file whose own name
+  holds one can fall outside a rule a reader would expect to cover it: `*.env` does
+  not match a file named `a\b.env`.
 - Write rights cannot be taken back beneath a write root: a read deny inside one
   stops reads, not writes.
 - A scope without `confine_writes` leaves writes to the kernel's default, and one
