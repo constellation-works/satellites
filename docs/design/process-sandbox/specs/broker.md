@@ -15,7 +15,7 @@ A confined child sometimes needs something only the host may do: a call that nee
 | the request size cap, the timeouts and the concurrency bounds | the handler that performs a request |
 | peer authentication against the anchor | what an authenticated peer may ask for |
 | which connections are closed without an answer, and which two are answered with a refusal | the bytes of those two refusals, and whether a closed connection is logged |
-| the client transport: connect, one exchange, the server-identity check, and where an exchange failed | what each failure means to its own audit, and the variable that carries the socket path to the child |
+| the client transport: connect, one exchange, the server-identity check, and where an exchange failed | parsing the response, deciding from it which side's audit owns a failure, and the variable that carries the socket path to the child |
 
 The crate reads no body and writes none. Orbit's wire format therefore does not change: Orbit's handler still receives the JSON it defined and still renders `plugin_broker_invalid_request` for a body it cannot parse (`server.rs:377–384`), and it renders `plugin_broker_busy` and `plugin_broker_request_too_large` from the two refusals the crate reports.
 
@@ -100,7 +100,7 @@ pub struct Timing {
     pub response_cap: u32,
 }
 
-/// Where an exchange failed, so the caller can attribute it.
+/// Where an exchange failed. It does not say whether the server dispatched the request.
 pub enum ExchangeError { Connect(io::Error), ServerIdentity(io::Error), DeadlineSpent, Send { send: io::Error, read: io::Error }, Read(io::Error), ResponseTooLarge { declared: u32 } }
 ```
 
@@ -108,7 +108,7 @@ pub enum ExchangeError { Connect(io::Error), ServerIdentity(io::Error), Deadline
 
 - **Two outcomes, not one.** `Refusal` is answered and `Closed` is not. Merging them would either answer an unauthenticated peer or silence a busy one.
 - **Two timings, not one.** Orbit's ordinary call uses a per-operation timeout of 310 s with no total bound; only a call that carries its own deadline bounds the whole exchange, with a connect that retries until that deadline (`client.rs:165–205`, `:333–336`). A single mandatory total deadline would change the ordinary call.
-- **The failure stage is reported.** Orbit attributes a failure before dispatch to the caller's audit and one after to the broker's (`client.rs:315–322`). That attribution stays in Orbit; the crate tells it which stage failed.
+- **The crate reports what the client could read, not who owns the failure.** Orbit sends a failure to the caller's audit whenever the client has no usable answer (a failed connect, identity check, send or read, an oversized or unparseable response, a missing field) and whenever the answer carries one of the listener's own codes. Only a well-formed error from a dispatched call goes to the broker's audit (`client.rs:226–276`, `:314–325`). A send that succeeded does not show that the server dispatched, so the stage of a transport failure cannot decide ownership. The crate returns the response bytes or the stage that failed, and Orbit decides from the response it parses.
 
 ## 5. Guarantees
 
