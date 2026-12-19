@@ -1,6 +1,8 @@
-//! Every control character is escaped on the wire: the SDK writes DEL and the
-//! C1 controls raw, and the server writes them as `\u00XX` instead. The
-//! frames still parse and the values read back as they were.
+//! Every character a frame must not hold raw is escaped on the wire: the SDK
+//! writes DEL, the C1 controls, the line and paragraph separators and the
+//! bidirectional formatting characters raw, and the server writes them as
+//! `\uXXXX` instead. The frames still parse and the values read back as they
+//! were.
 
 use cw_app::{Origin, Runtime};
 use cw_base::{Error, Kind};
@@ -12,6 +14,13 @@ use serde_json::{Value, json};
 /// each end of the range, one beyond ASCII and a control `serde_json`
 /// already escapes.
 const CONTROLS: &str = "a\u{7f}b\u{80}c\u{85}d\u{9f}e\u{7e}\u{a0}é\u{1b}";
+
+/// Each of the fourteen separators and bidirectional formatting characters,
+/// between ordinary text, then a zero-width joiner and non-ASCII text, which
+/// stay as they are.
+const SEPARATORS: &str = "a\u{2028}b\u{2029}c\u{61c}d\u{200e}e\u{200f}f\u{202a}\
+                          g\u{202b}h\u{202c}i\u{202d}j\u{202e}k\u{2066}l\u{2067}m\u{2068}\
+                          n\u{2069}o\u{200d}é漢";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -57,18 +66,43 @@ fn call(harness: &mut Harness, tool: &str, text: &str) -> TestResult<(String, Va
     Ok((line, value))
 }
 
+/// Whether a frame must not hold `character` raw: DEL, the C1 controls, the
+/// line and paragraph separators and the bidirectional formatting characters.
+fn must_escape(character: char) -> bool {
+    matches!(
+        character,
+        '\u{7f}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Nothing in `line` is left raw but the ASCII a JSON encoder keeps.
 fn assert_escaped(line: &str) {
-    assert!(
-        !line.contains(|character: char| matches!(character, '\u{7f}'..='\u{9f}')),
-        "{line:?}"
-    );
+    assert!(!line.chars().any(must_escape), "{line:?}");
     for escape in ["\\u007f", "\\u0080", "\\u0085", "\\u009f"] {
         assert!(line.contains(escape), "{escape} in {line:?}");
     }
     // serde_json's own escape for ESC, a neighbour on each side, and é.
     assert!(line.contains("\\u001b"), "{line:?}");
     assert!(line.contains("\u{7e}\u{a0}é"), "{line:?}");
+}
+
+/// Each separator and bidirectional mark in `line` is an escape, and the
+/// text around them, including the zero-width joiner, is as it was.
+fn assert_separators_escaped(line: &str) {
+    assert!(!line.chars().any(must_escape), "{line:?}");
+    let escapes = [
+        "\\u2028", "\\u2029", "\\u061c", "\\u200e", "\\u200f", "\\u202a", "\\u202b", "\\u202c",
+        "\\u202d", "\\u202e", "\\u2066", "\\u2067", "\\u2068", "\\u2069",
+    ];
+    for escape in escapes {
+        assert!(line.contains(escape), "{escape} in {line:?}");
+    }
+    assert!(line.contains("o\u{200d}é漢"), "{line:?}");
 }
 
 #[test]
@@ -102,10 +136,40 @@ fn an_error_message_reaches_the_client_with_the_controls_escaped() -> TestResult
 }
 
 #[test]
+fn a_tool_result_reaches_the_client_with_the_separators_and_bidi_marks_escaped() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut harness = started(root.path())?;
+    let (line, reply) = call(&mut harness, "echo", SEPARATORS)?;
+    assert_separators_escaped(&line);
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({ "text": SEPARATORS }),
+        "{line}"
+    );
+    harness.close()??;
+    Ok(())
+}
+
+#[test]
+fn an_error_message_reaches_the_client_with_the_separators_and_bidi_marks_escaped() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let mut harness = started(root.path())?;
+    let (line, reply) = call(&mut harness, "reject", SEPARATORS)?;
+    assert_separators_escaped(&line);
+    assert_eq!(reply["result"]["isError"], true, "{line}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["message"], SEPARATORS,
+        "{line}"
+    );
+    harness.close()??;
+    Ok(())
+}
+
+#[test]
 fn a_frame_without_such_characters_is_written_as_the_sdk_writes_it() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut harness = started(root.path())?;
-    let text = "tab\t line\n esc\u{1b} quote\" back\\ é \u{a0} \u{2028}";
+    let text = "tab\t line\n esc\u{1b} quote\" back\\ é \u{a0} \u{200d}";
     let (line, reply) = call(&mut harness, "echo", text)?;
     assert_eq!(
         reply["result"]["structuredContent"],
@@ -116,7 +180,7 @@ fn a_frame_without_such_characters_is_written_as_the_sdk_writes_it() -> TestResu
         line.contains(r#"tab\t line\n esc\u001b quote\" back\\ é"#),
         "{line}"
     );
-    assert!(line.contains("é \u{a0} \u{2028}"), "{line}");
+    assert!(line.contains("é \u{a0} \u{200d}"), "{line}");
     harness.close()??;
     Ok(())
 }

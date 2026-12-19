@@ -47,8 +47,8 @@ where
 }
 
 /// Serve `server` on one connection until its input closes. What it writes
-/// has every control character escaped: the SDK leaves DEL and the C1
-/// controls raw.
+/// has every control character, line separator and bidirectional mark
+/// escaped: the SDK leaves DEL, the C1 controls and those characters raw.
 ///
 /// Input closed before the handshake ends is a clean end too: the client
 /// went away and there is nothing to answer.
