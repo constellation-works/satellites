@@ -21,6 +21,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 cw-git = { path = ".", features = ["test-support"] }
+rustix.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
