@@ -219,7 +219,7 @@ fn match_target(candidate: &Path) -> Result<Target> {
 /// wildcard, cut back to the last `/` before it. A rule with no wildcard is
 /// its own prefix. A leading `!` is not part of the rule's path, as in
 /// [`Glob::new`].
-fn static_prefix(rule: &str) -> PathBuf {
+pub(crate) fn static_prefix(rule: &str) -> PathBuf {
     let rule = rule.strip_prefix('!').unwrap_or(rule);
     let wildcard = rule.find(['*', '?']).unwrap_or(rule.len());
     let literal = &rule[..wildcard];
@@ -276,7 +276,7 @@ fn walk_children(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn canonical_existing(path: &Path, what: &'static str) -> Result<PathBuf> {
+pub(crate) fn canonical_existing(path: &Path, what: &'static str) -> Result<PathBuf> {
     path.canonicalize().map_err(|error| Error::Unresolved {
         what,
         path: path.to_path_buf(),

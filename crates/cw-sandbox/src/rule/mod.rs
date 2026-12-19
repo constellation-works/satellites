@@ -6,8 +6,12 @@
 mod expand;
 mod glob;
 mod list;
+mod scope;
 
 pub(crate) use expand::expand_beneath;
 pub use expand::{Match, Matches, Target, expand, expand_each};
+#[cfg(unix)]
+pub(crate) use expand::{canonical_existing, static_prefix};
 pub use glob::Glob;
 pub use list::List;
+pub use scope::WriteScope;
