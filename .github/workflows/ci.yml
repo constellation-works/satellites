@@ -75,6 +75,10 @@ jobs:
       # In CI a missing docs/standards/ vendor is a failure, not a warning.
       # (GitHub also sets CI=true, which makes a missing gate tool fail.)
       STANDARDS_STRICT: "1"
+      # cw-sandbox's enforcement tests run real confined children. Here a
+      # kernel without the Landlock ABI a test needs fails it; anywhere else
+      # the test prints a SKIP line and passes (STD-04 R8, R10).
+      CW_SANDBOX_REQUIRE_LANDLOCK: "1"
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.

@@ -232,6 +232,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-sandbox"
+version = "0.1.0"
+dependencies = [
+ "cw-base",
+ "cw-supervise",
+ "libc",
+ "regex",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "cw-sqlite"
 version = "0.1.1"
 dependencies = [
@@ -664,6 +676,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

@@ -28,6 +28,8 @@ clap = { version = "4.6", default-features = false, features = ["std", "help", "
 clap_complete = "4.6"
 getrandom = "0.4"
 libc = "0.2"
+# cw-sandbox translates path globs with it, with default features, as the rules it ports do.
+regex = "1.13"
 # cw-mcp's MCP SDK and its private runtime. Neither appears in a public signature.
 rmcp = { version = "3.9", default-features = false, features = ["client", "server", "transport-io"] }
 # cw-sqlite builds its own SQLite and re-exports rusqlite, so a project names one version.
