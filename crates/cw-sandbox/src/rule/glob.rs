@@ -5,16 +5,28 @@
 //! is not `/`, and every other character is itself. A rule ending in `/**`
 //! matches its prefix and everything beneath it; `.` matches the empty path.
 //!
-//! A path is matched as the text of its name. `/` is the only separator: a
-//! backslash in a name is a character of that name. Bytes that are not
-//! UTF-8 are read as the replacement character, U+FFFD, so a wildcard covers
-//! a name that holds them and no rule spells such a name exactly.
+//! A path is matched character by character. `/` is the only separator: a
+//! backslash in a name is a character of that name. A byte that is not part
+//! of UTF-8 text counts as one character that no rule can spell, so `*`,
+//! `?` and `**` cover it and no literal does: a name that is not UTF-8 is
+//! never taken for a name that is.
 
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
 use std::path::Path;
 
 use crate::error::{Error, Result};
+
+/// The pattern for a NUL written in a rule: it matches nothing.
+const NEVER: &str = r"[^\s\S]";
+
+/// What one byte that is not UTF-8 text is matched as.
+///
+/// No path holds a NUL, so no real name reads as this, and a NUL written in
+/// a rule matches nothing, so no rule spells it. Only a wildcard matches
+/// it. The replacement character would not do: U+FFFD is a character a file
+/// can be named with and a rule can hold.
+const NOT_TEXT: char = '\0';
 
 /// One compiled path glob.
 #[derive(Debug, Clone)]
@@ -43,16 +55,17 @@ impl Glob {
 
     /// Whether the glob matches `path`.
     ///
-    /// The path is matched as text, with `/` as the only separator. A
-    /// backslash is a character of a name. Bytes that are not UTF-8 are
-    /// read as U+FFFD, which `*`, `?` and `**` match like any other
-    /// character.
+    /// `/` is the only separator, and a backslash is a character of a
+    /// name. `?` matches one character, however many bytes encode it. A
+    /// byte that is not part of UTF-8 text counts as one character: `*`,
+    /// `?` and `**` match it, and nothing written in a rule does.
     #[must_use]
     pub fn matches(&self, path: &Path) -> bool {
         self.regex.is_match(&render(path))
     }
 
-    /// Whether the glob matches `path`, taken as text.
+    /// Whether the glob matches `path`, taken as text. A NUL in the text
+    /// is matched as a byte that is not UTF-8 is: by a wildcard only.
     #[must_use]
     pub fn matches_text(&self, path: &str) -> bool {
         self.regex.is_match(path)
@@ -69,12 +82,25 @@ impl Glob {
 /// `path` as the text a glob is matched against.
 ///
 /// On the hosts this crate confines, Linux and macOS, `/` is the only
-/// separator and a backslash is an ordinary byte of a name, so the text is
-/// the path itself. Reading a backslash as `/` there would split one name
-/// into two segments, and a rule such as `*.env` would then miss a file
-/// named `a\b.env`. Only Windows, where it is the separator, has it read so.
+/// separator and a backslash is an ordinary byte of a name. Reading it as
+/// `/` there would split one name into two segments, and a rule such as
+/// `*.env` would then miss a file named `a\b.env`. Only Windows, where it is
+/// the separator, has it read so.
+///
+/// Each byte that is not part of UTF-8 text becomes one [`NOT_TEXT`].
 pub(crate) fn render(path: &Path) -> Cow<'_, str> {
-    let text = path.to_string_lossy();
+    let text = match path.to_str() {
+        Some(text) => Cow::Borrowed(text),
+        None => {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            let mut text = String::with_capacity(bytes.len());
+            for chunk in bytes.utf8_chunks() {
+                text.push_str(chunk.valid());
+                text.extend(chunk.invalid().iter().map(|_byte| NOT_TEXT));
+            }
+            Cow::Owned(text)
+        }
+    };
     if cfg!(windows) {
         Cow::Owned(text.replace('\\', "/"))
     } else {
@@ -103,8 +129,8 @@ fn compile(rule: &str) -> Result<Regex, regex::Error> {
 }
 
 /// Translate a glob into an unanchored pattern body: the segment-aware
-/// operators (`**/`, `**`, `*`, `?`) are honoured and every other character
-/// is escaped.
+/// operators (`**/`, `**`, `*`, `?`) are honoured, a NUL matches nothing and
+/// every other character is escaped.
 fn translate_body(rule: &str) -> String {
     let chars: Vec<char> = rule.chars().collect();
     let mut index = 0usize;
@@ -128,6 +154,15 @@ fn translate_body(rule: &str) -> String {
 
         if chars[index] == '?' {
             pattern.push_str("[^/]");
+            index += 1;
+            continue;
+        }
+
+        if chars[index] == NOT_TEXT {
+            // A path is matched with one NUL for each byte that is not
+            // UTF-8. Written in a rule it must not match those: the rule
+            // would name every such byte at once, and no path holds a NUL.
+            pattern.push_str(NEVER);
             index += 1;
             continue;
         }

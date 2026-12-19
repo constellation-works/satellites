@@ -73,6 +73,10 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   exclusion are each resolved to their physical path first, so a restriction written
   through a symbolic link holds. That directory is then walked as a path, so a
   wildcard character or a byte that is not UTF-8 in its resolved name is itself.
+- **A name is matched as itself.** `/` is the only separator: a backslash is a
+  character of a name. `?` is one character, however many bytes encode it. A name
+  that is not UTF-8 is never taken for one that is, the name spelled with the
+  replacement character U+FFFD included.
 - **A named path must exist when the ruleset opens it.** Only a grant found by
   walking a directory may vanish before then; it is skipped and listed by
   `Ruleset::vanished`.
@@ -90,11 +94,10 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
   the grants are compiled. A name it matches that is created later is not withheld,
   and `Notice::ExclusionsHeldAtCompile` names the rule. An exact rule or a
   `<path>/**` rule holds for later names too.
-- A rule cannot spell a name that is not UTF-8. A glob is matched against a path as
-  text, with bytes that are not UTF-8 read as the replacement character, U+FFFD. A
-  wildcard covers such a name, so `*.env` withholds it. A rule without one matches
-  it only if the rule itself holds U+FFFD, and then it also matches a file really
-  named with that character.
+- A rule cannot spell a name that is not UTF-8, so only a wildcard covers one:
+  `*.env` withholds it and no exact rule does. In a match each byte that is not part
+  of UTF-8 text counts as one character, which `*`, `?` and `**` match and nothing
+  written in a rule does.
 - Write rights cannot be taken back beneath a write root: a read deny inside one
   stops reads, not writes.
 - A scope without `confine_writes` leaves writes to the kernel's default, and one
