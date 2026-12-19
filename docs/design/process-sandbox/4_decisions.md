@@ -6,12 +6,12 @@ updated_date: 2026-12-19
 status: Draft
 feature: process-sandbox
 doc_role: decisions
-summary: The choices behind the cw-sandbox port - that it is a port, where the line with Orbit falls, what the crate ships, how it is released and pinned, and what happens to the earlier proposal and task.
+summary: The choices behind the cw-sandbox port - that it is a port, where the line with Orbit falls, what the crate ships, how it is released and pinned, and what happens to the earlier proposal.
 ---
 
 # cw-sandbox — Decisions
 
-Nothing here is approved yet. Three entries follow from the operator's order of 2026-12-19 and are written as proposed. Four are marked **open**: each is a choice for the operator, with one recommendation. The [design](2_design.md) is written as if every recommendation is accepted, and says where it would change if one is not.
+Nothing here is approved yet. Two entries follow from the operator's order of 2026-12-19 and are written as proposed. Four are marked **open**: each is a choice for the operator, with one recommendation. The [design](2_design.md) is written as if every recommendation is accepted, and says where it would change if one is not.
 
 ## The crate is a port of Orbit's code, not a new design
 
@@ -63,7 +63,9 @@ The two compilers are where mechanism and policy are woven together. `compile_pl
 
 ### Consequence of the recommendation
 
-A second adopter assembles its own profile from clauses, with the crate's example as a starting point, and does not get a single call that does it all. Cost: the assembly, roughly 1,000 lines by estimate, stays in Orbit, and a reader follows a profile across two repositories.
+A second adopter assembles its own profile from clauses, with the crate's example as a starting point, and does not get a single call that does it all. A clause can be no larger than the run of generic output between two of Orbit's own lines, so the writers have more and smaller clauses than a crate designed alone would ([design, section 3.2](2_design.md#32-writers)).
+
+Cost: the assembly, roughly 1,000 lines by estimate, stays in Orbit, and a reader follows a profile across two repositories.
 
 ## The broker is a module of this crate
 
@@ -116,14 +118,14 @@ A release is the operator's act and cannot be undone. Kit adopters pin exact cra
 
 ### Options
 
-- **Per stage, proved first (recommended).** Orbit's switch is opened as a draft pinned to the candidate commit by git revision, with the source allowed on that branch only. When Orbit's gates pass and both reviews are in, the operator publishes that commit, and the draft is re-pinned to the version and lands. Four releases, `0.1.0` to `0.4.0`.
+- **Per stage, proved first (recommended).** Orbit's switch is opened as a draft pinned to the candidate commit by git revision, with the source allowed on that branch only. When Orbit's gates pass and both reviews are in, the operator publishes that commit. The draft is re-pinned to the version, the gates are run again on the published build, and it lands. Four releases, `0.1.0` to `0.4.0`.
 - **One release at the end.** The crate is finished on `agent-main` and Orbit switches in one change. One release act, and one very large switch on the code every agent run depends on.
 - **Two releases**: Landlock with the broker, then both compilers. Half the release acts, and each carries two trust-boundary changes.
 - **Land git pins.** Orbit's `agent-main` depends on a git revision between releases. No waiting on a release, and it needs a standing exception in `deny.toml` and breaks the rule every other adopter follows.
 
 ### Consequence of the recommendation
 
-Cost: four release acts from the operator, and each stage waits on one between its reviews and its landing.
+Cost: four release acts from the operator, each stage waits on one between its reviews and its landing, and Orbit's gates run twice per stage.
 
 ## The glob grammar has two definitions, held equal by a test
 
@@ -145,26 +147,9 @@ The rule clauses must parse a rule: find its literal prefix, tell a subtree from
 
 Cost: a grammar change must be made twice, in two repositories, and the parity test is red between the two.
 
-## ORB-18147 is superseded by the staged tasks
-
-**Status:** proposed
-**Principles:** CP-3: one set of tasks describes the port.
-
-### Context
-
-ORB-18147, in `someday`, asked for the sandbox core as one crate build, read at an older Orbit commit, with supervision in scope. A later comment on it moved supervision to `cw-supervise`. It did not cover the broker, and one task cannot hold four releases.
-
-### Decision
-
-The tasks in the [design, section 6.3](2_design.md#63-tasks-to-file-in-order) replace it. It is closed as superseded by the last of them, once the first has been filed, with a pointer to this folder. Its two requirements carry over unchanged: port, do not redesign, and prove it with byte-identical goldens. The alternative is to rescope it as the stage 1 task, which keeps one old id and leaves its description contradicting its scope.
-
-### Consequences
-
-- Cost: readers who reach the port through ORB-18147 or the archived ORB-18146 follow one more pointer.
-
 ## Task References
 
 - ORB-38893: the epic for the port.
 - ORB-38894: writes this design.
-- ORB-18147: the earlier port task, superseded.
+- ORB-18147: the earlier port task, which set the method the first entry keeps. Its closure is in the [design, section 6.4](2_design.md#64-tasks-to-file-in-order).
 - ORB-18146: its archived Orbit-side counterpart, which asked for the switch proved by goldens.

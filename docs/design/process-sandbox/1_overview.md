@@ -6,7 +6,7 @@ updated_date: 2026-12-19
 status: Draft
 feature: process-sandbox
 doc_role: overview
-stage: proposed
+stage: designing
 next: The operator approves the port design and decides the four open entries (ORB-38894).
 summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
@@ -29,7 +29,7 @@ Orbit confines children with three OS mechanisms and lets a confined child reach
 | Build profiles | `crates/orbit-exec/src/build_sandbox/` | 2,542 | deny-by-default profiles for plugin builds and scripts, on the two backends above |
 | Broker | `crates/orbit-runtime/src/host/plugin/broker/` | 2,172 | a per-run Unix socket whose server authenticates each peer against the sandbox it started |
 
-Under Orbit's policy sits code any tool that runs an untrusted child needs and that is costly to get right: three Landlock syscalls with no libc wrapper, a deny made from allows because Landlock has none, wrappers trusted only at absolute paths, a probe that applies a sandbox instead of looking for a binary, SBPL text that must be escaped, and a socket that proves who is calling by asking the kernel. Today that code can only be used from inside Orbit.
+Under Orbit's policy sits code any tool that runs an untrusted child needs and that is costly to get right: three Landlock syscalls with no libc wrapper, a deny made from allows because Landlock has none, wrappers trusted only at absolute paths, wrapper probes that apply a sandbox instead of looking for a binary, SBPL text that must be escaped, and a socket that proves who is calling by asking the kernel. Today that code can only be used from inside Orbit.
 
 The earlier task for this, ORB-18147, set the method the design keeps: port the code, do not redesign it, and let Orbit's own goldens prove nothing changed.
 
@@ -38,7 +38,7 @@ The earlier task for this, ORB-18147, set the method the design keeps: port the 
 - **Clause.** One unit of a sandbox artifact: a Landlock path grant, a group of `bwrap` arguments, a group of SBPL lines. The crate owns every clause; the caller chooses which clauses and in what order.
 - **Writer.** The crate type that collects clauses into one artifact and turns a `std::process::Command` into a confined one: a Landlock ruleset, a Bubblewrap plan, a Seatbelt profile.
 - **Rule list.** An ordered list of absolute path globs, each optionally negated with `!`, where the last match wins. It is the grammar Orbit's resolved `fsProfile` already uses, so Orbit's lists pass through unchanged.
-- **Probe.** A check that applies a trivial sandbox on this host. A backend that is installed but cannot confine counts as unavailable.
+- **Probe.** A check of whether a backend can confine on this host. For the two wrappers it applies a trivial sandbox, so one that is installed but cannot confine counts as unavailable. For Landlock it is the kernel's ABI number, and a right that number cannot hold is refused.
 - **Broker.** A server on a per-run Unix socket that hands a request to the caller's handler only after the kernel confirms the peer runs inside the sandbox the server was anchored to.
 - **Anchor.** What the broker compares a peer against: on Linux the sandbox's pid namespace, on macOS the `sandbox-exec` process the caller spawned.
 - **Candidate.** The `agent-main` commit a stage proposes to release. Orbit's switch is proved against it before the operator publishes it.
@@ -65,4 +65,4 @@ Orbit, stage by stage. It takes no `cw-*` crate today, so stage 1 is also its fi
 
 - ORB-38893: the epic for the port.
 - ORB-38894: writes this design.
-- ORB-18147: the earlier port task, superseded by the staged tasks in the design.
+- ORB-18147: the earlier port task, closed as superseded when the first staged task is filed ([design, section 6.4](2_design.md#64-tasks-to-file-in-order)).
