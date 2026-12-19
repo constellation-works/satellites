@@ -1,4 +1,5 @@
-//! Confine a child process: path rules, inherited descriptors, Linux Landlock and a call broker.
+//! Confine a child process: path rules, inherited descriptors, Linux
+//! Landlock, macOS Seatbelt and a call broker.
 //!
 //! The crate compiles a confinement and attaches it to a
 //! [`std::process::Command`]. It does not run, wait for or stop the child,
@@ -13,6 +14,9 @@
 //! - [`fd`]: handing a child chosen descriptors at fixed numbers. Unix.
 //! - [`landlock`]: grants and the carve-out on every Unix; the ruleset on
 //!   Linux.
+//! - [`seatbelt`]: a macOS Seatbelt profile written clause by clause, the
+//!   trial that says whether one can be applied, and the command that runs
+//!   a program under it. Unix to write a profile; macOS to run under one.
 //! - [`process`]: what names a process for its whole life, and its parent.
 //!   Unix; it answers on Linux and macOS.
 //! - [`broker`]: a per-run socket on which a host serves calls to its
@@ -26,8 +30,9 @@
 //!
 //! The crate uses `libc` in [`fd`] and in the Landlock ruleset, for the
 //! calls a child makes between `fork` and `exec` and for the three Landlock
-//! syscalls, and in [`process`] and [`broker`], to read a process's
-//! identity and a socket peer's credentials.
+//! syscalls, in [`process`] and [`broker`], to read a process's identity
+//! and a socket peer's credentials, and in the Seatbelt probe, to ask the
+//! kernel whether this process is already sandboxed.
 
 #![deny(unsafe_code)]
 
@@ -47,5 +52,7 @@ pub mod path;
 #[cfg(unix)]
 pub mod process;
 pub mod rule;
+#[cfg(unix)]
+pub mod seatbelt;
 
 pub use error::{Error, Result, Right};

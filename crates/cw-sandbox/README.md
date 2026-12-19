@@ -5,8 +5,8 @@ Confine a child process. The crate compiles a confinement and attaches it to a
 own runner. It reads no environment variable and ships no list of system paths:
 every root arrives as an argument.
 
-This release holds the path rules, the descriptor hand-off, Linux Landlock and the
-call broker. Bubblewrap and Seatbelt follow, by the plan in the
+This release holds the path rules, the descriptor hand-off, Linux Landlock, macOS
+Seatbelt and the call broker. Bubblewrap follows, by the plan in the
 [design](../../docs/design/process-sandbox/1_overview.md).
 
 ```rust,no_run
@@ -45,8 +45,55 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `path` | Unix | `physical`, where a path that need not exist physically lies; `create_write_root`, which creates a directory there |
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset`, `Guard` and `tcp_connect_only` |
+| `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `WriteScope`; `probe`, `probe_fresh` and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
 | `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
 | `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
+
+## Seatbelt
+
+On macOS a child is confined by a profile, text that `sandbox-exec` hands to the
+kernel. The last clause that matches an operation decides it, so the order of the
+clauses is the policy. `Profile` appends each clause where the profile now ends and
+moves nothing, and a caller writes its own lines between them with `raw`.
+
+```rust,no_run
+# use cw_sandbox::seatbelt::{self, Network, Profile, WriteScope};
+# fn confine(
+#     read: &[String],
+#     modify: &[String],
+#     scope: &WriteScope<'_>,
+#     scratch: &[std::path::PathBuf],
+#     own_clauses: &str,
+# ) -> Result<std::process::Command, Box<dyn std::error::Error>> {
+// A trial, not a file check: a process already inside a Seatbelt sandbox
+// cannot apply another profile.
+if !seatbelt::probe().available() {
+    return Err("Seatbelt cannot confine a child here".into());
+}
+let mut profile = Profile::deny_default();
+// 1. The write rules, in rule order. A rule listed in `scope` is refused
+//    if a link would take it somewhere else.
+profile.write_rules(modify, Some(scope))?;
+// 2. A write deny on each writable directory above a denied path, so that
+//    no directory holding one can be renamed aside and back.
+let unlisted = profile.pin_denied_ancestors(read, modify, scratch)?;
+// 3. The caller's own clauses, a re-allow for one program among them.
+profile.raw(own_clauses);
+// 4. The read denies, last: they outrank every allow above them.
+profile.read_denies(read)?;
+profile.network(Network::Loopback);
+// The wrapper, with the profile inline and an empty environment. Add the
+// environment, the working directory and the streams, then spawn it.
+let command = profile.confine("/usr/bin/env", ["true"])?;
+# let _ = unlisted;
+# Ok(command)
+# }
+```
+
+A rule is an absolute path glob, and one with a leading `!` denies. A rule with no
+wildcard, or with one trailing `/**`, becomes `(subpath ...)`; any other becomes a
+regex over the whole path that ignores the case of ASCII letters. `mask_subpaths`,
+`mask_files` and `read_boundary` take paths, not rules.
 
 ## The broker
 
@@ -129,8 +176,38 @@ peer may ask for and what the two answered refusals say are the handler's.
   `exec` with `no_new_privs` set, so everything it spawns inherits it.
 - **Deterministic and quiet.** The same inputs on the same filesystem give the same
   grants. The crate does not log: what a caller may want to log is returned, as
-  `Compiled::notices`, `Ruleset::vanished` and the broker's `Sweep`, or handed to
+  `Compiled::notices`, `Ruleset::vanished`, the broker's `Sweep` and the
+  directories `Profile::pin_denied_ancestors` could not list, or handed to
   `Handler::closed`.
+
+Seatbelt's:
+
+- **`sandbox-exec` comes from one place.** `/usr/bin/sandbox-exec`, looked up again
+  when the command is built and not only at the probe. `PATH` is never read. Its
+  options end at `--`, so a program whose name starts with `-` is a program.
+- **Every path the crate writes is physical and escaped.** A rule's literal part and
+  every path argument is resolved through its links first, because the kernel
+  compares physical paths: a deny written through a link holds. A `"` and a `\` are
+  escaped, and no other character ends a string, a newline included.
+- **A path that cannot be written exactly is refused.** A relative rule or path and a
+  physical path that is not UTF-8 are errors. Nothing is appended by a call that
+  fails.
+- **The order is the caller's.** Each call appends where the profile ends. A read
+  deny placed after a caller's re-allow still denies.
+- **A scoped write rule keeps its place.** A rule listed in a `WriteScope` is granted
+  only if its literal part is its own physical path and lies under the scope's root.
+  A link in the way, a dangling one included, a different spelling and a `..` are
+  refused with `Error::Scope`.
+- **What holds a denied path cannot be moved.** Each writable directory above a path
+  that a read or a write rule denies gets a write deny on itself alone. For a glob
+  deny the matches that exist are found, and the directories above each are pinned.
+  Directories that could not be listed are returned, not skipped in silence.
+- **No profile, no run.** `probe` tries a profile before a caller builds on one, and
+  asks the kernel first whether this process is already sandboxed. If a profile
+  cannot be applied, `sandbox-exec` exits without running the program. There is no
+  unconfined fallback.
+- **The child's environment is empty until the caller fills it.** `sandbox-exec`
+  would pass its own on.
 
 The broker's:
 
@@ -213,6 +290,26 @@ The broker's:
   `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
   collapses it by name and leaves it relative.
 
+- `Profile::raw` is not read. A caller's line can allow anything, and a line placed
+  after a deny outranks it.
+- A read-denied entry inside a writable tree is not pinned itself, because a pin
+  would also deny writing it. A confined process can rename it and read it under the
+  new name. Deny the write as well, or keep what must stay unread outside every
+  writable tree.
+- A pin is for a path that exists when the profile is written. A glob deny still
+  denies a name created later, but the directories above that name are not pinned.
+  A match inside a directory that could not be listed has no pin either.
+- A rule cannot spell a `*` or a `?` that is part of a name. `mask_subpaths` and
+  `mask_files` take such a path as it is.
+- A profile is checked when it is applied, not when it is written. A clause the
+  kernel refuses ends `sandbox-exec` before the program runs.
+- `Network::Loopback` allows every local port and every Unix socket the profile has
+  not masked. There are no per-port rules.
+- `sandbox-exec` finds a program with no `/` in its name on its own default path.
+  Pass an absolute path.
+- `deny_rule_reaches` answers for the whole directory above a glob's first wildcard:
+  it can say yes where the clause does not reach.
+
 - The broker separates a confined child from its host. It is not a boundary between
   two unconfined processes of one user, which can do what the handler does without
   asking. It authorizes nothing: it says where a peer is, and the handler decides
@@ -261,19 +358,27 @@ operating-system cause is on `source()`.
 `rule` builds everywhere. `path`, `fd` and the grant half of `landlock` build on
 Unix, so a caller can test what it would grant on macOS. `Ruleset`, `Guard` and
 `tcp_connect_only` exist on Linux only; elsewhere `landlock::abi()` is negative and
-`landlock::probe()` says why. `process` and `broker` build on Unix. They answer on
+`landlock::probe()` says why. `seatbelt` builds on Unix, so a profile's text can be
+compared with a stored copy on any of them; off macOS `seatbelt::probe()` is
+`NotMacos` and `Profile::confine` finds no wrapper. `process` and `broker` build on
+Unix. They answer on
 Linux and macOS: on another Unix `process::start_key` is `None`,
 `Anchor::for_sandbox` is an error and every peer is closed.
 
 The crate uses `libc` in `src/fd/` and in `src/landlock/ruleset.rs`, for the calls a
 child makes between `fork` and `exec` and for the three Landlock syscalls, and in
 `src/process/` and `src/broker/`, to read a process's identity, a socket peer's
-credentials and a connect's deadline.
+credentials and a connect's deadline, and in `src/seatbelt/probe/macos.rs`, to ask
+the kernel whether this process is already sandboxed.
 
 ## Examples
 
 [`examples/read_only.rs`](examples/read_only.rs) prints a file from a child
 that may read one directory and the system runtime.
+
+[`examples/seatbelt.rs`](examples/seatbelt.rs) writes a profile for one workspace
+and, on macOS, runs a shell under it: the workspace is writable, one directory in it
+is unreadable, and what holds that directory cannot be moved.
 
 [`examples/broker.rs`](examples/broker.rs) serves one call to a child it starts
 inside a sandbox: `sandbox-exec` on macOS, a pid namespace on Linux.

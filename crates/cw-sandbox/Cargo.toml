@@ -1,7 +1,7 @@
 [package]
 name = "cw-sandbox"
 version.workspace = true
-description = "Confine a child process: path rules, inherited descriptors, Linux Landlock and a call broker."
+description = "Confine a child process: path rules, inherited descriptors, Linux Landlock, macOS Seatbelt and a call broker."
 readme = "README.md"
 keywords = ["sandbox", "landlock", "process"]
 categories = ["os::unix-apis", "development-tools"]
@@ -17,11 +17,11 @@ thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 cw-fs.workspace = true
+cw-supervise.workspace = true
 getrandom.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-cw-supervise.workspace = true
 tempfile.workspace = true
 
 [lints]

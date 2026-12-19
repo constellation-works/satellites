@@ -1,0 +1,368 @@
+//! The profile writer: clauses in the caller's order, then the command.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::filter::{WriteScope, allow_filter, deny_filter, escape, physical_text, text};
+use super::pin::pins;
+use super::probe::wrapper;
+use crate::error::Result;
+
+/// What a confined process may reach over the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// Every socket operation is refused.
+    None,
+    /// Only endpoints on the loopback interface, and Unix sockets the
+    /// profile has not masked.
+    Loopback,
+    /// Whatever the profile already allows: nothing is added.
+    Any,
+}
+
+/// A Seatbelt profile being written.
+///
+/// SBPL decides an operation by the last clause that matches it, so the
+/// order of the calls is the policy. Each method appends its clauses where
+/// the profile now ends and nothing is reordered: a caller's own text,
+/// added with [`Self::raw`], keeps its place between them.
+///
+/// The crate resolves and escapes every path it writes. It does not read
+/// what [`Self::raw`] is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    text: String,
+}
+
+impl Profile {
+    /// A profile that starts from `(deny default)`, with what any process
+    /// needs to start and run and nothing else: metadata of any path, the
+    /// root directory's own entries, fork, signals and process information
+    /// within the sandbox, `sysctl` reads, two provenance system calls and
+    /// the directory-service lookup. It allows no file content, no program
+    /// to execute and no network; those are the caller's clauses.
+    #[must_use]
+    pub fn deny_default() -> Self {
+        let mut text = String::from("(version 1)\n(deny default)\n");
+        // `stat` on any path: resolution walks every ancestor of what the
+        // caller allows. Metadata is not content.
+        text.push_str("(allow file-read-metadata)\n");
+        // Process startup on macOS 26 reads the root directory itself;
+        // without this every exec aborts before `main`. `literal` grants
+        // `/` only, its entry names, never anything below it.
+        text.push_str("(allow file-read-data (literal \"/\"))\n");
+        text.push_str("(allow process-fork)\n");
+        text.push_str("(allow process-info* (target same-sandbox))\n");
+        text.push_str("(allow signal (target same-sandbox))\n");
+        text.push_str("(allow sysctl-read)\n");
+        // Process startup makes these two provenance calls, and a
+        // deny-default profile without them fails the launch with a bare
+        // `Operation not permitted`. Neither reads a file or opens the
+        // network.
+        text.push_str("(allow system-mac-syscall (mac-policy-name \"vnguard\"))\n");
+        text.push_str(
+            "(allow system-mac-syscall (require-all (mac-policy-name \"Sandbox\") \
+             (mac-syscall-number 67)))\n",
+        );
+        text.push_str(
+            "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n",
+        );
+        Self { text }
+    }
+
+    /// A profile with nothing in it, for a caller that writes its own
+    /// start with [`Self::raw`]. It is not a valid profile until then.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            text: String::new(),
+        }
+    }
+
+    /// The profile as written so far.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The command that runs `program` with `args` under this profile.
+    ///
+    /// The profile is passed inline: a profile file could be rewritten by
+    /// another confined process before `sandbox-exec` read it. The wrapper
+    /// is taken from [`WRAPPER`](super::WRAPPER) and looked up again here,
+    /// not only at the probe. `sandbox-exec` hands its own environment to
+    /// the program, so the returned command's environment is empty: the
+    /// caller adds what the child may see, and its working directory,
+    /// streams and inherited descriptors.
+    ///
+    /// `sandbox-exec` finds the program as `execvp` does, so a name with no
+    /// `/` is searched for on its default path. Pass an absolute path.
+    ///
+    /// `sandbox-exec` replaces itself with the program, so the child the
+    /// caller spawns is the confined process, and a descriptor attached
+    /// with [`crate::fd::attach`] reaches it. If the profile cannot be
+    /// applied, `sandbox-exec` exits without running the program.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Wrapper`](crate::Error::Wrapper) when no trusted
+    /// `sandbox-exec` is there.
+    pub fn confine<I, S>(&self, program: impl AsRef<OsStr>, args: I) -> Result<Command>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(wrapper()?);
+        command
+            .arg("-p")
+            .arg(&self.text)
+            // Ends the wrapper's own options: a program whose name starts
+            // with `-` is a program, never an option of `sandbox-exec`.
+            .arg("--")
+            .arg(program)
+            .args(args)
+            .env_clear();
+        Ok(command)
+    }
+
+    /// Append `text` as it is. A line the caller writes is the caller's:
+    /// the crate neither checks nor escapes it.
+    pub fn raw(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    /// Append one `file-write*` clause for each rule of `modify`, in order:
+    /// an allow for a rule, a deny for a rule with a leading `!`.
+    ///
+    /// A rule listed in `scope` must keep its physical path: its literal
+    /// prefix, the part above the first wildcard, has to be spelled as the
+    /// filesystem resolves it and lie under the scope's root. Any other
+    /// rule is resolved to its physical path and granted there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Scope`](crate::Error::Scope) for a scoped rule that a link
+    /// redirects or that lies outside its root,
+    /// [`Error::Relative`](crate::Error::Relative) for a relative rule,
+    /// [`Error::NotText`](crate::Error::NotText) for a physical path that
+    /// is not UTF-8 and [`Error::Io`](crate::Error::Io) when a scoped rule
+    /// cannot be resolved. Nothing is appended on an error.
+    pub fn write_rules(&mut self, modify: &[String], scope: Option<&WriteScope<'_>>) -> Result<()> {
+        let mut clauses = String::new();
+        for rule in modify {
+            if let Some(denied) = rule.strip_prefix('!') {
+                clauses.push_str(&format!("(deny file-write* {})\n", deny_filter(denied)?));
+            } else {
+                clauses.push_str(&format!(
+                    "(allow file-write* {})\n",
+                    allow_filter(rule, scope)?
+                ));
+            }
+        }
+        self.text.push_str(&clauses);
+        Ok(())
+    }
+
+    /// Append a `file-write*` deny on each writable entry above a path that
+    /// `read` or `modify` denies, so that no directory holding a denied
+    /// path can be renamed aside and back.
+    ///
+    /// Writable means beneath a positive rule of `modify`, or strictly
+    /// beneath one of `scratch_roots`, the trees every profile of the
+    /// caller's may write. They are compared as given, so the caller names
+    /// them physically. For a glob deny the matches that exist now are
+    /// found and the writable directories above each are pinned; a name
+    /// created afterwards gets no pin. A denied entry is not itself pinned.
+    ///
+    /// Returns the directories that could not be listed while looking for
+    /// matches. They were skipped: a match inside one has no pin.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Relative`](crate::Error::Relative),
+    /// [`Error::NotText`](crate::Error::NotText) and
+    /// [`Error::Glob`](crate::Error::Glob) for a rule that cannot be
+    /// written, and [`Error::Io`](crate::Error::Io) when a directory fails
+    /// to list for any reason but permission. Nothing is appended on an
+    /// error.
+    pub fn pin_denied_ancestors(
+        &mut self,
+        read: &[String],
+        modify: &[String],
+        scratch_roots: &[PathBuf],
+    ) -> Result<Vec<PathBuf>> {
+        let found = pins(read, modify, scratch_roots)?;
+        let mut clauses = String::new();
+        for entry in &found.entries {
+            clauses.push_str(&format!(
+                "(deny file-write* (literal \"{}\"))\n",
+                escape(text("pinned directory", entry)?)
+            ));
+        }
+        self.text.push_str(&clauses);
+        Ok(found.unlisted)
+    }
+
+    /// Append a `file-read*` deny for each rule of `read` with a leading
+    /// `!`, in order. Rules without one are not written: what may be read
+    /// is the profile's start and the caller's own clauses.
+    ///
+    /// Placed after a caller's re-allow, these denies outrank it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Relative`](crate::Error::Relative) and
+    /// [`Error::NotText`](crate::Error::NotText) for a rule that cannot be
+    /// written. Nothing is appended on an error.
+    pub fn read_denies(&mut self, read: &[String]) -> Result<()> {
+        let mut clauses = String::new();
+        for denied in read.iter().filter_map(|rule| rule.strip_prefix('!')) {
+            clauses.push_str(&format!("(deny file-read* {})\n", deny_filter(denied)?));
+        }
+        self.text.push_str(&clauses);
+        Ok(())
+    }
+
+    /// Append the network clause.
+    ///
+    /// [`Network::Loopback`] denies the network and re-allows loopback
+    /// addresses and Unix sockets. The outbound Unix-socket denies already
+    /// in the profile, as [`Self::mask_subpaths`] writes them, are repeated
+    /// after that re-allow so they still hold. A mask added later holds by
+    /// its own position.
+    pub fn network(&mut self, network: Network) {
+        match network {
+            Network::Any => {}
+            Network::None => self.text.push_str("(deny network*)\n"),
+            Network::Loopback => {
+                let socket_denies: Vec<String> = self
+                    .text
+                    .lines()
+                    .filter(|line| line.starts_with("(deny network-outbound "))
+                    .map(str::to_owned)
+                    .collect();
+                self.text.push_str("(deny network*)\n");
+                self.text
+                    .push_str("(allow network* (local ip \"localhost:*\"))\n");
+                self.text
+                    .push_str("(allow network* (remote ip \"localhost:*\"))\n");
+                self.text.push_str("(allow network* (local unix-socket))\n");
+                self.text
+                    .push_str("(allow network* (remote unix-socket))\n");
+                for deny in socket_denies {
+                    self.text.push_str(&deny);
+                    self.text.push('\n');
+                }
+            }
+        }
+    }
+
+    /// Deny every read, every write and every outbound Unix-socket
+    /// connection beneath each of `subpaths`. Placed last, the denial is
+    /// final: no earlier grant reaches back into these trees.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Relative`](crate::Error::Relative) and
+    /// [`Error::NotText`](crate::Error::NotText). Nothing is appended on an
+    /// error.
+    pub fn mask_subpaths(&mut self, subpaths: &[PathBuf]) -> Result<()> {
+        let mut clauses = String::new();
+        for path in subpaths {
+            let path = escape(&physical_text("masked directory", path)?);
+            clauses.push_str(&format!(
+                "(deny file-read* file-write* (subpath \"{path}\"))\n\
+                 (deny network-outbound (remote unix-socket (subpath \"{path}\")))\n"
+            ));
+        }
+        self.text.push_str(&clauses);
+        Ok(())
+    }
+
+    /// Deny every read and write of exactly each of `files`. A file that
+    /// does not exist yet is denied all the same, so one created during the
+    /// run stays hidden.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mask_subpaths`].
+    pub fn mask_files(&mut self, files: &[PathBuf]) -> Result<()> {
+        let mut clauses = String::new();
+        for path in files {
+            clauses.push_str(&format!(
+                "(deny file-read* file-write* (literal \"{}\"))\n",
+                escape(&physical_text("masked file", path)?)
+            ));
+        }
+        self.text.push_str(&clauses);
+        Ok(())
+    }
+
+    /// Deny reads beneath each of `denied_subpaths`, then re-allow the
+    /// trees in `readable_subpaths` and the single files in
+    /// `readable_files`.
+    ///
+    /// A re-allowed path inside a denied tree is reached through
+    /// directories that stay denied. Each of those gets a metadata read on
+    /// itself alone, so resolution can pass through it without listing it
+    /// or reading what else it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::mask_subpaths`].
+    pub fn read_boundary(
+        &mut self,
+        denied_subpaths: &[PathBuf],
+        readable_subpaths: &[PathBuf],
+        readable_files: &[PathBuf],
+    ) -> Result<()> {
+        let resolve = |what, paths: &[PathBuf]| -> Result<Vec<String>> {
+            paths.iter().map(|path| physical_text(what, path)).collect()
+        };
+        let denied = resolve("denied directory", denied_subpaths)?;
+        let trees = resolve("readable directory", readable_subpaths)?;
+        let leaves = resolve("readable file", readable_files)?;
+        let mut clauses = String::new();
+        for path in &denied {
+            clauses.push_str(&format!(
+                "(deny file-read* (subpath \"{}\"))\n",
+                escape(path)
+            ));
+        }
+        let mut metadata_ancestors = BTreeSet::new();
+        for path in trees.iter().chain(&leaves) {
+            for denied_root in &denied {
+                if Path::new(path).starts_with(denied_root) {
+                    for ancestor in Path::new(path).ancestors().skip(1) {
+                        if !ancestor.starts_with(denied_root) {
+                            break;
+                        }
+                        metadata_ancestors.insert(ancestor.to_path_buf());
+                    }
+                }
+            }
+        }
+        for path in &metadata_ancestors {
+            clauses.push_str(&format!(
+                "(allow file-read-metadata (literal \"{}\"))\n",
+                escape(text("readable directory", path)?)
+            ));
+        }
+        for path in &trees {
+            clauses.push_str(&format!(
+                "(allow file-read* (subpath \"{}\"))\n",
+                escape(path)
+            ));
+        }
+        for path in &leaves {
+            clauses.push_str(&format!(
+                "(allow file-read* (literal \"{}\"))\n",
+                escape(path)
+            ));
+        }
+        self.text.push_str(&clauses);
+        Ok(())
+    }
+}

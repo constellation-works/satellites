@@ -7,7 +7,7 @@ status: Accepted
 feature: process-sandbox
 doc_role: overview
 stage: building
-next: Port stage 3, Seatbelt, into cw-sandbox (ORB-38928); the Orbit switches wait for Orbit 1.0.0.
+next: Port stage 4, Bubblewrap, into cw-sandbox (ORB-38929); the Orbit switches wait for Orbit 1.0.0.
 summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
 
@@ -15,7 +15,7 @@ summary: A kit crate that takes over Orbit's generic process-sandbox code - Land
 
 On 2026-12-19 the operator ordered Orbit's generic sandbox modules, the broker included, ported into `cw-sandbox`. This folder is the design for that port. The operator approved it on 2026-12-19, with every recommendation in the [decisions](4_decisions.md) accepted. It replaces the 2026-12-04 proposal that stood here, a new crate around a `Boundary` of path roots: that proposal was never approved, and the [decisions](4_decisions.md#the-crate-is-a-port-of-orbits-code-not-a-new-design) record what happens to each of its open questions.
 
-The [design](2_design.md) holds the line between what moves and what stays, the crate's surface and the staged plan. Two specs hold the detail: the [module map](specs/module-map.md) gives every Orbit file a verdict and a reason, and the [broker contract](specs/broker.md) states what the broker promises.
+The [design](2_design.md) holds the line between what moves and what stays, the crate's surface and the staged plan. Three specs hold the detail: the [module map](specs/module-map.md) gives every Orbit file a verdict and a reason, the [broker contract](specs/broker.md) states what the broker promises, and the [Seatbelt contract](specs/seatbelt.md) what the profile writer does.
 
 ## 1. Motivation
 
@@ -51,6 +51,7 @@ The earlier task for this, ORB-18147, set the method the design keeps: port the 
 | Every Orbit file, with its verdict | [module map](specs/module-map.md) |
 | The crate's surface and dependencies | [design, section 3](2_design.md#3-the-crate) |
 | The broker boundary | [design, section 4](2_design.md#4-the-broker) and the [broker contract](specs/broker.md) |
+| The Seatbelt profile writer | the [Seatbelt contract](specs/seatbelt.md) |
 | Platforms | [design, section 5](2_design.md#5-platforms) |
 | The stages, their tasks and gates | [design, section 6](2_design.md#6-the-staged-port) |
 | How Orbit pins the crate | [design, section 7](2_design.md#7-how-orbit-pins-the-crate) |
@@ -66,4 +67,6 @@ Orbit, stage by stage, and not before Orbit 1.0.0 is out. The crate itself is po
 - ORB-38893: the epic for the port.
 - ORB-38894: wrote this design.
 - ORB-38923: created the crate with stage 1's modules.
+- ORB-38926: added `process` and `broker`, stage 2.
+- ORB-38928: added `seatbelt`, stage 3.
 - ORB-18147: the earlier port task, closed as superseded when the first staged task is filed ([design, section 6.4](2_design.md#64-tasks-to-file-in-order)).

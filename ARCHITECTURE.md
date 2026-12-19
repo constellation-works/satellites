@@ -236,10 +236,11 @@ wire/
 ## `cw-sandbox` — process confinement
 
 Owns the compilation of a confinement and its attachment to a command: path
-rules, inherited descriptors and Linux Landlock. It does not run the child.
-It also owns the broker: the socket a host serves its confined child on, and
-the check of who is calling. May import `cw-base`, `cw-fs` and `cw-supervise`;
-it uses `cw-base` and `cw-fs` today and `cw-supervise` in its tests.
+rules, inherited descriptors, Linux Landlock and macOS Seatbelt. It does not
+run the child. It also owns the broker: the socket a host serves its confined
+child on, and the check of who is calling. May import `cw-base`, `cw-fs` and
+`cw-supervise`; it uses `cw-supervise` for one thing, the bounded trial run of
+the Seatbelt probe.
 
 ```
 broker/
@@ -249,6 +250,7 @@ landlock/
 path/
 process/
 rule/
+seatbelt/
 ```
 
 - `broker/` — a per-run socket directory, the bounded listener, peer authentication against the sandbox the caller spawned, and the client's one exchange. Owns the socket-credential calls in `broker/peer.rs` and carries opaque bytes: a request's meaning is the caller's.
@@ -258,6 +260,7 @@ rule/
 - `path/` — the physical location of a path that need not exist, and creating a write root there.
 - `process/` — a process's start key and parent, and on Linux the pid namespace beneath a process. Owns the `/proc` reads and `proc_pidinfo`.
 - `rule/` — the path glob grammar, an ordered rule list, and expansion against the filesystem.
+- `seatbelt/` — SBPL escaping and filters, the profile writer, the pins on a denied path's writable ancestors, the trusted wrapper and the apply probe. Owns the `sandbox_check` call in `seatbelt/probe/macos.rs`, macOS only. Writes no clause of a caller's policy: system paths and credential denies arrive through `Profile::raw`.
 
 ## Standing against the v5 and v6 architecture rules
 
