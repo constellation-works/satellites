@@ -232,7 +232,9 @@ Orbit also names some of these tests outside its workflows: a contract test spel
 
 The folder's `stage` follows the work: `building` since the first task below was approved, and `shipped` when stage 4's switch has landed, in the change that also updates the README's row.
 
-**Orbit 1.0.0 comes first.** The operator's ruling with the approval: no Orbit switch lands before Orbit 1.0.0. A switch changes no Orbit behaviour and no public surface, so it needs no major release, and a refactor of this boundary does not belong under one. Stage 1's two satellites tasks run before that release and touch no Orbit file. Every Orbit switch opens after the release is tagged, and every later stage follows the switch before it. A port written before the release is compared again with Orbit at the release tag before its security review closes, and any difference is ported.
+**Orbit 1.0.0 comes first.** The operator's condition with the approval: no Orbit switch lands before Orbit 1.0.0. A switch changes no Orbit behaviour and no public surface, so it needs no major release, and a refactor of this boundary does not belong under one. Stage 1's two satellites tasks start at once and touch no Orbit file. Its security review closes against the Orbit commit the port recorded and does not wait for the release.
+
+The rest of the schedule is the team's own and is stricter than that condition. The four switch tasks are held until the release is tagged, so that no draft is opened against a tree about to be released. Each stage after the first follows the switch before it, as the dependencies in section 6.4 record. A switch task starts by comparing the Orbit files it replaces, at its own base, with the commit the port recorded; a difference is reviewed in that task.
 
 ### 6.4 Tasks to file, in order
 
