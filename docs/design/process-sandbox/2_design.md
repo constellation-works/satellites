@@ -47,7 +47,7 @@ Counted from the per-file verdicts, roughly half of the 11,400 non-test lines in
 
 | Module | Target | Holds | Stage |
 | --- | --- | --- | --- |
-| `rules` | any | the rule list: parse, last-match-wins evaluation, the glob translation, expansion against the filesystem | 1 |
+| `rule` | any | the rule list: parse, last-match-wins evaluation, the glob translation, expansion against the filesystem | 1 |
 | `path` | Unix | physical-path resolution with a missing tail; creating a write root one component at a time | 1 |
 | `fd` | Unix | passing chosen descriptors to a child at fixed numbers | 1 |
 | `landlock` | Linux | the ABI query, grants, the carve-out algebra, the boundary, the ruleset writer, the TCP-only ruleset | 1 |
@@ -56,7 +56,7 @@ Counted from the per-file verdicts, roughly half of the 11,400 non-test lines in
 | `seatbelt` | macOS to run, any to render | the wrapper path, the apply probe, SBPL escaping and filters, the profile writer | 3 |
 | `bwrap` | Linux to run, any to render | wrapper trust, the apply probe, the mountinfo reader, the plan writer | 4 |
 
-`rules` takes its expansion from `linux_sandbox/` in stage 1, three stages before the rest of that directory moves, because Landlock's read exclusions call it (`linux_landlock/boundary.rs:241`). A renderer builds on every target because Orbit renders Linux plans on other targets for its tests today (`linux_sandbox/root.rs:28`), and the crate's own golden tests then run on both CI hosts.
+`rule` takes its expansion from `linux_sandbox/` in stage 1, three stages before the rest of that directory moves, because Landlock's read exclusions call it (`linux_landlock/boundary.rs:241`). A renderer builds on every target because Orbit renders Linux plans on other targets for its tests today (`linux_sandbox/root.rs:28`), and the crate's own golden tests then run on both CI hosts.
 
 ### 3.2 Writers
 
@@ -174,7 +174,7 @@ The crate's server hands the handler bytes and takes bytes back. Two refusals ar
 | macOS | Seatbelt | `/usr/bin/sandbox-exec`, and a calling process that is not itself inside a Seatbelt sandbox, which the probe detects. |
 | macOS | broker | a `sandbox-exec` process the caller spawned. |
 
-No other target is supported. The renderers and `rules` compile wherever `std` does; nothing else is offered there.
+No other target is supported. The renderers and `rule` compile wherever `std` does; nothing else is offered there.
 
 The backends are not equivalent and the crate does not pretend they are. Landlock restricts reads to what is granted. Bubblewrap over the host root restricts writes and hides what is masked, and leaves the rest of the host readable. Seatbelt does either, by the profile's starting clause. The network differs most: Landlock can refuse TCP bind and connect, or allow one connect port; Bubblewrap as Orbit runs it shares the host network; Seatbelt offers none, loopback or any.
 
@@ -225,7 +225,7 @@ Orbit also names some of these tests outside its workflows: a contract test spel
 
 | Stage | Moves | Orbit code that switches | Why here |
 | --- | --- | --- | --- |
-| 1. Landlock | `rules`, `path`, `fd`, `landlock` | the plugin backend in `orbit-tools/src/plugin/backend/` and `plugin/build/plan.rs`; the two callers of the TCP-only ruleset, `build_sandbox/linux.rs:197` and `build_sandbox/script.rs:690`; the rule expansion in `linux_sandbox/` | The least entangled part: `linux_landlock/` already names no Orbit policy type. It sets up the crate, its error, its real-kernel tests and Orbit's first kit pin on the smallest change. |
+| 1. Landlock | `rule`, `path`, `fd`, `landlock` | the plugin backend in `orbit-tools/src/plugin/backend/` and `plugin/build/plan.rs`; the two callers of the TCP-only ruleset, `build_sandbox/linux.rs:197` and `build_sandbox/script.rs:690`; the rule expansion in `linux_sandbox/` | The least entangled part: `linux_landlock/` already names no Orbit policy type. It sets up the crate, its error, its real-kernel tests and Orbit's first kit pin on the smallest change. |
 | 2. Broker | `process`, `broker` | `orbit-runtime/src/host/plugin/broker/` | Independent of the profile compilers, and the part the order names. It is the heaviest review, so it goes while the crate is still small. |
 | 3. Seatbelt | `seatbelt` | `orbit-exec/src/macos_sandbox/` and `build_sandbox/macos.rs` | The smaller of the two compilers. It proves the clause-and-assembler split on one platform before the larger one. |
 | 4. Bubblewrap | `bwrap` | `orbit-exec/src/linux_sandbox/` and `build_sandbox/linux.rs` | The largest part and the one every Linux agent run depends on. It goes last, on a rule grammar two stages have already exercised. |
@@ -242,7 +242,7 @@ Filed on 2026-12-19, after the approval. Each carries the tag `process-sandbox` 
 
 | # | Id | Workspace | Task | Done when |
 | --- | --- | --- | --- | --- |
-| 1 | ORB-38923 | `ws_satellites` | Create `cw-sandbox` with `rules`, `path`, `fd` and `landlock` | candidate green on Linux and macOS CI, with Landlock tests that run on the Linux job and cannot skip; README row, crate README and example; dependency-direction row; `regex` admitted |
+| 1 | ORB-38923 | `ws_satellites` | Create `cw-sandbox` with `rule`, `path`, `fd` and `landlock` | candidate green on Linux and macOS CI, with Landlock tests that run on the Linux job and cannot skip; README row, crate README and example; dependency-direction row; `regex` admitted |
 | 2 | ORB-38924 | `ws_satellites` | Security review of the stage 1 candidate | the review record of section 8 is on the task |
 | 3 | ORB-38925 | `ws_orbit` | Switch the plugin backend, both callers of the TCP-only ruleset and the rule expansion onto `cw-sandbox` | draft green on every section 6.2 gate against the candidate, with the Landlock ruleset gate still selecting tests; the glob and physical-path parity tests added; green again at the published version; landed |
 | 4 | ORB-38926 | `ws_satellites` | Add `process` and `broker` | candidate green, with the namespace anchor tested against a pid namespace the test creates and the ancestor anchor against a real `sandbox-exec`; every item in the [contract's section 8](specs/broker.md#8-to-establish-in-stage-2) is a test or a recorded gap |

@@ -6,7 +6,7 @@
 
 use cw_base::Kind;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What a caller asked the kernel's Landlock to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +112,16 @@ pub enum Error {
         /// The path.
         path: PathBuf,
     },
+    /// A path was relative. The crate resolves nothing against a working
+    /// directory, so a path it would otherwise ignore or hand to the kernel
+    /// as given is refused.
+    #[error("{what} `{}` is not an absolute path", path.display())]
+    Relative {
+        /// What the path is: "read root", "read deny", "write root".
+        what: &'static str,
+        /// The path as given.
+        path: PathBuf,
+    },
     /// A write root that had to be created would be reached through a
     /// symbolic link. It is created where it was resolved, never through a
     /// link.
@@ -190,6 +200,7 @@ impl Error {
             | Self::NoAncestor { .. }
             | Self::Unresolved { .. }
             | Self::Nul { .. }
+            | Self::Relative { .. }
             | Self::Link { .. }
             | Self::NotDirectory { .. }
             | Self::Moved { .. } => Kind::Refused,
@@ -200,3 +211,14 @@ impl Error {
 
 /// `Result` with this crate's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Refuse `path` unless it is absolute.
+pub(crate) fn absolute(what: &'static str, path: &Path) -> Result<()> {
+    if path.is_absolute() {
+        return Ok(());
+    }
+    Err(Error::Relative {
+        what,
+        path: path.to_path_buf(),
+    })
+}

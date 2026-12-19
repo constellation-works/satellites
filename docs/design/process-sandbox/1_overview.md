@@ -7,7 +7,7 @@ status: Accepted
 feature: process-sandbox
 doc_role: overview
 stage: building
-next: Create the crate with stage 1's modules, rules, path, fd and landlock (ORB-38923).
+next: Wait for Orbit 1.0.0, then switch Orbit's Landlock backend onto cw-sandbox (ORB-38925).
 summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
 
@@ -65,5 +65,5 @@ Orbit, stage by stage, and not before Orbit 1.0.0 is out. It takes no `cw-*` cra
 
 - ORB-38893: the epic for the port.
 - ORB-38894: wrote this design.
-- ORB-38923: creates the crate with stage 1's modules.
+- ORB-38923: created the crate with stage 1's modules.
 - ORB-18147: the earlier port task, closed as superseded when the first staged task is filed ([design, section 6.4](2_design.md#64-tasks-to-file-in-order)).

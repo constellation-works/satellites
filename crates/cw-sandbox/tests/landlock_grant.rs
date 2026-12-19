@@ -607,3 +607,107 @@ fn carve_out_leaves_the_holding_directory_list_only() {
     assert!(grants.contains(&PathGrant::list_only(root.clone())));
     assert!(grants.contains(&PathGrant::list_only(root.join("config")).enumerated()));
 }
+
+/// A relative deny or exclusion matches no physical path, so it would be
+/// dropped without a word, and a rule with no `/` before its wildcard has no
+/// search root at all. Each is refused, with the path named.
+#[test]
+fn a_relative_path_anywhere_in_a_boundary_is_refused() {
+    let (_temp, root) = root();
+    let relative = PathBuf::from("private");
+    let cases = [
+        (
+            "read root",
+            Boundary {
+                read: vec![relative.clone()],
+                ..Boundary::default()
+            },
+        ),
+        (
+            "read deny",
+            Boundary {
+                read: vec![root.clone()],
+                read_denies: vec![relative.clone()],
+                ..Boundary::default()
+            },
+        ),
+        (
+            "write root",
+            Boundary {
+                write: vec![relative.clone()],
+                ..Boundary::default()
+            },
+        ),
+        (
+            "write file",
+            Boundary {
+                write_files: vec![relative.clone()],
+                ..Boundary::default()
+            },
+        ),
+    ];
+    for (what, boundary) in cases {
+        let error = boundary
+            .grants(Extra::default())
+            .expect_err("a relative path must be refused");
+        assert!(
+            matches!(&error, Error::Relative { what: named, path }
+                if *named == what && *path == relative),
+            "{what}: got {error:?}"
+        );
+        assert_eq!(error.kind(), cw_base::Kind::Refused);
+    }
+
+    for rule in ["*.env", "**/.env", "\u{e9}*.env", "private/*.env", ".env"] {
+        let error = Boundary {
+            read: vec![root.clone()],
+            read_exclusions: vec![rule.to_owned()],
+            ..Boundary::default()
+        }
+        .grants(Extra::default())
+        .expect_err("a relative exclusion must be refused");
+        assert!(
+            matches!(&error, Error::Relative { what: "read exclusion", path }
+                if path == Path::new(rule)),
+            "{rule}: got {error:?}"
+        );
+    }
+
+    let grant = [PathGrant::read_tree(relative.clone())];
+    for extra in [
+        Extra {
+            carved: &grant,
+            uncarved: &[],
+        },
+        Extra {
+            carved: &[],
+            uncarved: &grant,
+        },
+    ] {
+        let error = Boundary::default()
+            .grants(extra)
+            .expect_err("a relative extra grant must be refused");
+        assert!(
+            matches!(&error, Error::Relative { what: "extra grant", path } if *path == relative),
+            "got {error:?}"
+        );
+    }
+}
+
+/// The refusal comes before any write root is created.
+#[test]
+fn a_relative_path_is_refused_before_a_write_root_is_created() {
+    let (_temp, root) = root();
+    let state = root.join("state");
+
+    let error = Boundary {
+        read_denies: vec![PathBuf::from("private")],
+        write: vec![state.clone()],
+        ..Boundary::default()
+    }
+    .grants(Extra::default())
+    .expect_err("a relative deny must be refused");
+
+    assert!(matches!(error, Error::Relative { .. }), "got {error:?}");
+    assert!(!state.exists(), "nothing is created by a refused boundary");
+}

@@ -143,7 +143,7 @@ The rule clauses must parse a rule: find its literal prefix, tell a subtree from
 
 ### Options
 
-- **Copy with a parity test (chosen).** The crate has the translation in `rules`. Orbit's switch adds a test that runs a corpus of rules through both and compares the compiled expressions.
+- **Copy with a parity test (chosen).** The crate has the translation in `rule`. Orbit's switch adds a test that runs a corpus of rules through both and compares the compiled expressions.
 - **A small crate of its own**, `cw-glob`, that both `cw-sandbox` and `orbit-types` depend on. One definition. It is one more kit crate and release for sixty lines, and it puts a kit dependency into Orbit's base types.
 - **`orbit-types` depends on `cw-sandbox`.** One definition, and Orbit's base types pull in `libc`, `cw-fs` and `cw-supervise`.
 

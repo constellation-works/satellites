@@ -14,7 +14,7 @@ use std::process::Command;
 
 use super::abi::{NETWORK_ABI, Scope, unsupported};
 use super::grant::{Grant, PathGrant};
-use crate::error::{Error, Result, Right};
+use crate::error::{Error, Result, Right, absolute};
 use crate::fd::{self, Inherited};
 
 const ACCESS_FS_EXECUTE: u64 = 1 << 0;
@@ -125,7 +125,8 @@ impl Ruleset {
     /// # Errors
     ///
     /// [`Error::Unsupported`] when the kernel cannot hold `scope`,
-    /// [`Error::Io`] when a grant's path cannot be opened (a grant with
+    /// [`Error::Relative`] for a grant whose path is relative, [`Error::Io`]
+    /// when a grant's path cannot be opened (a grant with
     /// [`PathGrant::allow_vanished`] whose path is gone is skipped instead;
     /// see [`Self::vanished`]), [`Error::Nul`] for a path with a NUL byte,
     /// and [`Error::Kernel`] or [`Error::AddRule`] when a Landlock call
@@ -170,6 +171,7 @@ impl Ruleset {
     }
 
     fn add_path(&mut self, grant: &PathGrant) -> Result<()> {
+        absolute("landlock grant", &grant.path)?;
         let path =
             CString::new(grant.path.as_os_str().as_bytes()).map_err(|_error| Error::Nul {
                 path: grant.path.clone(),

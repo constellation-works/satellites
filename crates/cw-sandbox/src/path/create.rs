@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::physical::physical;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, absolute};
 
 /// The mode of every directory this module creates.
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -31,12 +31,14 @@ const PRIVATE_DIR_MODE: u32 = 0o700;
 ///
 /// # Errors
 ///
+/// [`Error::Relative`] for a relative `root`, before anything is inspected.
 /// [`Error::NoAncestor`] when nothing above `root` exists, [`Error::Link`]
 /// and [`Error::NotDirectory`] when a missing component turns out to be a
 /// link or another kind of entry, [`Error::Moved`] when the created
 /// directory resolves somewhere else, and [`Error::Io`] when a component
 /// cannot be inspected, created or resolved.
 pub fn create_write_root(root: &Path) -> Result<PathBuf> {
+    absolute("write root", root)?;
     if let Ok(existing) = root.canonicalize() {
         return Ok(existing);
     }

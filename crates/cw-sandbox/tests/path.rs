@@ -182,3 +182,18 @@ fn a_write_root_whose_ancestor_is_a_file_is_refused() {
     );
     assert!(!root.join("file/child").exists());
 }
+
+/// A relative root would be created against the working directory, which
+/// the crate does not read.
+#[test]
+fn a_relative_write_root_is_refused() {
+    let relative = Path::new("cw-sandbox-relative-root");
+
+    let error = create_write_root(relative).expect_err("a relative root must be refused");
+
+    assert!(
+        matches!(&error, Error::Relative { what: "write root", path } if path == relative),
+        "got {error:?}"
+    );
+    assert!(!relative.exists(), "nothing is created");
+}

@@ -53,7 +53,19 @@ const RUNTIME: [&str; 7] = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64",
 /// Device nodes a shell redirection or an interpreter opens.
 const DEVICES: [&str; 3] = ["/dev/null", "/dev/zero", "/dev/urandom"];
 
-/// One script for both TCP tests: connect to each port named, and say which
+/// Bind a TCP socket to any local port, and say whether that was refused.
+const BIND: &str = r#"import socket
+probe = socket.socket()
+try:
+    probe.bind(("127.0.0.1", 0))
+    print("BIND_ALLOWED")
+except OSError:
+    print("BIND_REFUSED")
+finally:
+    probe.close()
+"#;
+
+/// One script for the TCP tests: connect to each port named, and say which
 /// were refused.
 const CONNECT: &str = r#"import socket, sys
 for name, port in zip(sys.argv[1::2], sys.argv[2::2]):
@@ -432,14 +444,41 @@ except OSError:
     assert_eq!(std::fs::read(&allowed).expect("read allowed"), b"");
 }
 
+/// The control for the TCP tests below: with no ruleset the same scripts
+/// connect and bind, so a refusal there is Landlock's and not the host's.
 #[test]
-fn a_child_with_tcp_denied_cannot_connect() {
+fn an_unconfined_child_connects_and_binds() {
+    if !has_python("the connect check") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let connect = fixture.root.join("connect.py");
+    let bind = fixture.root.join("bind.py");
+    write(&connect, CONNECT);
+    write(&bind, BIND);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local listener");
+    let port = listener.local_addr().expect("local addr").port();
+
+    let output = finish(script(
+        "/bin/sh",
+        &format!(r#"python3 "$SCRIPT" LISTENER {port}; python3 "$BIND""#),
+        &[("SCRIPT", &connect), ("BIND", &bind)],
+    ));
+
+    output.assert_returned("LISTENER_CONNECTED");
+    output.assert_returned("BIND_ALLOWED");
+}
+
+#[test]
+fn a_child_with_tcp_denied_cannot_connect_or_bind() {
     if !kernel_has(NETWORK_ABI, "refusing TCP") || !has_python("the connect check") {
         return;
     }
     let fixture = Fixture::new();
     let connect = fixture.root.join("connect.py");
+    let bind = fixture.root.join("bind.py");
     write(&connect, CONNECT);
+    write(&bind, BIND);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local listener");
     let port = listener.local_addr().expect("local addr").port();
     let boundary = Boundary {
@@ -454,32 +493,36 @@ fn a_child_with_tcp_denied_cannot_connect() {
             deny_tcp: true,
         },
         &[],
-        &format!(r#"python3 "$SCRIPT" LISTENER {port}"#),
-        &[("SCRIPT", &connect)],
+        &format!(r#"python3 "$SCRIPT" LISTENER {port}; python3 "$BIND""#),
+        &[("SCRIPT", &connect), ("BIND", &bind)],
     );
 
     output.assert_returned("LISTENER_REFUSED");
     output.assert_withheld("LISTENER_CONNECTED");
+    output.assert_returned("BIND_REFUSED");
+    output.assert_withheld("BIND_ALLOWED");
 }
 
 /// The network-only ruleset grants one connect port and no filesystem right:
-/// the child still reads any file, and reaches only that port.
+/// the child still reads any file, reaches only that port, and binds none.
 #[test]
-fn a_tcp_connect_only_child_reaches_its_one_port_and_no_other() {
+fn a_tcp_connect_only_child_reaches_its_one_port_and_binds_none() {
     if !kernel_has(NETWORK_ABI, "the TCP-only ruleset") || !has_python("the connect check") {
         return;
     }
     let fixture = Fixture::new();
     let connect = fixture.host.join("connect.py");
+    let bind = fixture.host.join("bind.py");
     write(&connect, CONNECT);
+    write(&bind, BIND);
     let allowed = TcpListener::bind("127.0.0.1:0").expect("bind the allowed listener");
     let other = TcpListener::bind("127.0.0.1:0").expect("bind the other listener");
     let allowed_port = allowed.local_addr().expect("local addr").port();
     let other_port = other.local_addr().expect("local addr").port();
     let mut command = script(
         "/bin/sh",
-        &format!(r#"python3 "$SCRIPT" ALLOWED {allowed_port} OTHER {other_port}"#),
-        &[("SCRIPT", &connect)],
+        &format!(r#"python3 "$SCRIPT" ALLOWED {allowed_port} OTHER {other_port}; python3 "$BIND""#),
+        &[("SCRIPT", &connect), ("BIND", &bind)],
     );
 
     let guard = tcp_connect_only(&mut command, allowed_port).expect("attach the TCP ruleset");
@@ -489,6 +532,8 @@ fn a_tcp_connect_only_child_reaches_its_one_port_and_no_other() {
     output.assert_returned("ALLOWED_CONNECTED");
     output.assert_returned("OTHER_REFUSED");
     output.assert_withheld("OTHER_CONNECTED");
+    output.assert_returned("BIND_REFUSED");
+    output.assert_withheld("BIND_ALLOWED");
 }
 
 /// A write tree grant includes read. It must not undo a read deny beneath
@@ -746,4 +791,22 @@ fn a_missing_named_grant_is_refused_when_the_ruleset_opens() {
         "got {error:?}"
     );
     assert!(error.to_string().contains("open landlock grant"), "{error}");
+}
+
+/// A relative grant would be opened against the working directory, which
+/// the crate does not read.
+#[test]
+fn a_relative_grant_is_refused_when_the_ruleset_opens() {
+    if !kernel_has(MINIMUM_ABI, "a ruleset") {
+        return;
+    }
+    let relative = PathBuf::from("etc");
+
+    let error = Ruleset::new(&[PathGrant::read_tree(relative.clone())], READ_ONLY)
+        .expect_err("a relative grant must be refused");
+
+    assert!(
+        matches!(&error, Error::Relative { path, .. } if *path == relative),
+        "got {error:?}"
+    );
 }

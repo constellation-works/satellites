@@ -12,14 +12,15 @@ use std::path::{Path, PathBuf};
 
 use super::carve;
 use super::grant::{PathGrant, dedupe};
-use crate::error::Result;
+use crate::error::{Result, absolute};
 use crate::path::{create_write_root, physical};
 use crate::rule;
 
 /// An explicit confinement: the roots a child may read, the roots it may
 /// also modify, and the paths inside them it must not read.
 ///
-/// Every path should be absolute. The read restrictions bind every grant
+/// Every path is absolute; [`Boundary::grants`] refuses a relative one. The
+/// read restrictions bind every grant
 /// the ruleset carries, the caller's extra ones included: no grant reopens a
 /// denied or excluded path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,11 +91,13 @@ impl Boundary {
     ///
     /// # Errors
     ///
-    /// The errors of [`create_write_root`] for a write root, of
-    /// [`rule::expand`] for a read exclusion with a wildcard, and
-    /// [`crate::Error::Io`] when a directory that had to be walked cannot be
-    /// read.
+    /// [`crate::Error::Relative`] for a relative path in the boundary or in
+    /// `extra`, before anything is created. The errors of
+    /// [`create_write_root`] for a write root, of [`rule::expand`] for a read
+    /// exclusion with a wildcard, and [`crate::Error::Io`] when a directory
+    /// that had to be walked cannot be read.
     pub fn grants(&self, extra: Extra<'_>) -> Result<Compiled> {
+        self.require_absolute(extra)?;
         let mut notices = Vec::new();
         // A denied tree that does not exist yet is still carved out: its
         // ancestors get no grant, so a directory created there after the
@@ -169,6 +172,31 @@ impl Boundary {
             grants: dedupe(grants),
             notices,
         })
+    }
+
+    /// Refuse a relative path anywhere in the boundary or in `extra`. A
+    /// relative deny or exclusion would match no physical path and be
+    /// dropped without a word, and a relative root would be resolved against
+    /// a working directory the crate does not read.
+    fn require_absolute(&self, extra: Extra<'_>) -> Result<()> {
+        let named = [
+            ("read root", &self.read),
+            ("read deny", &self.read_denies),
+            ("write root", &self.write),
+            ("write file", &self.write_files),
+        ];
+        for (what, paths) in named {
+            for path in paths {
+                absolute(what, path)?;
+            }
+        }
+        for rule in &self.read_exclusions {
+            absolute("read exclusion", Path::new(rule))?;
+        }
+        for grant in extra.carved.iter().chain(extra.uncarved) {
+            absolute("extra grant", &grant.path)?;
+        }
+        Ok(())
     }
 }
 
@@ -266,6 +294,8 @@ fn read_exclusion_paths<'a>(
     for rule in rules {
         let body = rule.strip_suffix("/**").unwrap_or(rule);
         if body.contains(['*', '?']) {
+            // `Boundary::grants` refused a relative rule, so `literal` starts
+            // with `/` and the prefix below ends on that byte or a later `/`.
             let literal = &rule[..rule.find(['*', '?']).unwrap_or(rule.len())];
             let prefix = Path::new(&literal[..literal.rfind('/').unwrap_or(0).max(1)]);
             if roots

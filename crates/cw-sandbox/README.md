@@ -100,7 +100,8 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 - `landlock::abi` reports a number and applies nothing, so a ruleset can still be
   refused when it is built.
 - A relative path is not resolved against a working directory: the crate reads none.
-  Pass absolute paths.
+  `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
+  collapses it by name and leaves it relative.
 
 ## Errors
 
