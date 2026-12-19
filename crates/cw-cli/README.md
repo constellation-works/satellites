@@ -101,16 +101,22 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
 - Piped, the same rows are tab-separated lines with no header.
 - Every control character in a value is written as a visible escape (`\n`, `\t`, `\r`,
   else `\u{...}`), so a value cannot break its line or reach the terminal as control.
+  The line and paragraph separators (U+2028, U+2029) and the bidirectional formatting
+  characters (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) are escaped the same
+  way: they are not controls, but a separator can show as a line break and a bidirectional
+  mark reorders the text after it, so a value would read as something it is not. Other
+  invisible characters, such as a zero-width joiner, are left alone.
   JSON writes backspace, tab, line feed, form feed and carriage return as `\b`, `\t`, `\n`,
-  `\f` and `\r`; every other control in U+0000–U+001F, and DEL and the C1 controls
-  (U+007F–U+009F), as `\u00XX`. The document is the same text on any reader, and a value
-  cannot reach a terminal as control.
+  `\f` and `\r`; every other control in U+0000–U+001F, DEL and the C1 controls
+  (U+007F–U+009F), and the separators and bidirectional characters above, as `\uXXXX`.
+  The document is the same text on any reader, and a value cannot reach a terminal as
+  control.
 - JSON is compact by default: one line, then a line break. `sink.pretty_json()` opts in to
   the same document indented as `serde_json::to_string_pretty` writes it, with one line
   break after it. It applies to `emit`, `emit_text` and `emit_text_spans` alike, changes
   nothing in table or plain output, and writes through the same latch, so a closed stdout
   and every other write failure behave as above.
-- `notice`, `warn` and `report` escape every control character in their text the same
+- `notice`, `warn` and `report` escape the same characters in their text the same
   way (`\n`, `\t`, `\r`, else `\u{...}`): a line feed, carriage return, tab or ESC in
   the argument comes out escaped, never as control, so a value cannot forge a second
   `error:` or `warning:` line. Several stderr lines need `notice_lines`/`warn_lines`,
@@ -154,7 +160,8 @@ ExitCode::from(exit)
 ## Logging
 
 Each event occupies one line. Messages, fields, span context and startup warnings
-show control characters as visible escapes. Ordinary Unicode text is preserved.
+show control characters, line and paragraph separators and bidirectional formatting
+characters as visible escapes. Other Unicode text is preserved.
 
 `Logging::from_env(&env, app)` reads `<APP>_LOG` from the snapshot as a `tracing` filter
 (`info`, `notes=debug`). Unset or empty means `warn`. A value that does not parse never

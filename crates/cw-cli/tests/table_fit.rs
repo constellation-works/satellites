@@ -631,6 +631,41 @@ fn wrap_measures_the_escaped_form() {
 }
 
 #[test]
+fn wrap_measures_an_escaped_bidi_mark_as_its_escape() {
+    // A right-to-left override has no columns of its own and prints as
+    // `\u{202e}`, eight columns: `ab\u{202e}cd` is twelve.
+    let text = "xx ab\u{202e}cd";
+    assert_eq!(wrap(text, Some(14), 0), "xx\nab\u{202e}cd");
+    assert_eq!(wrap(text, Some(15), 0), text);
+    // A joiner after the mark joins the next character to the escape: the
+    // escape, then `X`, then `y`, ten columns. The same holds after ESC,
+    // whose escape is six.
+    for (text, columns) in [("\u{202e}\u{200d}Xy", 10), ("ab\u{1b}\u{200d}Xy", 10)] {
+        assert_eq!(
+            wrap(text, Some(columns - 1), 0),
+            text.replace('y', "\ny"),
+            "{text:?}"
+        );
+        assert_eq!(wrap(text, Some(columns), 0), text, "{text:?}");
+    }
+}
+
+#[test]
+fn a_cut_column_keeps_its_whole_escaped_header() -> TestResult {
+    // The header prints as `A\u{202e}B`, ten columns, and is the column's
+    // floor: 10 + 2 + 8 fills the 20 columns exactly.
+    let table = Table::new([
+        Column::new("A\u{202e}B").truncatable(),
+        Column::new("second").truncatable(),
+    ])
+    .row([Cell::new("text"), Cell::new(letters(20))]);
+    let (out, err) = at(&table, 20)?;
+    assert_eq!(out, "A\\u{202e}B  second\ntext        abcdefg…\n");
+    assert_eq!(err, "");
+    Ok(())
+}
+
+#[test]
 fn wrap_leaves_the_text_alone_without_room() {
     let text = "a line that is long enough to wrap somewhere";
     assert_eq!(wrap(text, None, 0), text);
