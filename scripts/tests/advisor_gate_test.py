@@ -46,7 +46,7 @@ class AdvisorGateTest(unittest.TestCase):
         if path == f"{gate.REPO}/teams":
             return [{"slug": gate.TEAM, "permission": "push", "id": 71}]
         if path.endswith("/members"):
-            return [{"id": i} for i in self.members]
+            return [{"id": member_id} for member_id in self.members]
         if path.endswith("/collaborators?permission=admin"):
             return [{"id": 2}]
         if path.startswith(f"{gate.REPO}/rules/branches/"):
@@ -105,8 +105,8 @@ class AdvisorGateTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             patterns = self.params["required_reviewers"][0]["file_patterns"]
-            matches = {str(Path(f).relative_to(tmp)) for pattern in patterns
-                       for f in glob.glob(f"{tmp}/{pattern}", recursive=True)}
+            matches = {str(Path(matched_path).relative_to(tmp)) for pattern in patterns
+                       for matched_path in glob.glob(f"{tmp}/{pattern}", recursive=True)}
             self.assertFalse(files - matches)
 
     def test_weakened_or_inactive_rule_fails_readback_without_mutating_existing_rules(self):

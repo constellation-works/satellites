@@ -510,14 +510,15 @@ def api(path, *, create=None, pages=False):
 
 def trusted_team(team_id, advisor_ids):
     """Pin the team and its entire effective roster to the operator's independent IDs."""
-    teams = [t for t in api(f"{REPO}/teams", pages=True) if t["slug"] == TEAM]
+    teams = [team for team in api(f"{REPO}/teams", pages=True) if team["slug"] == TEAM]
     if len(teams) != 1 or teams[0]["id"] != team_id or teams[0]["permission"] != "push":
         raise GateError(f"Expected write permission for team {ORG}/{TEAM} with ID {team_id}")
     members = api(f"orgs/{ORG}/teams/{TEAM}/members", pages=True)
-    if not advisor_ids or {m["id"] for m in members} != advisor_ids:
+    if not advisor_ids or {member["id"] for member in members} != advisor_ids:
         raise GateError("Advisor team does not match the approved roster")
     admins = api(f"{REPO}/collaborators?permission=admin", pages=True)
-    if api("user")["id"] in advisor_ids or any(m["id"] in advisor_ids for m in admins):
+    if api("user")["id"] in advisor_ids or any(
+            admin["id"] in advisor_ids for admin in admins):
         raise GateError("Installer and repository admins cannot be advisor identities")
 
 
@@ -542,7 +543,7 @@ def policy(team_id):
         "name": NAME, "target": "branch", "enforcement": "active",
         "bypass_actors": [],
         "conditions": {"ref_name": {
-            "include": [f"refs/heads/{b}" for b in BRANCHES], "exclude": []
+            "include": [f"refs/heads/{branch}" for branch in BRANCHES], "exclude": []
         }},
         "rules": [{"type": "pull_request", "parameters": params},
                   {"type": "deletion"}, {"type": "non_fast_forward"}],
@@ -557,7 +558,7 @@ def verify(actual, expected):
     refs = actual["conditions"]["ref_name"]
     if refs["exclude"] or set(refs["include"]) != set(expected["conditions"]["ref_name"]["include"]):
         raise GateError("Protected branches differ")
-    rules = {r["type"]: r for r in actual["rules"]}
+    rules = {rule["type"]: rule for rule in actual["rules"]}
     if not {"pull_request", "deletion", "non_fast_forward"} <= rules.keys():
         raise GateError("Missing protection")
     got = rules["pull_request"]["parameters"]
@@ -589,7 +590,7 @@ def _example_pr_identity(pr, target_repo, team_id):
             or not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha)
             or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)):
         raise GateError("Expected one modified file in an open unlabelled example")
-    if team_id not in {t["id"] for t in pr["requested_teams"]}:
+    if team_id not in {requested_team["id"] for requested_team in pr["requested_teams"]}:
         raise GateError("Advisor team was not requested on the example")
     return (base_ref, base_sha, repo_name.lower(), head, pr["user"]["id"])
 
@@ -618,13 +619,14 @@ def verify_examples(team_id, advisor_ids, examples):
         if index == 1 and not re.fullmatch(r"[^./][^/]*/(?:[^./][^/]*/)*[.][^/]+/.+", filename):
             raise GateError("Second example must change only a file under a nested dot directory")
         active = api(f"{repo}/rules/branches/{base_ref}", pages=True)
-        rules = [r for r in active if r["type"] == "pull_request"]
+        rules = [branch_rule for branch_rule in active if branch_rule["type"] == "pull_request"]
         if len(rules) != 1:
             raise GateError("Expected a single isolated pull request rule")
         verify(api(f"{repo}/rulesets/{rules[0]['ruleset_id']}"), policy(team_id))
         reviews = api(f"{path}/reviews", pages=True)
-        writers = {u["id"] for u in api(f"{repo}/collaborators", pages=True)
-                   if u["permissions"]["push"] and not u["permissions"]["admin"]}
+        writers = {collaborator["id"] for collaborator in api(f"{repo}/collaborators", pages=True)
+                   if collaborator["permissions"]["push"]
+                   and not collaborator["permissions"]["admin"]}
         eligible = writers - advisor_ids - {author}
         latest = {}
         for review in reviews:
@@ -636,10 +638,10 @@ def verify_examples(team_id, advisor_ids, examples):
                 latest[actor] = review
             elif state not in ("COMMENTED", "PENDING"):
                 raise GateError("Unknown ordinary review state on the example")
-        if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
+        if any(latest_review["state"] == "CHANGES_REQUESTED" for latest_review in latest.values()):
             raise GateError("Unresolved ordinary review objection on the example")
-        if not any(r["state"] == "APPROVED" and r["commit_id"] == head
-                   for r in latest.values()):
+        if not any(latest_review["state"] == "APPROVED" and latest_review["commit_id"] == head
+                   for latest_review in latest.values()):
             raise GateError("Need a current ordinary approval on the example head first")
         decision = json.loads(run_cli(
             [
@@ -664,7 +666,7 @@ def verify_examples(team_id, advisor_ids, examples):
 def reconcile(team_id, advisor_ids, install=False, examples=()):
     trusted_team(team_id, advisor_ids)
     expected = policy(team_id)
-    matches = [r for r in api(RULESETS, pages=True) if r["name"] == NAME]
+    matches = [ruleset for ruleset in api(RULESETS, pages=True) if ruleset["name"] == NAME]
     if not matches and install:
         verify_examples(team_id, advisor_ids, examples)
         # Creation only. Never overwrite another protection or disable a rule on failure.
@@ -675,7 +677,8 @@ def reconcile(team_id, advisor_ids, install=False, examples=()):
     verify(api(f"{RULESETS}/{rule_id}"), expected)
     for branch in BRANCHES:
         active = api(f"{REPO}/rules/branches/{branch}", pages=True)
-        if not any(r["type"] == "pull_request" and r["ruleset_id"] == rule_id for r in active):
+        if not any(branch_rule["type"] == "pull_request" and branch_rule["ruleset_id"] == rule_id
+                   for branch_rule in active):
             raise GateError(f"Review rule not effective on {branch}")
     return rule_id
 
@@ -695,9 +698,10 @@ def verify_head(number, head, advisor_ids):
             continue
         if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest[actor] = review
-    if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
+    if any(latest_review["state"] == "CHANGES_REQUESTED" for latest_review in latest.values()):
         raise GateError("Unresolved advisor objection")
-    if not any(r["state"] == "APPROVED" and r["commit_id"] == head for r in latest.values()):
+    if not any(latest_review["state"] == "APPROVED" and latest_review["commit_id"] == head
+               for latest_review in latest.values()):
         raise GateError("No independent advisor approval for this head")
 
 
