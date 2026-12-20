@@ -125,8 +125,11 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   In JSON mode `report` writes its envelope as JSON and uses the JSON spellings above
   instead: `\b`, `\t`, `\n`, `\f` and `\r`, and `\uXXXX` for the rest. So a line
   separator reads `\u2028` in the JSON envelope where the human form reads `\u{2028}`.
-  Both spellings parse back to the same text; read the JSON with a parser, not by matching
-  the human spelling.
+  The JSON is round-trippable: read it with a parser and it parses back to the same
+  text. The human escapes are display-only and do not round-trip: a backslash in the
+  value is left as written, so a real U+2028 and the literal text `\u{2028}` produce
+  the same human bytes and a reader cannot tell which the value held. To recover the
+  text, read the JSON with a parser rather than matching the human spelling.
   `emit_text` instead keeps line breaks and tabs for the detail view and escapes the
   rest.
 - `emit_text_spans` applies the same escaping to each span before painting its role;
