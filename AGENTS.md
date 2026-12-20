@@ -30,7 +30,6 @@ crates, published for anyone to use.
   pending, retried and automated deliveries too. Keep private evidence private.
 - [Advisor review rules](docs/advisor-review.md) describe the GitHub controls,
   their prerequisites and how to verify enforcement. Treat missing evidence as a hold.
-
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
 - `make ci` runs in CI on Linux for every change. The macOS job also runs, except on a pull
   request that changes only portable files: the `changes` job in `.github/workflows/ci.yml`

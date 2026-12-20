@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 
@@ -59,7 +60,10 @@ def policy(team_id):
         "required_reviewers": [{
             "reviewer": {"type": "Team", "id": team_id},
             "minimum_approvals": 1,
-            "file_patterns": ["*", "**/*", ".*", "**/.*"],
+            "file_patterns": [
+                "*", "**/*", ".*", "**/.*",
+                ".*/**/*", "**/.*/**/*", ".*/**/.*", "**/.*/**/.*",
+            ],
         }],
     }
     return {
@@ -91,17 +95,65 @@ def verify(actual, expected):
             raise GateError(f"Unexpected review rule {key}")
     reviewers = got["required_reviewers"]
     target = want["required_reviewers"][0]
-    if (len(reviewers) != 1 or reviewers[0]["reviewer"] != target["reviewer"]
+    if (len(reviewers) != 1
+            or reviewers[0]["reviewer"]["type"] != "Team"
+            or reviewers[0]["reviewer"]["id"] != target["reviewer"]["id"]
             or reviewers[0]["minimum_approvals"] != 1
             or set(reviewers[0]["file_patterns"]) != set(target["file_patterns"])):
         raise GateError("Advisor identity, coverage or approval count differs")
 
 
-def reconcile(team_id, advisor_ids, install=False):
+def verify_examples(team_id, advisor_ids, examples):
+    """Read two isolated GitHub PRs before creating the production rule."""
+    if len(examples) != 2:
+        raise GateError("Installation requires both GitHub coverage examples")
+    for index, url in enumerate(examples):
+        match = re.fullmatch(
+            rf"https://github.com/{ORG}/([A-Za-z0-9][A-Za-z0-9_.-]*)/pull/([1-9][0-9]*)", url
+        )
+        if not match or match[1].lower() == "satellites":
+            raise GateError("Use an isolated repository in the same organization")
+        repo = f"repos/{ORG}/{match[1]}"
+        path = f"{repo}/pulls/{match[2]}"
+        pr = api(path)
+        files = api(f"{path}/files", pages=True)
+        if (pr["state"] != "open" or pr["draft"] or pr["labels"]
+                or pr["base"]["ref"] != "agent-main" or pr["changed_files"] != 1
+                or len(files) != 1 or files[0]["status"] != "modified"):
+            raise GateError("Expected one modified file in an open unlabelled example")
+        filename = files[0]["filename"]
+        if index == 0 and filename != ".github/workflows/ci.yml":
+            raise GateError("First example must change only .github/workflows/ci.yml")
+        if index == 1 and not re.fullmatch(r"[^./][^/]*/(?:[^./][^/]*/)*[.][^/]+/.+", filename):
+            raise GateError("Second example must change only a file under a nested dot directory")
+        active = api(f"{repo}/rules/branches/agent-main", pages=True)
+        rules = [r for r in active if r["type"] == "pull_request"]
+        if len(rules) != 1:
+            raise GateError("Expected a single isolated pull request rule")
+        verify(api(f"{repo}/rulesets/{rules[0]['ruleset_id']}"), policy(team_id))
+        if team_id not in {t["id"] for t in pr["requested_teams"]}:
+            raise GateError("Advisor team was not requested on the example")
+        reviews = api(f"{path}/reviews", pages=True)
+        writers = {u["id"] for u in api(f"{repo}/collaborators", pages=True)
+                   if u["permissions"]["push"] and not u["permissions"]["admin"]}
+        eligible = writers - advisor_ids - {pr["user"]["id"]}
+        if not any(r["state"] == "APPROVED" and r["commit_id"] == pr["head"]["sha"]
+                   and r["user"]["id"] in eligible for r in reviews):
+            raise GateError("Need an ordinary review on the example head first")
+        decision = json.loads(subprocess.check_output(
+            ["gh", "pr", "view", url, "--json", "headRefOid,reviewDecision"], timeout=60
+        ))
+        if (decision["headRefOid"] != pr["head"]["sha"]
+                or decision["reviewDecision"] != "REVIEW_REQUIRED"):
+            raise GateError("The same example must still require review after ordinary approval")
+
+
+def reconcile(team_id, advisor_ids, install=False, examples=()):
     trusted_team(team_id, advisor_ids)
     expected = policy(team_id)
     matches = [r for r in api(RULESETS, pages=True) if r["name"] == NAME]
     if not matches and install:
+        verify_examples(team_id, advisor_ids, examples)
         # Creation only. Never overwrite another protection or disable a rule on failure.
         matches = [api(RULESETS, create=expected)]
     if len(matches) != 1:
@@ -141,14 +193,18 @@ def main():
     parser.add_argument("--team-id", type=int, required=True)
     parser.add_argument("--advisor-id", type=int, action="append", required=True)
     parser.add_argument("--install", action="store_true", help="Create only if absent")
+    parser.add_argument("--examples", nargs=2, metavar=("CI_PR_URL", "NESTED_PR_URL"),
+                        help="Required for installation after checking both GitHub merge boxes")
     parser.add_argument("--pr", type=int, help="Also verify the exact PR revision")
     parser.add_argument("--head", help="Expected full PR head SHA")
     args = parser.parse_args()
+    if args.install != bool(args.examples):
+        parser.error("Use --install and --examples together")
     if (args.pr is None) != (args.head is None) or (args.install and args.pr is not None):
         parser.error("Use --pr and --head together in read-only mode")
     try:
         advisors = set(args.advisor_id)
-        rule_id = reconcile(args.team_id, advisors, args.install)
+        rule_id = reconcile(args.team_id, advisors, args.install, args.examples)
         if args.pr is not None:
             verify_head(args.pr, args.head, advisors)
     except (GateError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:

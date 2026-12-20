@@ -1,6 +1,8 @@
 """Offline contract tests. No GitHub credentials or access required."""
 
+import glob
 import sys
+import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -51,8 +53,13 @@ class AdvisorGateTest(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.reconcile(71, {51})
         self.assertFalse(self.created)
-        for _ in range(2):
-            self.assertEqual(gate.reconcile(71, {51}, install=True), 9)
+        with self.assertRaises(gate.GateError):
+            gate.reconcile(71, {51}, install=True)
+        self.assertFalse(self.created)
+        with patch.object(gate, "verify_examples") as verify_examples:
+            for _ in range(2):
+                self.assertEqual(gate.reconcile(71, {51}, install=True, examples=("a", "b")), 9)
+            verify_examples.assert_called_once_with(71, {51}, ("a", "b"))
         self.assertEqual(len(self.created), 1)
 
     def test_distinct_pinned_team_and_roster_before_any_write(self):
@@ -73,11 +80,29 @@ class AdvisorGateTest(unittest.TestCase):
         self.assertEqual(self.ruleset["bypass_actors"], [])
         self.assertEqual(self.params["required_reviewers"], [{
             "reviewer": {"type": "Team", "id": 71}, "minimum_approvals": 1,
-            "file_patterns": ["*", "**/*", ".*", "**/.*"],
+            "file_patterns": [
+                "*", "**/*", ".*", "**/.*",
+                ".*/**/*", "**/.*/**/*", ".*/**/.*", "**/.*/**/.*",
+            ],
         }])
         self.assertTrue(self.params["dismiss_stale_reviews_on_push"])
         self.assertTrue(self.params["require_last_push_approval"])
         self.assertEqual(self.params["required_approving_review_count"], 1)
+
+    def test_patterns_cover_hidden_directories_without_implicit_dot_matching(self):
+        # A conservative local check. GitHub evidence is still mandatory.
+        files = {".github/workflows/ci.yml", ".cargo/config.toml", ".config/a",
+                 "src/.settings/inner/policy", "lib/x/.local/file", ".gitignore",
+                 "crates/cw-sandbox/src/lib.rs", "README.md"}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in files:
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            patterns = self.params["required_reviewers"][0]["file_patterns"]
+            matches = {str(Path(f).relative_to(tmp)) for pattern in patterns
+                       for f in glob.glob(f"{tmp}/{pattern}", recursive=True)}
+            self.assertFalse(files - matches)
 
     def test_weakened_or_inactive_rule_fails_readback_without_mutating_existing_rules(self):
         reviewer = self.params["required_reviewers"][0]
@@ -98,6 +123,57 @@ class AdvisorGateTest(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.reconcile(71, {51}, install=True)
         self.assertFalse(self.created)
+
+
+class CoverageEvidenceTest(unittest.TestCase):
+    urls = ("https://github.com/constellation-works/example/pull/1",
+            "https://github.com/constellation-works/example/pull/2")
+
+    def setUp(self):
+        self.paths = [".github/workflows/ci.yml", "src/.config/policy"]
+        self.pr = {"state": "open", "draft": False, "labels": [], "changed_files": 1,
+                   "base": {"ref": "agent-main"}, "requested_teams": [{"id": 71}],
+                   "head": {"sha": "a" * 40}, "user": {"id": 1}}
+        self.review = {"state": "APPROVED", "commit_id": "a" * 40, "user": {"id": 50}}
+        self.result = {"reviewDecision": "REVIEW_REQUIRED", "headRefOid": "a" * 40}
+
+    def request(self, path, *, pages=False):
+        if path.endswith("/files"):
+            return [{"filename": self.paths[int(path.split("/")[-2]) - 1], "status": "modified"}]
+        if path.endswith("/reviews"):
+            return [self.review]
+        if path.endswith("/collaborators"):
+            return [{"id": 50, "permissions": {"push": True, "admin": False}}]
+        if path.endswith("/rules/branches/agent-main"):
+            return [{"type": "pull_request", "ruleset_id": 7}]
+        if path.endswith("/rulesets/7"):
+            return gate.policy(71)
+        if path.endswith(("/pulls/1", "/pulls/2")):
+            return self.pr
+        self.fail(path)
+
+    def check(self):
+        with patch.object(gate, "api", self.request), patch.object(
+                gate.subprocess, "check_output", return_value=gate.json.dumps(self.result)):
+            gate.verify_examples(71, {51}, self.urls)
+
+    def test_both_distinct_single_file_examples_are_required(self):
+        self.check()
+        for index, name in enumerate(self.paths):
+            with self.subTest(index=index), self.assertRaises(gate.GateError):
+                self.paths[index] = "src/file"
+                self.check()
+            self.paths[index] = name
+
+    def test_missing_or_stale_github_evidence_stops_installation(self):
+        for obj, key, value in [
+            (self.pr, "requested_teams", []), (self.pr, "changed_files", 2),
+            (self.pr, "labels", ["security"]), (self.pr, "draft", True),
+            (self.review, "commit_id", "b" * 40), (self.review, "user", {"id": 51}),
+            (self.result, "headRefOid", "b" * 40), (self.result, "reviewDecision", "APPROVED"),
+        ]:
+            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(gate.GateError):
+                self.check()
 
 
 class ApprovalTest(unittest.TestCase):

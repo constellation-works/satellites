@@ -29,16 +29,38 @@ An administrator must verify the following prerequisites.
 1. Use dedicated GitHub identities controlled only by independent advisors.
    Give their organization team `security-advisors` **Write** access to this
    repository. Exclude shared automation, repository administrators and
-   implementation accounts. Restrict who can change the roster and rules.
+   implementation accounts. Keep advisor credentials out of shared CLI
+   configurations and off worker hosts. Restrict who can change the roster
+   and rules.
 2. Confirm the numeric team ID and every advisor's numeric user ID through
    a trusted channel. Use a trusted, independently reviewed checkout of the
    installer. Use an administrator login with permission to read team members
    and manage repository rules. Never run privileged commands from a PR job.
 3. Review the all-path scope and coordinate the change with pending PR owners.
-   Run the following once, repeating `--advisor-id` for each additional member.
+   The release owner must confirm the bootstrap of the reserved `main`
+   branch before activation. The installer never creates it. Subsequent
+   releases require a reviewed PR to `main`. Do not assume that creating
+   a branch by pushing a release commit enforces PR review.
+4. Prove the file patterns on GitHub before activating the production rule.
+   Use an authorized isolated repository in the same organization with the
+   identical ruleset and team, no other PR review rules and no code owners.
+   Prepare two unlabelled, non-draft PRs into `agent-main`. Modify only
+   `.github/workflows/ci.yml` in the first and only an existing file such as
+   `src/.config/policy` in the second. Use inert changes. Do not run untrusted
+   code or grant credentials to these PRs.
+5. For each PR, have a writer outside the advisor team who is neither the
+   author nor the last pusher approve that revision. Confirm **in the merge
+   box** that GitHub still requires approval specifically from
+   `security-advisors`. Record both URLs, revisions and this evidence in the
+   private review record. A team request alone is insufficient. Stop if
+   either case fails or is unclear. Leave both examples open and unmerged.
+6. Pass the two verified URLs in that order. The installer checks the paths,
+   rule, requested team, writer approval, head and pending review decision
+   on GitHub before creation. Repeat `--advisor-id` for each additional member.
 
 ```sh
-python3 -I -B scripts/advisor_gate.py --team-id "$TEAM_ID" --advisor-id "$ADVISOR_ID" --install
+python3 -I -B scripts/advisor_gate.py --team-id "$TEAM_ID" --advisor-id "$ADVISOR_ID" \
+  --install --examples "$CI_PR_URL" "$NESTED_PR_URL"
 ```
 
 The installer creates a missing ruleset only. It re-reads the rule and checks
