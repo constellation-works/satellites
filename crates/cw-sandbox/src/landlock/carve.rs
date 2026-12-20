@@ -256,15 +256,18 @@ pub(super) fn write_read_is_carved(
         && !reallowed_write_island(path, unlistable, listable, reallowed)
 }
 
-/// `path` is at or beneath a `reallowed` read root with no restriction
-/// covering `path`, beneath `path`, or lying between that read root and
-/// `path`.
+/// `path` is at or beneath a `reallowed` read root with no restriction at
+/// or beneath `path`, no `listable` path covering `path`, and no intervening
+/// `unlistable` deny between that read root and `path`.
 ///
-/// A `listable` exclusion suppresses any read root at or beneath it (see
-/// `Boundary::grants`), so a `listable` path containing `path` rules out
-/// every re-allowed root too. An `unlistable` deny blocks a candidate `root`
-/// only when it sits at or beneath `root` and at or above `path`, so a
-/// narrower re-allowed root inside a nested deny still qualifies.
+/// An `unlistable` deny strictly above the read root does not disqualify
+/// `path`: `Boundary::grants` selects only read roots strictly inside a
+/// deny, so that outer deny is part of every successful named read island.
+/// An intervening deny sits at or beneath the read root and at or above
+/// `path`, so a narrower re-allowed root inside a nested deny still
+/// qualifies. A `listable` path covering `path` (at or above it) rules out
+/// every re-allowed root, because a `listable` exclusion suppresses any
+/// read root at or beneath it (see `Boundary::grants`).
 fn reallowed_write_island(
     path: &Path,
     unlistable: &BTreeSet<PathBuf>,
