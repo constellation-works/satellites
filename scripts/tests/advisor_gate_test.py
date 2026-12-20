@@ -1433,17 +1433,108 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
             f"sys.argv = [{test_path!r}, *{args!r}]\n"
             f"runpy.run_path({test_path!r}, run_name='__main__')\n"
         )
-        env = {"PYTHONDONTWRITEBYTECODE": "1"}
-        if require_waitid:
-            env[REQUIRE_WAITID_ENV] = "1"
-        return subprocess.run(
-            [sys.executable, "-I", "-B", "-c", driver],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=10,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            tmp_dir = root_path / "tmp"
+            tmp_dir.mkdir()
+            home_dir = root_path / "home"
+            home_dir.mkdir()
+            env = {
+                "HOME": str(home_dir),
+                "TMPDIR": str(tmp_dir),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
+            if require_waitid:
+                env[REQUIRE_WAITID_ENV] = "1"
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", driver],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=10,
+                check=False,
+            )
+
+    def test_run_without_waitid_isolates_child_tmpdir_and_home(self):
+        with tempfile.TemporaryDirectory() as outer:
+            caller_tmp = Path(outer) / "caller tmp é"
+            caller_tmp.mkdir()
+            caller_tmp_resolved = caller_tmp.resolve()
+            real_run = subprocess.run
+            observed = []
+
+            def record_run(cmd, *args, **kwargs):
+                env = dict(kwargs["env"])
+                tmp_path = Path(env["TMPDIR"])
+                home_path = Path(env["HOME"])
+                self.assertTrue(tmp_path.is_dir())
+                self.assertTrue(home_path.is_dir())
+                self.assertNotEqual(tmp_path.resolve(), home_path.resolve())
+                self.assertTrue(tmp_path.resolve().is_relative_to(caller_tmp_resolved))
+                self.assertTrue(home_path.resolve().is_relative_to(caller_tmp_resolved))
+                probe_code = (
+                    "import json, os, tempfile\n"
+                    "with tempfile.TemporaryDirectory() as created:\n"
+                    "    print(json.dumps({\n"
+                    "        'tempdir': tempfile.gettempdir(),\n"
+                    "        'created': created,\n"
+                    "        'home': os.environ.get('HOME'),\n"
+                    "        'expanduser': os.path.expanduser('~'),\n"
+                    "    }))\n"
+                )
+                probe = real_run(
+                    [sys.executable, "-I", "-B", "-c", probe_code],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=10,
+                    check=True,
+                )
+                observed.append((env, gate.json.loads(probe.stdout)))
+                return real_run(cmd, *args, **kwargs)
+
+            caller_env = {
+                "TMPDIR": str(caller_tmp),
+                "TEMP": "/caller-temp-sentinel",
+                "TMP": "/caller-tmp-sentinel",
+                "HOME": "/caller-home-sentinel",
+                "GH_TOKEN": "caller-gh-token-sentinel",
+            }
+            with patch.dict(os.environ, caller_env), \
+                    patch.object(tempfile, "tempdir", None), \
+                    patch.object(subprocess, "run", side_effect=record_run):
+                for require_waitid in (False, True):
+                    with self.subTest(require_waitid=require_waitid):
+                        result = self.run_without_waitid(
+                            ["SubprocessContractTest.test_spawn_failure_names_check"],
+                            require_waitid=require_waitid,
+                        )
+                        if require_waitid:
+                            self.assertNotEqual(result.returncode, 0)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+
+            self.assertEqual(len(observed), 2)
+            for (env, report), require_waitid in zip(observed, (False, True)):
+                tmp_resolved = Path(env["TMPDIR"]).resolve()
+                created_resolved = Path(report["created"]).resolve()
+                self.assertEqual(env.get("PYTHONDONTWRITEBYTECODE"), "1")
+                self.assertNotIn("TEMP", env)
+                self.assertNotIn("TMP", env)
+                self.assertNotIn("GH_TOKEN", env)
+                self.assertNotIn("/caller-home-sentinel", env.values())
+                self.assertEqual(
+                    env.get(REQUIRE_WAITID_ENV),
+                    "1" if require_waitid else None,
+                )
+                self.assertEqual(Path(report["tempdir"]).resolve(), tmp_resolved)
+                self.assertTrue(created_resolved.is_relative_to(tmp_resolved))
+                self.assertTrue(created_resolved.is_relative_to(caller_tmp_resolved))
+                self.assertEqual(report["home"], env["HOME"])
+                self.assertEqual(report["expanduser"], env["HOME"])
+                self.assertFalse(Path(env["TMPDIR"]).exists())
+                self.assertFalse(Path(env["HOME"]).exists())
+            self.assertEqual(list(caller_tmp.iterdir()), [])
 
     def test_missing_waitid_skips_subprocess_tests_visibly_and_runs_independent_checks(self):
         result = self.run_without_waitid(
