@@ -460,13 +460,21 @@ class LingerWaitTest(unittest.TestCase):
         # Exercise the test method itself even on platforms without os.waitid.
         # The mocked grandchild cannot write an env report; the direct
         # linger test asserts leader and grandchild isolation.
+        # Mock register_pid_cleanup too: there is no live grandchild behind
+        # the fake pid written above, so the real cleanup callback would
+        # probe /proc/<fake pid>/cmdline on the host (STD-03 section R20).
+        # The real subprocess test keeps the real registration and asserts
+        # cleanup of its owned fixture process; here we only assert that
+        # registration was requested, never executed against the fake pid.
         with patch.object(gate, "run_cli", side_effect=fake_run_cli), \
                 patch.object(fixture, "wait_gone") as wait_gone, \
+                patch.object(fixture, "register_pid_cleanup") as register_pid_cleanup, \
                 patch.object(fixture, "assert_linger_env_reports"):
             SubprocessContractTest.test_linger_reports_deadline_without_pid_publication.__wrapped__(
                 fixture
             )
 
+        register_pid_cleanup.assert_called_once_with(cleanup_pid_file, str(fixture.tmp))
         popen.assert_called_once()
         # 0.0 arms the 5s ready deadline and the ready wait reads the clock at 0.0 and
         # 1.5. The ready pid lands at 2.0, inside that deadline. Then 2.0 arms the pid
