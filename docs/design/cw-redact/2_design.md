@@ -2,7 +2,7 @@
 title: cw-redact — Design
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-19
+updated_date: 2026-12-20
 status: Draft
 feature: cw-redact
 doc_role: design
@@ -59,6 +59,8 @@ A live value is matched by exact text. The crate matches each value in these for
 | percent-encoded | a token with `+`, `/` or `=` in a URL query | new |
 
 All forms of all values compile into one Aho-Corasick automaton, matched leftmost-longest. The need is cost: Orbit scans the text once per value (`env.rs:162–172`) on every string field of every tracing event, so cost grows with the number of values. One automaton makes it flat.
+
+Equal bytes under different names are canonicalized before compilation, not at span merge. Encoding every value in every form can give identical byte sequences to different names: two names for one value, or one name's raw form beside another name's base64 or percent-encoded form of a different value. The matcher reports one pattern for a match, so a comparator downstream sees only the registered name and cannot apply [section 3.4](#34-spans) rule 3 to names it never receives; left to registration order, the first name registered wins. Registrations are therefore grouped by exact compiled bytes across all names and all forms, and each distinct byte sequence is registered once, under the bytewise smallest name in its group; identical forms from one name dedupe into the same group. The surviving name is the same for either input order, and rule 3 then only decides between findings on different bytes. Where the keyword prefilter ([section 3.2](#32-shape-rules)) shares this automaton, a byte sequence likewise carries every role it stands for — value names and keyword rules — so neither registration captures the other's match by position alone.
 
 **Eligibility** filters candidate values found by name, where nobody vouched for the value. It lowers the risk of masking known ordinary words and short numeric ids (the ordinary-word clause of STD-05@3 §R14), and it inspects only the candidate value globally — never the surrounding identifier at a match site (see [the live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears)):
 
@@ -140,6 +142,7 @@ One case needs a second pass. A live value can sit inside a longer credential th
 
 - Two shape rules, `alpha` (label `ALPHA`) and `beta` (label `BETA`), whose matches overlap in three ways: the same start with different lengths, where the longer match's label wins; the same start and length, where `alpha` wins; and different starts, where the earlier start wins even when the later match is longer. Each asserts equal `text()` and `scan()` output in both orders, and the expected label.
 - A live value named `deploy-token` and a shape rule `github-token`, with distinct labels, overlapping on one secret. The value's label must be the same in all four combinations of rule order and value order.
+- Two live values under different names (`alpha-token` and `beta-token`) holding the same value, built through the public API in both orders. Both orders assert identical `scan()` findings — same span, same winning name, the bytewise smallest (`alpha-token`) — and identical `text()` markers. The same assertion covers a collision between encoded forms, where one name's raw value is the base64 form of the other name's value, so the compiled bytes still coincide under two names. Intended location: `crates/cw-redact/tests/span.rs`, when the crate lands at stage 1; no crate exists yet.
 - A build with two rules that share an `id` fails.
 - A property test (C4) generates rule sets and values, shuffles their order, and asserts equal spans and markers.
 
