@@ -22,13 +22,16 @@
 #   umask            0002, whatever the caller's umask, so a fixture that
 #                    relies on the caller's mask to keep newly created
 #                    paths private gets no such stripping here beyond
-#                    the group-write bit: the created mode is the
-#                    requested mode with that bit cleared, so a file
-#                    requested as 0644 stays 0644 (group/other-readable,
-#                    not group-writable; 0600 under a caller 0077),
-#                    and only a requested or default mode that includes
-#                    group-write (0664, or a directory created 0777,
-#                    hence 0775 here) comes out group-writable.
+#                    the other-write bit (0002, not group-write 0020):
+#                    the created mode is the requested mode with
+#                    other-write cleared, so requested group-write
+#                    survives whenever the requested or default mode
+#                    includes it — a file requested as 0644 stays 0644
+#                    (group/other-readable, not group-writable, as
+#                    requested; 0600 under a caller 0077), a file
+#                    requested as 0664 stays 0664 and comes out
+#                    group-writable, and a directory created 0777 is
+#                    0775 here (other-write cleared, group-write kept).
 #                    The runner does not inspect modes under TMPDIR;
 #                    detecting unsafe permissions there is the suite's
 #                    or its fixture APIs' job.
