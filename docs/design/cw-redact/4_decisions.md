@@ -2,7 +2,7 @@
 title: cw-redact — Decisions
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-19
+updated_date: 2026-12-20
 status: Draft
 feature: cw-redact
 doc_role: decisions
@@ -194,13 +194,16 @@ Orbit keeps its values in process-wide statics with a two-hour expiry and a 256-
 
 ### Decision
 
-A marker is a function from a finding's label and length to text. The crate ships `[REDACTED:<label>]` as the default. Building a redactor fails when a rule matches a rendered marker, so redaction stays idempotent for any marker.
+A marker is a function from a finding's label and length to text. The crate ships `[REDACTED:<label>]` as the default, which ignores length. Building a redactor fails when a sampled rendered marker matches a rule — alone, inside a context form a context rule fires in, or rendered again at its own length — but no finite build-time scan proves an arbitrary callback clean at every length, label and neighbourhood. An isolated marker scan in particular proves nothing: a marker that matches nothing alone can still be captured by a header, assignment, JSON-property, query or URL-password rule once the surrounding text is present, and a callback that varies with length need not render the same marker twice.
+
+Redaction is therefore idempotent only under the two conditions in [design, section 3.7](2_design.md#37-markers): nothing is found in redacted text, marker and neighbours included, and each marker is a fixed point when rendered again at its own length. The draft no longer claims idempotence for any marker. A callback outside the conditions can re-mask its own output on the second pass, return under a different label, or churn between lengths without settling; meeting the conditions for every label and length the caller will render is the caller's obligation, with the builder's sampled check as the crate's guard against the common violations.
 
 The three projects' formats are in their stored data already and are each a contract there. A single kit format would force two migrations of persisted records for no gain in safety.
 
 ### Consequences
 
 - Orbit's rules that recognise its own markers inside a pattern (`\[REDACTED[A-Z_]*\]`) go away: findings are computed on the original text, so no rule ever sees a marker.
+- A caller whose callback varies with length must keep it a fixed point at its own output length: a marker that prints the length it was given is refused at build, and would churn if it were accepted. A caller that adds value names later through `with_values` gets the same sampled check for the new labels.
 
 ## Task References
 
