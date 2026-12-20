@@ -92,11 +92,22 @@ impl Anchor {
     }
 
     fn admits(&self, pid: u32) -> Result<(), String> {
-        match &self.0 {
-            #[cfg(target_os = "linux")]
-            Inner::Namespace(namespace) => namespace.admits(pid),
-            #[cfg(target_os = "macos")]
-            Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
+        #[cfg(target_os = "linux")]
+        {
+            match &self.0 {
+                Inner::Namespace(namespace) => namespace.admits(pid),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            match &self.0 {
+                Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = pid;
+            Err("peers are authenticated only on Linux and macOS".to_owned())
         }
     }
 }

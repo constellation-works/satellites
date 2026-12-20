@@ -14,7 +14,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::frame::{FrameError, read_frame, write_frame};
-use super::peer::{effective_uid, option_len};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::peer::effective_uid;
+use super::peer::option_len;
 
 /// The pause before a connect that found the listener's queue full is tried
 /// again.
@@ -320,6 +322,7 @@ fn finish_connect(stream: UnixStream, deadline: Instant) -> io::Result<UnixStrea
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(super) fn require_same_uid(server: u32, caller: u32) -> io::Result<()> {
     if server == caller {
         Ok(())
