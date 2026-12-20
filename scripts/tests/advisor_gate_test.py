@@ -409,17 +409,20 @@ else:
             "flood-stdout",
             f"""
 import os, subprocess, sys, time
-with open({str(child_pid_file)!r}, "w") as fh:
-    fh.write(str(os.getpid()))
+def atomic_write(path, data):
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(child_pid_file)!r}, str(os.getpid()))
 grand = subprocess.Popen(
     [sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)", {str(self.tmp)!r}],
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
 )
-with open({str(grand_pid_file)!r}, "w") as fh:
-    fh.write(str(grand.pid))
-with open({str(ready_file)!r}, "w") as fh:
-    fh.write("ready")
+atomic_write({str(grand_pid_file)!r}, str(grand.pid))
+atomic_write({str(ready_file)!r}, "ready")
 chunk = b"x" * 32768
 for _ in range(16):
     os.write(1, chunk)
@@ -451,8 +454,13 @@ time.sleep(30)
             "flood-stderr",
             f"""
 import os, time
-with open({str(child_pid_file)!r}, "w") as fh:
-    fh.write(str(os.getpid()))
+def atomic_write(path, data):
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(child_pid_file)!r}, str(os.getpid()))
 chunk = b"e" * 32768
 for _ in range(16):
     os.write(2, chunk)
@@ -486,15 +494,26 @@ time.sleep(30)
             f"""
 import os, signal, subprocess, sys, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-with open({str(child_pid_file)!r}, "w") as fh:
-    fh.write(str(os.getpid()))
-grand_code = (
-    "import os, signal, time; "
-    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-    "open({str(grand_pid_file)!r}, 'w').write(str(os.getpid())); "
-    "open({str(ready_file)!r}, 'w').write('ready'); "
-    "time.sleep(30)"
-)
+def atomic_write(path, data):
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(child_pid_file)!r}, str(os.getpid()))
+grand_code = '''
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
+atomic_write({str(ready_file)!r}, 'ready')
+time.sleep(30)
+'''
 subprocess.Popen(
     [sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}],
     stdout=subprocess.DEVNULL,
@@ -527,9 +546,14 @@ time.sleep(30)
             "polite-child",
             f"""
 import os, signal, sys, time
+def atomic_write(path, data):
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
 def handle(signum, frame):
-    with open({str(marker)!r}, "w") as fh:
-        fh.write(str(signum))
+    atomic_write({str(marker)!r}, str(signum))
     os._exit(0)
 signal.signal(signal.SIGTERM, handle)
 time.sleep(30)
@@ -549,23 +573,50 @@ time.sleep(30)
         self.assertIn("gh pr view polite-check", str(ctx.exception))
         self.assertIn("timed out", str(ctx.exception))
 
+    def make_linger_fixture(self, grand_pid_file, grand_code):
+        return self.make_script(
+            "linger-grandchild",
+            f"""
+import os, subprocess, sys, time
+grand_code = {grand_code!r}
+grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
+deadline = time.monotonic() + 5
+while not os.path.exists({str(grand_pid_file)!r}):
+    returncode = grandchild.poll()
+    if returncode is not None:
+        raise RuntimeError(f"grandchild exited with status {{returncode}} before publishing its pid file")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("grandchild did not publish its pid file")
+    time.sleep(0.01)
+sys.stdout.write('{{"ok": true}}')
+sys.stdout.flush()
+""",
+        )
+
+    def test_linger_reports_exit_before_pid_publication(self):
+        grand_pid_file = self.tmp / "linger-grand.pid"
+        cmd = self.make_linger_fixture(grand_pid_file, "raise SystemExit(17)")
+        start = time.monotonic()
+        with self.assertRaisesRegex(gate.GateError, "grandchild exited with status 17 before"):
+            gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertFalse(grand_pid_file.exists())
+
     def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
         grand_pid_file = self.tmp / "linger-grand.pid"
         self.register_pid_cleanup(grand_pid_file, str(self.tmp))
-        cmd = self.make_script(
-            "linger-grandchild",
+        cmd = self.make_linger_fixture(
+            grand_pid_file,
             f"""
-import os, subprocess, sys
-grand_code = (
-    "import os, time; "
-    "open({str(grand_pid_file)!r}, 'w').write(str(os.getpid())); "
-    "time.sleep(30)"
-)
-subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
-while not os.path.exists({str(grand_pid_file)!r}):
-    pass
-sys.stdout.write('{{"ok": true}}')
-sys.stdout.flush()
+import os, time
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
+time.sleep(30)
 """,
         )
         start = time.monotonic()
@@ -663,14 +714,25 @@ sys.stdout.write("Z" * 8192)
             "slow-gh",
             f"""
 import os, subprocess, sys, time
-with open({str(child_pid_file)!r}, "w") as fh:
-    fh.write(str(os.getpid()))
-grand_code = (
-    "import os, time; "
-    "open({str(grand_pid_file)!r}, 'w').write(str(os.getpid())); "
-    "open({str(ready_file)!r}, 'w').write('ready'); "
-    "time.sleep(30)"
-)
+def atomic_write(path, data):
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(child_pid_file)!r}, str(os.getpid()))
+grand_code = '''
+import os, time
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
+atomic_write({str(ready_file)!r}, 'ready')
+time.sleep(30)
+'''
 subprocess.Popen(
     [sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}],
     stdout=subprocess.DEVNULL,
@@ -763,10 +825,15 @@ time.sleep(30)
             "member-grace",
             f"""
 import os, signal, time
-from pathlib import Path
+def atomic_write(path, data):
+    tmp = path + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
 def finish(*_):
     time.sleep(0.18)
-    Path({str(marker)!r}).write_text("finished")
+    atomic_write({str(marker)!r}, "finished")
     os._exit(0)
 if os.fork() == 0:
     signal.signal(signal.SIGTERM, finish)
