@@ -36,6 +36,26 @@ class GateError(Exception):
     """Incomplete evidence or a policy mismatch."""
 
 
+class _IncompleteCapture(Exception):
+    """A pipe did not reach EOF, so no captured prefix can be trusted."""
+
+
+def _only_exited_leader(pgid):
+    """Match cw-supervise's Darwin check while the exited leader pins its PID."""
+    import ctypes
+
+    try:
+        list_group = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpgrppids
+        list_group.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        list_group.restype = ctypes.c_int
+        # Two slots distinguish the known zombie from any additional member.
+        members = (ctypes.c_int * 2)()
+        count = list_group(pgid, members, ctypes.sizeof(members))
+    except (AttributeError, OSError):
+        return False
+    return count == 1 and members[0] == pgid
+
+
 class _ProcessGroup:
     """Supervise a spawned child that leads its own process group (STD-03 §R11–R14)."""
 
@@ -109,6 +129,9 @@ class _ProcessGroup:
             swept = True
         elif err == errno.ESRCH:
             swept = leader_had_exited
+        elif err == errno.EPERM and sys.platform == "darwin" and leader_had_exited:
+            # Darwin may refuse SIGKILL even for a group containing just a zombie.
+            swept = _only_exited_leader(self.pgid)
         else:
             swept = False
         if not self.reaped and not self.reaped_elsewhere:
@@ -179,9 +202,10 @@ def _drain_stream(sel, stream, buf, limit, discard_overflow=False):
         chunk = os.read(stream.fileno(), read_size)
     except BlockingIOError:
         return (False, False)
-    except OSError:
+    except OSError as exc:
+        name = sel.get_key(stream).data
         _close_stream(sel, stream)
-        return (True, False)
+        raise _IncompleteCapture(f"{name} read failed: {exc}") from exc
     if not chunk:
         _close_stream(sel, stream)
         return (True, False)
@@ -196,35 +220,18 @@ def _drain_stream(sel, stream, buf, limit, discard_overflow=False):
     return (False, False)
 
 
-def _wait_grace(group, sel, streams, stdout_buf, stderr_buf, max_stdout, max_stderr, grace):
-    """Wait up to grace seconds after SIGTERM while discarding excess pipe output."""
+def _wait_grace(group, grace, drain=None):
+    """Give the entire group a bounded grace period, even after leader exit."""
     deadline = time.monotonic() + grace
-    while not group.leader_exited() and group.group_alive():
+    while group.group_alive():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        if sel.get_map():
-            if sel.get_map():
-                events = sel.select(timeout=min(SELECT_POLL_SECONDS, remaining))
-            else:
-                time.sleep(min(SELECT_POLL_SECONDS, remaining))
-                events = ()
-            for key, _ in events:
-                name = key.data
-                if name == "stdout":
-                    eof, _ = _drain_stream(
-                        sel, streams["stdout"], stdout_buf, max_stdout, discard_overflow=True
-                    )
-                    if eof:
-                        streams["stdout"] = None
-                elif name == "stderr":
-                    eof, _ = _drain_stream(
-                        sel, streams["stderr"], stderr_buf, max_stderr, discard_overflow=True
-                    )
-                    if eof:
-                        streams["stderr"] = None
+        delay = min(SELECT_POLL_SECONDS, remaining)
+        if drain is None:
+            time.sleep(delay)
         else:
-            time.sleep(min(SELECT_POLL_SECONDS, remaining))
+            drain(delay)
 
 
 def _drain_after_reap(sel, streams, stdout_buf, stderr_buf, max_stdout, max_stderr, drain_wait):
@@ -233,7 +240,8 @@ def _drain_after_reap(sel, streams, stdout_buf, stderr_buf, max_stdout, max_stde
     while streams["stdout"] is not None or streams["stderr"] is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not sel.get_map():
-            break
+            pending = ", ".join(name for name in ("stdout", "stderr") if streams[name] is not None)
+            raise _IncompleteCapture(f"missing EOF on {pending} after final drain")
         for key, _ in sel.select(timeout=min(SELECT_POLL_SECONDS, remaining)):
             name = key.data
             if name == "stdout":
@@ -398,16 +406,22 @@ def run_cli(
 
         if stop_reason in ("timeout", "interrupted"):
             group.polite_stop()
-            _wait_grace(
-                group,
-                sel,
-                streams,
-                stdout_buf,
-                stderr_buf,
-                max_stdout_bytes,
-                max_stderr_bytes,
-                grace,
-            )
+
+            def drain_during_grace(delay):
+                if not sel.get_map():
+                    time.sleep(delay)
+                    return
+                for key, _ in sel.select(timeout=delay):
+                    name = key.data
+                    buf, limit = (
+                        (stdout_buf, max_stdout_bytes) if name == "stdout"
+                        else (stderr_buf, max_stderr_bytes)
+                    )
+                    eof, _ = _drain_stream(sel, streams[name], buf, limit, discard_overflow=True)
+                    if eof:
+                        streams[name] = None
+
+            _wait_grace(group, grace, drain_during_grace)
 
         returncode, swept = group.reap(reap_wait)
         reap_done = True
@@ -425,7 +439,7 @@ def run_cli(
                 stop_reason = "output_limit"
                 overflow_stream = drain_overflow
 
-        if stop_reason == "interrupted":
+        if interrupted["signal"] is not None:
             raise GateError(f"{label} interrupted by signal {interrupted['signal']}")
         if stop_reason == "timeout":
             detail = _format_stderr(stderr_buf)
@@ -449,11 +463,16 @@ def run_cli(
                 f"{label} exited cleanly, but its process group could not be confirmed swept"
             )
         return bytes(stdout_buf)
-    except BaseException:
+    except BaseException as exc:
         if group is not None and not reap_done and not group.reaped:
             group.polite_stop()
-            group.wait_for_leader(time.monotonic() + grace)
-            group.reap(reap_wait)
+            # The selector or a pipe may itself have caused this exception.
+            try:
+                _wait_grace(group, grace)
+            finally:
+                group.reap(reap_wait)
+        if isinstance(exc, _IncompleteCapture):
+            raise GateError(f"{label} incomplete output capture: {exc}") from exc
         raise
     finally:
         for name in ("stdin", "stdout", "stderr"):

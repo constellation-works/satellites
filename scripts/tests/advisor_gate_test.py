@@ -11,7 +11,7 @@ import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import advisor_gate as gate  # noqa: E402
@@ -541,7 +541,8 @@ time.sleep(30)
                 [str(cmd)],
                 label="gh pr view polite-check",
                 timeout=0.25,
-                grace=2.0,
+                # An unreaped leader can keep the group observable for all of grace.
+                grace=0.5,
             )
         self.assertLess(time.monotonic() - start, 2.0)
         self.assertEqual(self.wait_for_file(marker), str(signal.SIGTERM.value))
@@ -711,6 +712,109 @@ time.sleep(30)
             gate.run_cli([missing], label="gh api missing-bin")
         self.assertIn("gh api missing-bin", str(ctx.exception))
         self.assertIn("failed to start", str(ctx.exception))
+
+    def test_grace_survives_leader_exit(self):
+        # Simulate a surviving member exiting on the third group probe.
+        group = Mock()
+        group.leader_exited.return_value = True
+        group.group_alive.side_effect = [True, True, False]
+        with patch.object(gate.time, "sleep") as sleep:
+            gate._wait_grace(group, 1)
+        self.assertEqual(group.group_alive.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_timeout_allows_member_cleanup_after_leader_exits(self):
+        marker = self.tmp / "member-finished"
+        cmd = self.make_script(
+            "member-grace",
+            f"""
+import os, signal, time
+from pathlib import Path
+def finish(*_):
+    time.sleep(0.18)
+    Path({str(marker)!r}).write_text("finished")
+    os._exit(0)
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, finish)
+time.sleep(10)
+""",
+        )
+        with self.assertRaisesRegex(gate.GateError, "member timed out"):
+            gate.run_cli([str(cmd)], label="member", timeout=0.6, grace=0.6)
+        self.assertEqual(marker.read_text(), "finished")
+
+    def test_read_error_is_not_eof(self):
+        cmd = self.make_script("read-error", "print('partial')")
+        drain = gate._drain_stream
+
+        def fail_read(*args, **kwargs):
+            with patch.object(gate.os, "read", side_effect=OSError("read failed")):
+                return drain(*args, **kwargs)
+
+        with patch.object(gate, "_drain_stream", side_effect=fail_read):
+            with self.assertRaisesRegex(gate.GateError, "read-check.*incomplete"):
+                gate.run_cli([str(cmd)], label="read-check", grace=0.05)
+
+    def test_final_drain_requires_eof_on_both_streams(self):
+        cmd = self.make_script("drain", "print('partial')")
+        # Observe the exit before the first selector poll, leaving both pipes open.
+        def wait_exited(group):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if os.waitid(os.P_PID, group.proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG):
+                    return True
+                time.sleep(0.01)
+            self.fail("drain fixture did not exit")
+
+        with patch.object(gate._ProcessGroup, "leader_exited", wait_exited):
+            with self.assertRaisesRegex(gate.GateError, "drain-check.*incomplete"):
+                gate.run_cli([str(cmd)], label="drain-check", drain_wait=0)
+
+    def test_group_grace_precedes_sweep_on_exception(self):
+        cmd = self.make_script("exception", "import time; time.sleep(10)")
+        order = []
+        sweep = gate._ProcessGroup.sweep
+
+        def record_sweep(group):
+            order.append("sweep")
+            return sweep(group)
+
+        with patch.object(gate.os, "set_blocking", side_effect=KeyboardInterrupt), \
+                patch.object(gate._ProcessGroup, "group_alive",
+                             side_effect=lambda: order.append("probe") or False), \
+                patch.object(gate._ProcessGroup, "sweep", record_sweep):
+            with self.assertRaises(KeyboardInterrupt):
+                gate.run_cli([str(cmd)], label="exception")
+        self.assertEqual(order, ["probe", "sweep"])
+
+    def test_darwin_sweep_needs_positive_evidence_of_only_exited_leader(self):
+        group = gate._ProcessGroup(Mock(pid=123456))
+        with patch.object(gate.sys, "platform", "darwin"), \
+                patch.object(group, "signal_group", return_value=gate.errno.EPERM), \
+                patch.object(gate.os, "kill"), \
+                patch.object(group, "leader_exited", side_effect=[False, True, True]), \
+                patch.object(gate, "_only_exited_leader", side_effect=[False, True]) as check:
+            self.assertFalse(group.sweep())
+            check.assert_not_called()
+            self.assertFalse(group.sweep())
+            self.assertTrue(group.sweep())
+
+    def test_darwin_snapshot_rejects_unknown_extra_and_wrong_members(self):
+        import ctypes
+
+        for pids in ([], [43], [42, 43], [42]):
+            def snapshot(pgid, members, size):
+                self.assertEqual(pgid, 42)
+                self.assertEqual(size, 2 * ctypes.sizeof(ctypes.c_int))
+                for index, pid in enumerate(pids):
+                    members[index] = pid
+                return len(pids)
+
+            with self.subTest(pids=pids), patch.object(ctypes, "CDLL") as library:
+                library.return_value.proc_listpgrppids.side_effect = snapshot
+                self.assertEqual(gate._only_exited_leader(42), pids == [42])
+        with patch.object(ctypes, "CDLL", side_effect=OSError):
+            self.assertFalse(gate._only_exited_leader(42))
 
     def test_group_probe_error_counts_as_survival(self):
         dummy = type("DummyProc", (), {"pid": 123456})()
