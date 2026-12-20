@@ -230,12 +230,14 @@ impl Plan {
     /// Mount the write rules.
     ///
     /// In this order: a writable bind for each path of each positive rule
-    /// that is not a narrow re-allow; a writable bind of each writable
-    /// entry above a path a deny mounts, so that it is a mount point and
-    /// cannot be renamed aside; then, in rule order, a read-only bind for
-    /// each path of each deny and a writable bind for each narrow
-    /// re-allow that the list as a whole still allows. A positive rule
-    /// above a deny, or equal to it, cannot override it.
+    /// that is not a narrow re-allow; then, in rule order, for each deny, a
+    /// writable bind of each currently writable entry above each path the
+    /// deny mounts (unless that entry is already the exact target of the
+    /// last covering bind) so it is a mount point and cannot be renamed
+    /// aside, followed by a read-only bind for each path of the deny; and
+    /// a writable bind for each narrow re-allow that the list as a whole
+    /// still allows. A positive rule above a deny, or equal to it, cannot
+    /// override it.
     ///
     /// A positive rule that is not a narrow re-allow must match a path
     /// that exists. A narrow re-allow with no path on disk is returned,
@@ -256,10 +258,10 @@ impl Plan {
         unmountable: Unmountable,
     ) -> Result<Vec<Unsatisfied>> {
         self.transact(|plan| {
-            let earlier = identity_mounts(&plan.args);
+            let mut mounts = identity_mounts(&plan.args);
             let mut writable = rules.writable_roots.clone();
             writable.extend(
-                earlier
+                mounts
                     .iter()
                     .filter(|(option, _)| *option == "--bind")
                     .map(|(_, source)| source.clone()),
@@ -270,24 +272,7 @@ impl Plan {
                 }
                 for path in rules.mount_paths(rule, true, true)? {
                     push_mount(&mut plan.args, "--bind", &path)?;
-                }
-            }
-            for anchor in &rules.deny_parents {
-                if !rules
-                    .writable_roots
-                    .iter()
-                    .any(|root| anchor.starts_with(root))
-                    && covering_bind(&earlier, anchor) != "--bind"
-                {
-                    continue;
-                }
-                let rendered = text("sandbox mount", anchor)?;
-                let mounted = plan
-                    .args
-                    .windows(3)
-                    .any(|args| args[0] == "--bind" && args[1] == rendered && args[2] == rendered);
-                if !mounted {
-                    push_mount(&mut plan.args, "--bind", anchor)?;
+                    mounts.push(("--bind", path));
                 }
             }
             let mut dropped = Vec::new();
@@ -298,7 +283,9 @@ impl Plan {
                         refuse_unmountable(rules, denied, &paths, &writable)?;
                     }
                     for path in paths {
+                        anchor_deny_parents(&mut plan.args, &mut mounts, &path)?;
                         push_mount(&mut plan.args, "--ro-bind", &path)?;
+                        mounts.push(("--ro-bind", path));
                     }
                 } else if rules.is_narrow_reallow(index) {
                     let Some(anchor) = exact_or_subtree_root(rule) else {
@@ -320,6 +307,7 @@ impl Plan {
                     }
                     for path in paths {
                         push_mount(&mut plan.args, "--bind", &path)?;
+                        mounts.push(("--bind", path));
                     }
                 }
             }
@@ -667,13 +655,44 @@ fn identity_mounts(args: &[String]) -> Vec<(&'static str, PathBuf)> {
         .collect()
 }
 
-/// An alias may inherit write access only from a covering writable bind.
-fn covering_bind(mounts: &[(&'static str, PathBuf)], path: &Path) -> &'static str {
+/// The last identity mount covering `path`, if any.
+fn last_covering_mount<'a>(
+    mounts: &'a [(&'static str, PathBuf)],
+    path: &Path,
+) -> Option<(&'static str, &'a Path)> {
     mounts
         .iter()
         .rev()
         .find(|(_, source)| path.starts_with(source))
-        .map_or("--ro-bind", |(option, _)| *option)
+        .map(|(option, source)| (*option, source.as_path()))
+}
+
+/// An alias may inherit write access only from a covering writable bind.
+fn covering_bind(mounts: &[(&'static str, PathBuf)], path: &Path) -> &'static str {
+    last_covering_mount(mounts, path).map_or("--ro-bind", |(option, _)| option)
+}
+
+/// Bind each currently writable directory above `denied` onto itself,
+/// parent first, unless it is already the exact target of the last
+/// covering bind.
+fn anchor_deny_parents(
+    args: &mut Vec<String>,
+    mounts: &mut Vec<(&'static str, PathBuf)>,
+    denied: &Path,
+) -> Result<()> {
+    let mut ancestors: Vec<&Path> = denied.ancestors().skip(1).collect();
+    ancestors.reverse();
+    for anchor in ancestors {
+        if !matches!(
+            last_covering_mount(mounts, anchor),
+            Some(("--bind", source)) if source != anchor
+        ) {
+            continue;
+        }
+        push_mount(args, "--bind", anchor)?;
+        mounts.push(("--bind", anchor.to_path_buf()));
+    }
+    Ok(())
 }
 
 /// The descriptor form of a pathname bind option.

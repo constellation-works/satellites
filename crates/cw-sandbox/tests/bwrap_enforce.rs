@@ -348,6 +348,102 @@ try sibling put "$WORKSPACE/a/b/other"
     assert_eq!(fs::read(&key).expect("unchanged"), b"before");
 }
 
+/// Intermediate directories above a deny inside a narrow re-allow stay
+/// pinned as mount points after the re-allow binds over the outer deny.
+#[test]
+fn a_directory_above_a_deny_inside_a_narrow_reallow_cannot_be_renamed_aside() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_directory_above_a_deny_inside_a_narrow_reallow_cannot_be_renamed_aside")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    let state = workspace.join(".state");
+    let scratch = state.join("tmp");
+    let key = scratch.join("a/b/key");
+    fs::create_dir_all(scratch.join("a/b")).expect("the directories");
+    fs::write(&key, b"before").expect("the denied file");
+    let plan = host_with_rules(
+        wrapper,
+        &[
+            subtree(&workspace),
+            deny(&subtree(&state)),
+            subtree(&scratch),
+            deny(&exact(&key)),
+        ],
+    );
+
+    let ran = run(
+        &plan,
+        r#"
+try write put "$SCRATCH/a/b/key"
+try upper mv "$SCRATCH/a" "$SCRATCH/aside"
+try lower mv "$SCRATCH/a/b" "$SCRATCH/a/aside"
+try removed rm "$SCRATCH/a/b/key"
+try sibling put "$SCRATCH/a/b/other"
+"#,
+        &[("SCRATCH", &scratch)],
+    );
+
+    assert_eq!(
+        results(&ran),
+        ["write=1", "upper=1", "lower=1", "removed=1", "sibling=0"],
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(fs::read(&key).expect("unchanged"), b"before");
+}
+
+/// When a broader positive bind covers an earlier narrower writable bind,
+/// a deny's parent stays pinned so it cannot be renamed aside.
+#[test]
+fn a_deny_parent_covered_by_a_broader_bind_cannot_be_renamed_aside() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_deny_parent_covered_by_a_broader_bind_cannot_be_renamed_aside")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    let parent = workspace.join("a");
+    let key = parent.join("key");
+    fs::create_dir_all(&parent).expect("the directories");
+    fs::write(&key, b"before").expect("the denied file");
+
+    let from_rules = host_with_rules(
+        wrapper.clone(),
+        &[subtree(&parent), subtree(&workspace), deny(&exact(&key))],
+    );
+    let mut from_raw = Plan::host_readonly(wrapper).expect("the host view");
+    from_raw.raw(["--bind".to_owned(), exact(&parent), exact(&parent)]);
+    let modify = [subtree(&workspace), deny(&exact(&key))];
+    let rules = Rules::expand(&modify, None).expect("expand the rules");
+    from_raw
+        .rules(&rules, Unmountable::Refuse)
+        .expect("mount the rules");
+
+    for (case, plan) in [("narrow positive rule", from_rules), ("raw bind", from_raw)] {
+        let ran = run(
+            &plan,
+            r#"
+try write put "$WORKSPACE/a/key"
+try moved mv "$WORKSPACE/a" "$WORKSPACE/aside"
+try removed rm "$WORKSPACE/a/key"
+try sibling put "$WORKSPACE/a/other"
+"#,
+            &[("WORKSPACE", &workspace)],
+        );
+        assert_eq!(
+            results(&ran),
+            ["write=1", "moved=1", "removed=1", "sibling=0"],
+            "{case}: {}",
+            ran.stderr
+        );
+        assert_eq!(fs::read(&key).expect("unchanged"), b"before", "{case}");
+    }
+}
+
 /// Bubblewrap creates the missing parents of a mount on the private
 /// `/tmp`, writable. Restored read-only first, they cannot be renamed
 /// aside; without that, they can.

@@ -26,9 +26,6 @@ pub struct Rules<'a> {
     pub(super) list: List<'a>,
     pub(super) expanded: Matches<'a>,
     pub(super) writable_roots: Vec<PathBuf>,
-    /// Parents of mounted denies. The plan also knows which earlier binds
-    /// make these writable, so it selects the anchors when applying rules.
-    pub(super) deny_parents: BTreeSet<PathBuf>,
     /// The entries above a mounted deny that are under the private `/tmp`
     /// and under no writable root.
     pub(super) scratch_anchors: BTreeSet<PathBuf>,
@@ -70,7 +67,6 @@ impl<'a> Rules<'a> {
             list,
             expanded,
             writable_roots: Vec::new(),
-            deny_parents: BTreeSet::new(),
             scratch_anchors: BTreeSet::new(),
         };
         let mut roots = BTreeSet::new();
@@ -81,7 +77,6 @@ impl<'a> Rules<'a> {
         for denied in modify.iter().filter_map(|rule| rule.strip_prefix('!')) {
             for path in rules.mount_paths(denied, false, false)? {
                 for ancestor in path.ancestors().skip(1) {
-                    rules.deny_parents.insert(ancestor.to_path_buf());
                     if ancestor.starts_with("/tmp")
                         && ancestor != Path::new("/tmp")
                         && !rules
