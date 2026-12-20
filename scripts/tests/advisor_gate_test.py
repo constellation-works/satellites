@@ -10,11 +10,38 @@ import tempfile
 import time
 import unittest
 from copy import deepcopy
+from functools import wraps
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import advisor_gate as gate  # noqa: E402
+
+REQUIRE_WAITID_ENV = "ADVISOR_GATE_REQUIRE_WAITID"
+
+
+def _waitid_skip_reason():
+    missing = gate._missing_waitid_attrs()
+    if not missing:
+        return None
+    names = ", ".join(f"os.{name}" for name in missing)
+    return f"requires {names} (Python 3.13+ on macOS)"
+
+
+def _requires_waitid(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        reason = _waitid_skip_reason()
+        if reason is not None:
+            if os.environ.get(REQUIRE_WAITID_ENV) == "1":
+                self.fail(
+                    f"{REQUIRE_WAITID_ENV}=1 requires waitid capabilities, "
+                    f"but test cannot run: {reason}"
+                )
+            self.skipTest(reason)
+        return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 class AdvisorGateTest(unittest.TestCase):
@@ -373,6 +400,7 @@ class SubprocessContractTest(unittest.TestCase):
 
         self.addCleanup(_cleanup)
 
+    @_requires_waitid
     def test_normal_api_and_paginated_response_via_fake_gh(self):
         args_log = self.tmp / "args.jsonl"
         self.make_script(
@@ -399,6 +427,7 @@ else:
             ["api", "--hostname", "github.com", gate.RULESETS, "--paginate", "--slurp"],
         )
 
+    @_requires_waitid
     def test_stdout_limit_exceeding_pipe_buffer_terminates_group_and_names_check(self):
         child_pid_file = self.tmp / "child.pid"
         grand_pid_file = self.tmp / "grand.pid"
@@ -447,6 +476,7 @@ time.sleep(30)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
 
+    @_requires_waitid
     def test_stderr_limit_exceeding_pipe_buffer_terminates_group_and_names_check(self):
         child_pid_file = self.tmp / "child-err.pid"
         self.register_pid_cleanup(child_pid_file, str(self.tmp))
@@ -483,6 +513,7 @@ time.sleep(30)
         self.assertIn("8192", message)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
 
+    @_requires_waitid
     def test_timeout_sigkills_sigterm_ignoring_child_and_grandchild(self):
         child_pid_file = self.tmp / "timeout-child.pid"
         grand_pid_file = self.tmp / "timeout-grand.pid"
@@ -540,6 +571,7 @@ time.sleep(30)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
 
+    @_requires_waitid
     def test_timeout_sends_sigterm_before_sigkill_and_remains_unverified(self):
         marker = self.tmp / "saw-sigterm"
         cmd = self.make_script(
@@ -593,6 +625,7 @@ sys.stdout.flush()
 """,
         )
 
+    @_requires_waitid
     def test_linger_reports_exit_before_pid_publication(self):
         grand_pid_file = self.tmp / "linger-grand.pid"
         cmd = self.make_linger_fixture(grand_pid_file, "raise SystemExit(17)")
@@ -602,6 +635,7 @@ sys.stdout.flush()
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertFalse(grand_pid_file.exists())
 
+    @_requires_waitid
     def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
         grand_pid_file = self.tmp / "linger-grand.pid"
         self.register_pid_cleanup(grand_pid_file, str(self.tmp))
@@ -625,6 +659,7 @@ time.sleep(30)
         self.assertEqual(out, b'{"ok": true}')
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
 
+    @_requires_waitid
     def test_large_stdin_and_early_stdin_close(self):
         self.make_script(
             "gh",
@@ -648,6 +683,7 @@ else:
         self.assertIn("exit code 1", str(ctx.exception))
         self.assertIn("rejected", str(ctx.exception))
 
+    @_requires_waitid
     def test_nonzero_exit_reports_check_and_truncates_stderr(self):
         cmd = self.make_script(
             "noisy-fail",
@@ -665,6 +701,7 @@ sys.exit(2)
         self.assertIn("[truncated]", message)
         self.assertLess(len(message), gate.MAX_ERROR_DETAIL_BYTES + 200)
 
+    @_requires_waitid
     def test_api_verify_examples_and_main_report_failed_check(self):
         url_one = "https://github.com/constellation-works/example/pull/1"
         url_two = "https://github.com/constellation-works/example/pull/2"
@@ -704,6 +741,7 @@ sys.stdout.write("Z" * 8192)
             self.assertIn("Advisor gate unverified. Keep delivery held.", str(exit_ctx.exception))
             self.assertIn("gh api", str(exit_ctx.exception))
 
+    @_requires_waitid
     def test_parent_sigterm_stops_child_group(self):
         child_pid_file = self.tmp / "sig-child.pid"
         grand_pid_file = self.tmp / "sig-grand.pid"
@@ -802,6 +840,7 @@ time.sleep(30)
                 self.assertIn("Python 3.13", message)
                 self.assertNotIn("timed out", message)
 
+    @_requires_waitid
     def test_spawn_failure_names_check(self):
         missing = str(self.tmp / "does-not-exist")
         with self.assertRaises(gate.GateError) as ctx:
@@ -819,6 +858,7 @@ time.sleep(30)
         self.assertEqual(group.group_alive.call_count, 3)
         self.assertEqual(sleep.call_count, 2)
 
+    @_requires_waitid
     def test_timeout_allows_member_cleanup_after_leader_exits(self):
         marker = self.tmp / "member-finished"
         cmd = self.make_script(
@@ -844,6 +884,7 @@ time.sleep(10)
             gate.run_cli([str(cmd)], label="member", timeout=0.6, grace=0.6)
         self.assertEqual(marker.read_text(), "finished")
 
+    @_requires_waitid
     def test_read_error_is_not_eof(self):
         cmd = self.make_script("read-error", "print('partial')")
         drain = gate._drain_stream
@@ -856,10 +897,7 @@ time.sleep(10)
             with self.assertRaisesRegex(gate.GateError, "read-check.*incomplete"):
                 gate.run_cli([str(cmd)], label="read-check", grace=0.05)
 
-    @unittest.skipUnless(
-        all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")),
-        "requires os.waitid and its flags (Python 3.13+ on macOS)",
-    )
+    @_requires_waitid
     def test_final_drain_requires_eof_on_both_streams(self):
         cmd = self.make_script("drain", "print('partial')")
         # Observe the exit before the first selector poll, leaving both pipes open.
@@ -875,6 +913,7 @@ time.sleep(10)
             with self.assertRaisesRegex(gate.GateError, "drain-check.*incomplete"):
                 gate.run_cli([str(cmd)], label="drain-check", drain_wait=0)
 
+    @_requires_waitid
     def test_group_grace_precedes_sweep_on_exception(self):
         cmd = self.make_script("exception", "import time; time.sleep(10)")
         order = []
@@ -932,5 +971,98 @@ time.sleep(10)
             self.assertTrue(group.group_alive())
 
 
+class WaitidCapabilitySelectionTest(unittest.TestCase):
+    EXPECTED_SKIPPED = (
+        "test_api_verify_examples_and_main_report_failed_check",
+        "test_clean_exit_sweeps_lingering_grandchild_holding_pipes",
+        "test_final_drain_requires_eof_on_both_streams",
+        "test_group_grace_precedes_sweep_on_exception",
+        "test_large_stdin_and_early_stdin_close",
+        "test_linger_reports_exit_before_pid_publication",
+        "test_nonzero_exit_reports_check_and_truncates_stderr",
+        "test_normal_api_and_paginated_response_via_fake_gh",
+        "test_parent_sigterm_stops_child_group",
+        "test_read_error_is_not_eof",
+        "test_spawn_failure_names_check",
+        "test_stderr_limit_exceeding_pipe_buffer_terminates_group_and_names_check",
+        "test_stdout_limit_exceeding_pipe_buffer_terminates_group_and_names_check",
+        "test_timeout_allows_member_cleanup_after_leader_exits",
+        "test_timeout_sends_sigterm_before_sigkill_and_remains_unverified",
+        "test_timeout_sigkills_sigterm_ignoring_child_and_grandchild",
+    )
+    EXPECTED_INDEPENDENT = (
+        "test_missing_waitid_fails_fast_before_spawning",
+        "test_grace_survives_leader_exit",
+        "test_darwin_sweep_needs_positive_evidence_of_only_exited_leader",
+        "test_darwin_snapshot_rejects_unknown_extra_and_wrong_members",
+        "test_group_probe_error_counts_as_survival",
+    )
+
+    def run_without_waitid(self, args, *, require_waitid=False):
+        test_path = str(Path(__file__).resolve())
+        driver = (
+            "import os, runpy, sys\n"
+            "if hasattr(os, 'waitid'):\n"
+            "    delattr(os, 'waitid')\n"
+            f"sys.argv = [{test_path!r}, *{args!r}]\n"
+            f"runpy.run_path({test_path!r}, run_name='__main__')\n"
+        )
+        env = {"PYTHONDONTWRITEBYTECODE": "1"}
+        if require_waitid:
+            env[REQUIRE_WAITID_ENV] = "1"
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", driver],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+            check=False,
+        )
+
+    def test_missing_waitid_skips_subprocess_tests_visibly_and_runs_independent_checks(self):
+        result = self.run_without_waitid(
+            [
+                "AdvisorGateTest",
+                "CoverageEvidenceTest",
+                "ApprovalTest",
+                "SubprocessContractTest",
+            ]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Ran 32 tests in ", result.stderr)
+        self.assertIn(f"OK (skipped={len(self.EXPECTED_SKIPPED)})", result.stderr)
+        skip_lines = [line for line in result.stderr.splitlines() if line.startswith("SKIP: ")]
+        self.assertEqual(len(skip_lines), len(self.EXPECTED_SKIPPED), result.stderr)
+        for name in self.EXPECTED_SKIPPED:
+            matching = [line for line in skip_lines if name in line]
+            self.assertEqual(len(matching), 1, f"missing SKIP line for {name}: {result.stderr}")
+            self.assertIn("os.waitid", matching[0])
+        for name in self.EXPECTED_INDEPENDENT:
+            self.assertFalse(any(name in line for line in skip_lines), f"{name} was skipped")
+
+    def test_require_waitid_env_turns_missing_capability_skip_into_failure(self):
+        result = self.run_without_waitid(
+            ["SubprocessContractTest.test_spawn_failure_names_check"],
+            require_waitid=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{REQUIRE_WAITID_ENV}=1", result.stderr)
+        self.assertIn("os.waitid", result.stderr)
+        self.assertNotIn("skipped=", result.stderr)
+
+
+class _SkipSummaryResult(unittest.TextTestResult):
+    def printErrors(self):
+        super().printErrors()
+        if self.skipped and not self.showAll:
+            self.stream.writeln("Skipped tests:")
+            for test, reason in self.skipped:
+                self.stream.writeln(f"SKIP: {self.getDescription(test)} ({reason})")
+
+
+class _SkipSummaryRunner(unittest.TextTestRunner):
+    resultclass = _SkipSummaryResult
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(testRunner=_SkipSummaryRunner)

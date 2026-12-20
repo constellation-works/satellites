@@ -87,6 +87,10 @@ jobs:
       # host where its probe fails, with no Bubblewrap or no user
       # namespace, fails them here and skips them anywhere else.
       CW_SANDBOX_REQUIRE_BWRAP: "1"
+      # advisor_gate_test.py skips waitid-dependent subprocess tests when
+      # Python lacks os.waitid (for example, macOS Python 3.12 or earlier).
+      # Linux runners provide it, so a skip fails here (STD-04 R8, R10).
+      ADVISOR_GATE_REQUIRE_WAITID: "1"
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.
