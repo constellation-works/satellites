@@ -107,6 +107,24 @@ fn origin() -> Origin {
     Origin::new(Surface::MCP, Some("agent-7".to_owned()))
 }
 
+/// A temporary directory that is owner-only (`0700` on Unix) whatever the umask.
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "modes are Unix-only"))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
 fn runtime(scratch: &tempfile::TempDir) -> Runtime<AtomicUsize> {
     Runtime::new(scratch.path().join("data"), AtomicUsize::new(0))
 }
@@ -127,7 +145,7 @@ fn raw_lines(log: &AuditLog) -> Result<Vec<serde_json::Value>, Box<dyn std::erro
 
 #[test]
 fn a_subject_is_on_the_started_line_and_the_success_line_that_names_no_record() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = runtime(&scratch);
     let finished = exec::<Subjects>(
         &runtime,
@@ -168,7 +186,7 @@ fn a_subject_is_on_the_started_line_and_the_success_line_that_names_no_record() 
 
 #[test]
 fn a_failed_command_keeps_its_subject_beside_the_error_code() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = runtime(&scratch);
     let finished = exec::<Subjects>(
         &runtime,
@@ -195,7 +213,7 @@ fn a_failed_command_keeps_its_subject_beside_the_error_code() -> TestResult {
 
 #[test]
 fn a_target_the_outcome_names_wins_over_the_subject_on_success() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = runtime(&scratch);
     let finished = exec::<Subjects>(
         &runtime,
@@ -228,7 +246,7 @@ fn a_subject_that_is_not_an_identifier_is_written_as_the_placeholder() -> TestRe
                 subject: subject.to_owned(),
             },
         ] {
-            let scratch = tempfile::tempdir()?;
+            let scratch = private_tempdir()?;
             let runtime = runtime(&scratch);
             let (result, warning) = exec::<Subjects>(&runtime, &origin(), command).settle();
             assert!(warning.is_none());
@@ -254,7 +272,7 @@ fn a_subject_that_is_not_an_identifier_is_written_as_the_placeholder() -> TestRe
 
 #[test]
 fn a_subject_of_the_longest_length_is_written_verbatim() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = runtime(&scratch);
     let subject = "n".repeat(TARGET_MAX_LEN);
     let finished = exec::<Subjects>(
@@ -274,7 +292,7 @@ fn a_subject_of_the_longest_length_is_written_verbatim() -> TestResult {
 
 #[test]
 fn a_read_only_command_asks_for_no_subject_and_touches_no_file() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = runtime(&scratch);
     let finished = exec::<Subjects>(
         &runtime,
@@ -292,7 +310,7 @@ fn a_read_only_command_asks_for_no_subject_and_touches_no_file() -> TestResult {
 
 #[test]
 fn a_mutating_command_asks_for_its_subject_once() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = runtime(&scratch);
     let finished = exec::<Subjects>(
         &runtime,
@@ -308,7 +326,7 @@ fn a_mutating_command_asks_for_its_subject_once() -> TestResult {
 
 #[test]
 fn an_app_without_a_subject_writes_the_lines_it_always_wrote() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     assert!(exec::<Plain>(&runtime, &origin(), ()).settle().1.is_none());
 
@@ -322,7 +340,7 @@ fn an_app_without_a_subject_writes_the_lines_it_always_wrote() -> TestResult {
 
 #[test]
 fn the_started_append_is_still_required_before_the_command_runs() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);

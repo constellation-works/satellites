@@ -7,7 +7,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn older_lines_are_upgraded_and_a_newer_line_is_refused() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
@@ -57,7 +57,7 @@ fn older_lines_are_upgraded_and_a_newer_line_is_refused() -> TestResult {
 
 #[test]
 fn a_started_line_keeps_its_target_and_the_outcome_line_replaces_the_record() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
@@ -97,7 +97,7 @@ fn owner_of(path: &std::path::Path) -> Result<u32, Box<dyn std::error::Error>> {
 /// A log holding one format 5 line, read back as the record a caller appends.
 fn seeded_log() -> Result<(tempfile::TempDir, AuditLog, cw_app::Record), Box<dyn std::error::Error>>
 {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
@@ -156,7 +156,7 @@ fn each_line_carries_the_host_euid_beside_the_self_reported_actor() -> TestResul
 
 #[test]
 fn a_format_4_line_names_its_claim_and_records_no_euid() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(&root);
@@ -253,7 +253,7 @@ fn credential_shapes_are_guarded_on_direct_appends() -> TestResult {
 
 #[test]
 fn historical_credential_shaped_identifiers_remain_readable() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(root);
@@ -327,6 +327,31 @@ fn reads_leave_missing_parents_absent_and_appends_create_private_roots() -> Test
     assert!(cw_fs::inspect_dir(log.root())?);
     assert_eq!(log.read(Cap::bytes(65536))?.len(), 1);
     Ok(())
+}
+
+/// A temporary directory that is owner-only (`0700` on Unix) whatever the umask.
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::disallowed_methods,
+        reason = "test fixture sets the temp root owner-only whatever the umask"
+    )
+)]
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "modes are Unix-only"))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
 }
 
 #[cfg(unix)]

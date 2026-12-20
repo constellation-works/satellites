@@ -167,10 +167,7 @@ pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Vec<u8>, E
     {
         return Err(ExchangeError::DeadlineSpent);
     }
-    stream
-        .set_read_timeout(Some(timing.operation))
-        .and_then(|()| stream.set_write_timeout(Some(timing.operation)))
-        .map_err(ExchangeError::Connect)?;
+    set_operation_timeouts(&stream, timing.operation).map_err(ExchangeError::Connect)?;
     let mut stream = ExchangeStream {
         stream,
         deadline: timing.deadline,
@@ -183,6 +180,23 @@ pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Vec<u8>, E
             Err(send) => ExchangeError::Send { send, read },
         },
     })
+}
+
+/// Set the operation timeouts after connect. Darwin can reject a timeout
+/// option with `EINVAL` when the peer closes between connect and this call.
+/// Make the socket non-blocking in that case so a response already queued by
+/// the peer can still be drained without an unbounded read.
+fn set_operation_timeouts(stream: &UnixStream, operation: Duration) -> io::Result<()> {
+    match stream
+        .set_read_timeout(Some(operation))
+        .and_then(|()| stream.set_write_timeout(Some(operation)))
+    {
+        Ok(()) => Ok(()),
+        Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EINVAL) => {
+            stream.set_nonblocking(true)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 // Linux returns `EAGAIN` when a Unix listener's queue is full, without a

@@ -142,9 +142,27 @@ fn hold_in_child(path: &Path) -> Result<Reaped, Box<dyn std::error::Error>> {
     }
 }
 
+/// A temporary directory that is owner-only (`0700` on Unix) whatever the umask.
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "modes are Unix-only"))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
 #[test]
 fn a_command_blocked_on_the_program_lock_still_records_its_failure() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let store_lock = root.join(".lock");

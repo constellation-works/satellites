@@ -2,7 +2,7 @@
 title: cw-redact — Decisions
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-19
+updated_date: 2026-12-20
 status: Draft
 feature: cw-redact
 doc_role: decisions
@@ -88,18 +88,35 @@ Two alternatives were weighed.
 
 ### Context
 
-Canon masks a value only as a whole token, so that an ordinary identifier containing it is left alone. Orbit and scribe mask it anywhere. Orbit masks values from 4 bytes; scribe and canon from 8.
+Canon masks a named value only as a whole token (`redact.rs:154–157, 174–197` at `5b9291cb19`): an occurrence is skipped when a word character touches it on a side where the value's own touching character is also a word character, a word character being alphanumeric or `_`. An ordinary identifier containing the value is therefore left alone (`prefix<value>`, `my_<value>_id`), while a value delimited on both sides is still masked (`https://host/?t=<value>&x=1`, where `=` and `&` are not word characters). Orbit (`redaction/env.rs:485–498` at `bfd9364f64`) and scribe (`redact.rs:93, 110–118` at `7b528fd1e0`) mask it anywhere. Their eligibility rules also differ in unit, trimming and exclusion lists: Orbit masks from **4 UTF-8 bytes after trimming** with 11 ordinary words and `< 12` ASCII digits excluded; scribe masks from **8 characters without trimming** with no ordinary words and no digit exclusion; canon masks from **8 characters without trimming** with 14 ordinary words and no digit exclusion.
+
+[STD-05@3 §R14](../../standards/STD-05-security-boundaries/STD-05.md) carries two distinct negative clauses:
+
+1. *Ordinary word* (from F2026-08-081): redaction "never masks an ordinary word because a secret-named variable happens to hold it".
+2. *Ordinary identifier* (from ORB-12084, originally about unanchored credential-shape patterns): redaction "never masks part of an ordinary identifier".
 
 ### Decision
 
-A value matches anywhere in the text. Ordinary text is protected by eligibility instead: a floor of 8 characters by default, the union of both ordinary-word lists, and no short run of digits. A caller may lower the floor, and Orbit passes 4 to keep its behaviour until its own switch decides otherwise.
+A named value matches anywhere in the text, filtered by eligibility: a floor of **8 Unicode scalar values** (`chars().count()`) by default after trimming, the disjoint 25-word union of Orbit's 11 and canon's 14 ordinary words (matched case-insensitively after trimming), and no run of fewer than 12 ASCII decimal digits. A caller may lower the character floor; Orbit passes `min_chars = 4` as a deliberate migration change, not exact compatibility, because its existing floor counts UTF-8 bytes and its existing word list omits canon's 14 words. All resulting differences are listed in [C2](2_design.md#c2-named-value-eligibility-parity-cases).
 
-The alternative was canon's rule. It never masks part of an identifier, and it leaves `https://host/?t=<value>&x=1` and `prefix<value>` unmasked whenever the neighbouring character is a letter or digit.
+The alternative was canon's whole-token rule. It never masks part of an identifier: a value glued to a word character (alphanumeric or `_`) on a side where its own touching character is also a word character stays unmasked, as in `prefix<value>`. A delimited value is still masked, as in `https://host/?t=<value>&x=1`, where `=` and `&` break the glue on both sides. Matching anywhere masks both cases.
+
+**Interaction with STD-05@3 §R14.** Eligibility filters candidate values globally and does **not** inspect the surrounding text at a match site:
+
+- *Ordinary-word clause:* addressed as a best-effort global filter (`min_chars`, the 25-word union, and `< 12` ASCII digits). An unlisted ordinary word held in a secret-named variable can still pass eligibility and be masked.
+- *Ordinary-identifier clause:* **not satisfied by eligibility for named values.** When an eligible named value occurs as a substring inside an ordinary identifier (`prefix<value>`, `my_<value>_id`), matching anywhere masks part of that identifier. Shape rules satisfy this clause through anchoring and whole-token checks; named live values do not.
+
+Before stage 1 (or any reviewer) treats STD-05@3 §R14's ordinary-identifier clause as met for named values, the operator must choose one resolution:
+
+1. **Keep substring matching (recommended):** amend STD-05 §R14 in canon to state that the ordinary-identifier clause governs shape rules and does not require whole-token boundaries for eligible live secret values — or record an explicit `[[adopt.deviation]]` citing `STD-05@3 §R14` in `canon.toml` (and in each adopting repository that takes substring matching, notably canon).
+2. **Enforce the literal clause on named values:** require whole-token boundaries for named values (canon's current rule), accepting that a value glued to an identifier, as in `prefix<value>`, remains unmasked. A delimited value such as `https://host/?t=<value>&x=1` is still masked under that rule, because `=` and `&` are not word characters.
 
 ### Consequences
 
-- Canon's behaviour changes: a value glued to a word is now masked. The words in STD-05 §R14, "never masks part of an ordinary identifier", are met by eligibility, and a reviewer may read them more strictly. If so, the standard needs a sentence, not the crate a second mode.
-- A value shorter than the floor is not masked by name. It is still masked when the caller passes it explicitly.
+- Canon's behaviour changes: a value glued to a word is now masked. Scribe and canon also gain trimming and `< 12`-digit exclusion, and scribe gains the 25-word union (10 of canon's words are 8+ characters).
+- Orbit's behaviour changes at stage 5: passing `min_chars = 4` switches from UTF-8 bytes to characters (rejecting trimmed 1–3-character values of ≥ 4 UTF-8 bytes unless registered explicitly) and adopts the 25-word union (sparing canon's 14 words).
+- Eligibility does **not** establish that a surrounding identifier is ordinary and does **not** satisfy STD-05@3 §R14's ordinary-identifier clause. No implementation may treat that clause as met until the operator records either a canon amendment or an `[[adopt.deviation]]` entry (or selects whole-token matching instead).
+- A value shorter than the floor, on the 25-word list, or a run of fewer than 12 ASCII digits is not masked by name. It is still masked when the caller passes it explicitly.
 
 ## The wide profile is built only if stage 0 shows the need
 
@@ -177,13 +194,16 @@ Orbit keeps its values in process-wide statics with a two-hour expiry and a 256-
 
 ### Decision
 
-A marker is a function from a finding's label and length to text. The crate ships `[REDACTED:<label>]` as the default. Building a redactor fails when a rule matches a rendered marker, so redaction stays idempotent for any marker.
+A marker is a function from a finding's label and length to text. The crate ships `[REDACTED:<label>]` as the default, which ignores length. Building a redactor fails when a sampled rendered marker matches a rule — alone, inside a context form a context rule fires in, or rendered again at its own length — but no finite build-time scan proves an arbitrary callback clean at every length, label and neighbourhood. An isolated marker scan in particular proves nothing: a marker that matches nothing alone can still be captured by a header, assignment, JSON-property, query or URL-password rule once the surrounding text is present, and a callback that varies with length need not render the same marker twice.
+
+Redaction is therefore idempotent only under the two conditions in [design, section 3.7](2_design.md#37-markers): nothing is found in redacted text, marker and neighbours included, and each marker is a fixed point when rendered again at its own length. The draft no longer claims idempotence for any marker. A callback outside the conditions can re-mask its own output on the second pass, return under a different label, or churn between lengths without settling; meeting the conditions for every label and length the caller will render is the caller's obligation, with the builder's sampled check as the crate's guard against the common violations.
 
 The three projects' formats are in their stored data already and are each a contract there. A single kit format would force two migrations of persisted records for no gain in safety.
 
 ### Consequences
 
 - Orbit's rules that recognise its own markers inside a pattern (`\[REDACTED[A-Z_]*\]`) go away: findings are computed on the original text, so no rule ever sees a marker.
+- A caller whose callback varies with length must keep it a fixed point at its own output length: a marker that prints the length it was given is refused at build, and would churn if it were accepted. A caller that adds value names later through `with_values` gets the same sampled check for the new labels.
 
 ## Task References
 

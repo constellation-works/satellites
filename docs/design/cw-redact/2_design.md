@@ -2,7 +2,7 @@
 title: cw-redact — Design
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-19
+updated_date: 2026-12-20
 status: Draft
 feature: cw-redact
 doc_role: design
@@ -58,17 +58,29 @@ A live value is matched by exact text. The crate matches each value in these for
 | base64, standard and URL-safe alphabets, at all three byte alignments | `Authorization: Basic`, Kubernetes secrets and config dumps carry a secret inside a larger base64 string, where it starts at any of three offsets | new; modelled on how CI log maskers register a secret, not re-read for this draft |
 | percent-encoded | a token with `+`, `/` or `=` in a URL query | new |
 
-All forms of all values compile into one Aho-Corasick automaton, matched leftmost-longest. The need is cost: Orbit scans the text once per value (`env.rs:162–172`) on every string field of every tracing event, so cost grows with the number of values. One automaton makes it flat.
+All forms of all values compile into one Aho-Corasick automaton, built with `MatchKind::Standard` and enumerated with `find_overlapping_iter`, so every occurrence is a finding — including one that starts inside an earlier match and ends after it. The need is **text-traversal** cost: Orbit scans the text once per value (`env.rs:162–172`) on every string field of every tracing event, so traversal grows with the number of values. One automaton makes traversal a single pass independent of registration count, **not** total cost unconditionally flat as values are added. In `aho-corasick` 1.1.5, `find_overlapping_iter` reports every matching pattern at each match state before advancing (`automaton.rs:1475–1504`), so total work splits into traversal (proportional to input length) plus reporting (per reported match) and span merging (over every reported match, even when those matches all collapse into one merged span). Unlike a non-overlapping iterator, whose nonempty report count is bounded by the input length, overlapping enumeration scales with overlap density: on the four-byte input `aaaa`, registering `"aa"` produces 3 reports (`0..2`, `1..3`, `2..4`), and adding `"aaa"` raises that to 5 (`0..2`, `0..3`, `1..3`, `1..4`, `2..4`), though both merge into `0..4`. Registering values that do not add overlapping matches at the same positions leaves the report count unchanged; registering values that increase overlap density increases reporting and merge cost accordingly.
 
-**Eligibility** decides whether a value is safe to match as a substring (§R14 forbids masking an ordinary word). It applies to values found by name, where nobody vouched for the value:
+Enumeration must not use a non-overlapping iterator (`find_iter` under `LeftmostFirst` or `LeftmostLongest`): it suppresses a later-starting match that overlaps its predecessor, so the merge in [section 3.4](#34-spans) never receives the part that extends the union. With patterns `ABCDEF` and `DEFGHI` in `ABCDEFGHI`, leftmost-longest reports only `0..6`; overlapping enumeration reports `0..6` and `3..9`, whose union `0..9` is the merged span, leaving no part of either value in the rendered text (the test in [section 3.4](#34-spans)). The same holds through a chain: findings that overlap only through intermediaries still merge into one run. In `aho-corasick` 1.1.5, `Standard` is the only match kind that supports overlapping searches; it is also the only kind its stream iterator accepts, though that iterator yields non-overlapping matches and must not be used directly ([section 3.6](#36-streams)).
 
-- at least `min_chars` characters after trimming; the default is 8, as scribe and canon have it, and Orbit passes 4 to keep its behaviour;
-- not an ordinary word: the union of Orbit's 11 and canon's 14;
-- not a run of fewer than 12 decimal digits, which recurs inside ids and timestamps (Orbit).
+Equal bytes under different names are canonicalized before compilation, not at span merge. Encoding every value in every form can give identical byte sequences to different names: two names for one value, or one name's raw form beside another name's base64 or percent-encoded form of a different value. The matcher reports one pattern for a match, so a comparator downstream sees only the registered name and cannot apply [section 3.4](#34-spans) rule 3 to names it never receives; left to registration order, the first name registered wins. Registrations are therefore grouped by exact compiled bytes across all names and all forms, and each distinct byte sequence is registered once, under the bytewise smallest name in its group; identical forms from one name dedupe into the same group. The surviving name is the same for either input order. This resolves equal compiled live-value registrations before matching, so [section 3.4](#34-spans) rule 3 never receives two live-value findings on those same compiled bytes to choose between; the smallest name has already been selected at registration. That scoping applies only to live values: it does not limit rule 3 for shape findings, which can tie on start and length over the same original span and are then decided by the smaller rule `id` (see [section 3.4](#34-spans)). Where the keyword prefilter ([section 3.2](#32-shape-rules)) shares this automaton, a byte sequence likewise carries every role it stands for — value names and keyword rules — so neither registration captures the other's match by position alone. Overlapping enumeration is what makes that true for patterns that start inside another pattern's match, not only for identical bytes: both occurrences are reported, each under every role its bytes carry.
 
-A value the caller hands over explicitly is matched as long as it is not empty, as Orbit's `redact_secret_values_text` does.
+**Eligibility** filters candidate values found by name, where nobody vouched for the value. It lowers the risk of masking known ordinary words and short numeric ids (the ordinary-word clause of STD-05@3 §R14), and it inspects only the candidate value globally — never the surrounding identifier at a match site (see [the live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears)):
 
-Values match anywhere, not only as whole tokens. Canon's whole-token rule spares `abc<value>def`, and a secret pasted into a URL or concatenated into a log line is exactly that. Eligibility is what protects ordinary text; a boundary rule protects it by leaking.
+- at least `min_chars` **Unicode scalar values** (`chars().count()`) after trimming (`value.trim()`), **not** UTF-8 bytes (`value.len()`). The default is 8, matching scribe's and canon's length unit (`chars().count()`). Orbit (`redaction/env.rs:485–490` at `bfd9364f64`) checks UTF-8 bytes (`trimmed.len() >= 4`), so passing `min_chars = 4` does **not** reproduce Orbit's byte floor: a trimmed multibyte value of 1–3 characters with 4 or more UTF-8 bytes (such as `éé`, `abé`, `🔑` or `日本語`) is accepted by Orbit and rejected by `min_chars = 4`;
+- not an ordinary word, matched case-insensitively (`eq_ignore_ascii_case`) after trimming: the disjoint union of Orbit's 11 words (`user`, `true`, `false`, `none`, `null`, `root`, `main`, `test`, `prod`, `local`, `auto`, `env.rs:492–498`) and canon's 14 words (`authentication`, `authorization`, `credential`, `credentials`, `definitely`, `development`, `example`, `password`, `passwords`, `placeholder`, `production`, `secret`, `secrets`, `token`, `redact.rs:22–37`) — 25 words total;
+- not a run of fewer than 12 ASCII decimal digits, which recurs inside ids and timestamps (Orbit). For pure ASCII digits, byte length and character count coincide, so `< 12` bytes and `< 12` characters are equivalent.
+
+Trimming applies only to the eligibility check; matching uses the original value and its encoded forms, as Orbit does. A value the caller hands over explicitly is matched as long as it is not empty, as Orbit's `redact_secret_values_text` does.
+
+Intended migration behaviour for each adopter's named values:
+
+| Adopter | Floor in `cw-redact` | Intentional changes from the cited revision |
+| --- | --- | --- |
+| Orbit (`bfd9364f64`, stage 5) | `min_chars = 4` (deliberate change, not byte-for-byte parity) | Switches from UTF-8 bytes (`trimmed.len() >= 4`) to characters, rejecting trimmed 1–3-character values of ≥ 4 UTF-8 bytes unless registered explicitly (or Orbit decides before stage 5 to add a byte-length compatibility check). Adopts the 25-word union, sparing canon's 14 words (5–14 ASCII letters, all eligible at floor 4). Trimming and `< 12`-digit exclusion match Orbit. |
+| scribe (`7b528fd1e0`, stage 1) | `min_chars = 8` (default) | Length unit stays characters (`MIN_SECRET_CHARS`). Gains trimming (whitespace-padded values trimming below 8 characters are rejected), the 25-word union (10 of canon's words are 8+ characters and were previously masked; Orbit's 11 and canon's 4 shorter words stay under 8 characters), and `< 12`-digit exclusion (8–11 ASCII digits were previously masked). |
+| canon (`5b9291cb19`, stage 1) | `min_chars = 8` (default) | Length unit stays characters (`MIN_VALUE_CHARS`). Gains trimming (values trimming below 8 characters or to one of the 10 long ordinary words are rejected) and `< 12`-digit exclusion (8–11 ASCII digits were previously masked). Canon's 14 words already match case-insensitively because all 14 are ASCII letters; Orbit's 11 words are 4–5 characters and stay under 8 characters. Named values match anywhere instead of only as whole tokens, pending the [open decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears). |
+
+Values match anywhere, not only as whole tokens. Canon's whole-token rule spares a value glued to word characters, as in `abc<value>def` and `prefix<value>`, but still masks a delimited value, as in `https://host/?t=<value>&x=1`, where `=` and `&` are not word characters (see [the live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears) for the boundary condition). A secret concatenated into a log line without delimiters is the glued case. Eligibility reduces ordinary-word collisions globally, while matching anywhere deliberately trades away canon's whole-token boundary so concatenated secrets do not leak. That trade-off does **not** by itself satisfy STD-05@3 §R14's ordinary-identifier clause; reconciling it is an [open decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears).
 
 **Which variables are secret** stays the caller's choice: scribe passes its configured names, canon its list. For a caller that wants the heuristic, `secret_name` is Orbit's `is_sensitive_env_name`, with the exceptions passed in instead of naming Orbit's variables.
 
@@ -82,7 +94,7 @@ A rule is data:
 | `pattern` | a Rust `regex` |
 | `secret` | the capture group that is masked; the rest of the match is kept as written |
 | `keywords` | literals, one of which must be in the text before the pattern runs |
-| `filter` | none, a checksum, or a rarity floor ([section 3.3](#33-filters)) |
+| `filter` | none, a checksum, or rarity — an upper token-efficiency cutoff ([section 3.3](#33-filters)) |
 | `profile` | `strict` or `wide` |
 | `group` | `credential`, or `ssh-identifier`, which a caller opts into |
 | `examples`, `counter_examples` | strings a test checks: each example must be found, each counter-example must not |
@@ -100,20 +112,55 @@ Rules come from three places.
 A filter runs on the captured secret after the pattern matches, and can only remove a finding.
 
 - **Checksum.** Some token formats end in a checksum of the rest, so a string of the right shape that fails it is not a token. Kingfisher ships these as "offline checksums". Which formats to cover is settled at stage 3 from the providers' own documentation.
-- **Rarity.** A generic rule (`secret = "…"`) matches any quoted string, so it needs a test for "looks random". The current best published test is token efficiency: the characters of a string divided by the number of byte-pair tokens it encodes to. English packs many characters into a token; a random string does not. Betterleaks uses the `cl100k_base` vocabulary with a floor of 2.5. Its author reports, on CredData's extracted values, recall 98.6% and precision 57.3% for token efficiency against 70.4% and 21.1% for Shannon entropy at 3.5. Those are the author's own figures from a script he says was machine-written. Stage 0 reproduces them before anything is built on them.
+- **Rarity.** A generic rule (`secret = "…"`) matches any quoted string, so it needs a test for "looks random". The current best published test is token efficiency: the length of a string divided by the number of byte-pair tokens it encodes to, with the `cl100k_base` vocabulary in the article's experiments. The direction is an **upper cutoff, not a floor**: English packs many characters into a token, so ordinary text has a high ratio; a rare, secret-like string encodes to many short tokens, so a *low* ratio is the credential-like signal. A candidate passes only when its ratio is on the low side of the cutoff — at or below (`<= 2.5`) in the extracted-values experiment below, and strictly below (`< threshold`, rejecting `>= threshold`) in the published end-to-end code.
+
+Three configurations in the February 2026 article ["Rare Not Random"](https://lookingatcomputer.substack.com/p/rare-not-random) must not be conflated. Stage 0 ([section 5.2](#52-reference-tools), [section 6](#6-the-stages), [references/benchmark.md](references/benchmark.md)) measures the third and only a ratio-only count split for the first; it does not reproduce configuration 1's full classification experiment, and the second is published context only.
+
+1. **Extracted-values experiment (classification only).** The author sliced every labelled value out of CredData's data files at the ranges given in its index files, and classified those already-extracted values. He states explicitly that this does not evaluate detection from raw text — it evaluates token efficiency as a post-regex filter on already-captured candidates, not as a standalone detector. At an upper token-efficiency cutoff of 2.5 (pass when `<= 2.5`) he reports recall 98.6% and precision 57.3% (F1 0.725); for Shannon entropy at the generic-secret cutoff of 3.5 (pass when `>= 3.5`, the opposite direction) he reports recall 70.4% and precision 21.1% (F1 0.325). Adding his word filter — rejecting a value with more than one occurrence of a word of 4 or more characters — gives token efficiency recall 95.8% / precision 80.4% (F1 0.874) and entropy recall 67.1% / precision 76.6% (F1 0.715). These are the author's own figures from a script he says was machine-written; he could not get CredData's benchmarking script working and wrote his own. Stage 0 does **not** reproduce this experiment. The harness (`scripts/redact-bench/score.py`, `token_efficiency`, called from `scripts/redact-bench/bench.py`) runs only a raw `cl100k_base` ratio split at `2.5` on CredData's located values (Unicode code points divided by ordinary BPE tokens) and emits raw counts in three buckets: `At or above 2.5` (including exact equality, `2 * len(value) >= 5 * tokens`, so equality is grouped with the high, non-credential-like bucket rather than the published chart classifier's positive `<= 2.5` class), `Below 2.5` (strictly below), and `No value` (unlocated single-line annotations). Because exact equality is merged into `At or above 2.5`, the checked-in table cannot recover the published positive (`<= 2.5`) count exactly. The remaining reproduction work — still unrun — is separating exact equality into the `<= 2.5` positive class (or its own bucket), applying the published preprocessing, comparing Shannon entropy at `3.5` (`>= 3.5`), applying the word filter (>1 occurrence of a word of 4 or more characters), and reporting precision, recall and F1 metrics.
+2. **Tuned end-to-end result (the published F1 0.892).** Running the Betterleaks scanner over the CredData dataset with the author's own configuration — new rules added and tweaks made to the existing default config, the token-efficiency filter, and a low entropy cutoff on the generic rule (`generic-api-key` carries `entropy = 2.73` alongside `tokenEfficiency = true` in his `token_efficiency.toml`) — yields precision 0.9128, recall 0.8725, F1 0.8922. The article labels that run "Token Efficiency + (Low) Entropy on Generic Rule + Rule tweaks". Its variants show the parts: just token efficiency plus the rule tweaks gives F1 0.8696 (dropping the low generic entropy cutoff adds roughly 700 false positives: 1722 against 1031), and just entropy plus the rule tweaks gives F1 0.7756. The published end-to-end token-efficiency filter is also adapted from the chart comparison above: it strips newlines from the analysed candidate when its byte length is under 20 and it contains a newline or carriage return, it rejects on a wordlist match, and its upper cutoff **varies for short inputs** — 2.5 generally, but 2.1 when the analysed byte length is under 12 and a wordlist match is present (with no such match it falls back to 2.5). Duplicates were removed before this benchmark, and the author cautions that some CredData labels look wrong, so the F1 could be off by roughly ±0.05.
+3. **Proposed default-rules reference run (stage 0).** This design's stage 0 runs Betterleaks with its **default rules** through the same harness as the other reference tools on C1 and C3 ([section 5.2](#52-reference-tools)), and separately records only the ratio-only token-efficiency count split at 2.5 described under configuration 1 (not a reproduction of configuration 1's published preprocessing, entropy or word-filter comparisons, or classification metrics). It does not run the author's tuned configuration of configuration 2, so its Betterleaks numbers are a new measurement on this design's harness — not a reproduction of F1 0.8922, and not expected to match it. The bars in [section 5.3](#53-the-bars) are fixed from the measured reference tools, not from the published tuned figure.
 
 Rarity needs a byte-pair vocabulary of over a megabyte. It sits behind a `wide` feature, off by default.
 
 ### 3.4 Spans
 
-Findings are spans over the original text. Overlapping spans merge into one; a merged span takes the label of a live value over a shape, and of the earlier rule otherwise. The text is rendered once.
+Findings are spans over the original text. Every enumerated occurrence is a finding ([section 3.1](#31-live-values)): enumeration is not thinned to a non-overlapping subset first. Overlapping spans merge into one: a merged span is a run of findings whose spans overlap, directly or through a chain, and its span is the union of the run — a later-starting finding that extends an earlier one extends the merged span to its own end. Merge work runs over every reported finding — including overlapping findings that collapse into the same merged span — so its cost grows with the report count, not only with the number of final merged spans. The text is rendered once, from the merged spans, so no part of a merged span survives in the output.
+
+A merged span takes the label of its winning finding. The winner is chosen from one kind: a live value if the run has one, otherwise a shape. Within that kind it is the first finding by:
+
+1. the earliest start;
+2. the longer span;
+3. the smaller name (for a live value) or `id` (for a shape), compared as bytes.
+
+The builder refuses two rules with the same `id`, so rule 3 always decides between two shapes that tie on the first two. Those two shapes necessarily match the same original span — same start and same length, hence the same original bytes — and rule 3 selects the smaller rule `id`, compared as bytes. This same-span shape tie-break is separate from live-value deduplication in [section 3.1](#31-live-values), which groups identical compiled live bytes before matching and therefore never presents rule 3 with two live findings on those bytes; it does not remove or alter the shape case. Two findings from one rule that tie there carry the same label, so the tie changes nothing.
+
+Rule order and value order take no part in this choice. Two things stay invariant, and they differ:
+
+- **Spans** do not depend on rule order, value order or labels. A merged span is the union of its run, and that union is the same whichever finding names it. Adding or removing a rule can change spans, because it changes the findings.
+- **Rendered markers** do not depend on rule order or value order, because the choice reads only kind, position, length and name or `id`. They do depend on which rules exist: a rule added later that wins a merged span changes that span's label, and so its marker. A rule's `label` is part of the marker contract ([section 3.7](#37-markers)).
 
 This replaces Orbit's sequence of replace-all passes and the segment bookkeeping `pattern.rs` and `values.rs` keep to recover original offsets after each pass. Two properties come with it:
 
-- **Idempotent.** Redacting redacted text changes nothing, because a marker matches no rule. The crate checks this when a redactor is built: it renders the marker for every label and scans the result. A marker that produces a finding is a build error.
-- **Order-free.** A result does not depend on the order of the rules.
+- **Idempotent, under the marker conditions of [section 3.7](#37-markers).** Repeat redaction preserves output only when two things hold for every marker the redactor can render: no rule or live value finds anything in the redacted text, and rendering a marker again at its own length with the same label gives the same marker.
 
-One case needs a second pass. A live value can sit inside a longer credential that no pattern matches until the value is hidden: Orbit's `sk-` rule over literal-masked text (`pattern.rs:341–350`). So when a value was found, the shape rules also run over the text with each value span replaced by a placeholder, and those findings join the merge. Orbit's tests for exposed boundaries are the cases this must pass.
+An earlier version of this section claimed redacting redacted text always changes nothing, because a marker matches no rule, checked by rendering the marker for every label and scanning the result at build time. That scan cannot prove the claim. A marker that matches nothing on its own can still be captured by a context rule once the surrounding text is present (`Authorization: <marker>`, `token=<marker>`, a JSON property, a URL password), can complete a match together with neighbouring text, or can itself be, contain or complete a live value. And because the marker is a function of the span's length ([section 3.7](#37-markers)), a second pass renders it at the marker's length, not the secret's; a callback whose output varies with length need not produce the same marker twice. A scan of one isolated rendering per label therefore says nothing about other lengths, labels added later by `with_values`, or neighbouring text, and no finite scan can prove an arbitrary callback clean at every length. The builder's check in section 3.7 is a sampled guard against the common violations, not a proof, and the remaining obligation is the caller's.
+- **Order-free.** Rules and values can be added in any order. The invariants above say what that guarantees.
+
+One case needs a second pass. A live value can sit inside a longer credential that no pattern matches until the value is hidden: Orbit's `sk-` rule over literal-masked text (`pattern.rs:341–350`). So when a value was found, the shape rules also run over the text with each value span replaced by a placeholder, and those findings join the merge under the same key. Orbit's tests for exposed boundaries are the cases this must pass.
+
+**Tests.** Proposed, through the public API (`Redactor::builder`, `text`, `scan`), each run with both orders of the rules:
+
+- Two shape rules, `alpha` (label `ALPHA`) and `beta` (label `BETA`), whose matches overlap in three ways: the same start with different lengths, where the longer match's label wins; the same start and length, where `alpha` wins; and different starts, where the earlier start wins even when the later match is longer. Each asserts equal `text()` and `scan()` output in both orders, and the expected label.
+- A live value named `deploy-token` and a shape rule `github-token`, with distinct labels, overlapping on one secret. The value's label must be the same in all four combinations of rule order and value order.
+- Two live values under different names (`alpha-token` and `beta-token`) holding the same value, built through the public API in both orders. Both orders assert identical `scan()` findings — same span, same winning name, the bytewise smallest (`alpha-token`) — and identical `text()` markers. The same assertion covers a collision between encoded forms, where one name's raw value is the base64 form of the other name's value, so the compiled bytes still coincide under two names. Intended location: `crates/cw-redact/tests/span.rs`, when the crate lands at stage 1; no crate exists yet.
+- Two partially overlapping distinct live values, registered explicitly with `.value("alpha-token", "ABCDEF")` and `.value("beta-token", "DEFGHI")` so eligibility ([section 3.1](#31-live-values)) does not filter the synthetic strings out, over the input `ABCDEFGHI`, built through the public API in both value orders. Each order asserts the same single merged `scan()` finding — span `0..9`, naming `alpha-token`, the winner by earliest start (rule 1 above) — and a `text()` result that is exactly the one marker for that merged finding, with no character of the union surviving: in particular not the `GHI` that a non-overlapping enumeration would leave unmasked. Intended location: `crates/cw-redact/tests/span.rs`, when the crate lands at stage 1; no crate exists yet.
+- Dense overlapping live values that collapse into one span: registered explicitly with `.value("short", "aa")` and `.value("long", "aaa")` over `aaaa`, built through the public API in both value orders (and compared against registering only `"short"`). Each order asserts the single merged `scan()` finding — span `0..4`, naming `"long"` (earliest start `0`, longer length `3` beats `"short"`'s `2` by rule 2 above) — and a single rendered marker for `0..4`, confirming the complete-union result is unchanged even though adding `"long"` increases overlapping reports from 3 (`0..2`, `1..3`, `2..4`) to 5 (adding `0..3`, `1..4`). Intended location: `crates/cw-redact/tests/span.rs`, when the crate lands at stage 1; no crate exists yet.
+- A build with two rules that share an `id` fails.
+- Repeat redaction in context. For each shipped context form — a header line, a `key=value` assignment, a JSON property in text, a query `key=`, and a password in a URL — a secret sitting in that form is redacted, and the result is redacted again and must be unchanged. This runs with the default marker and with each shipped format (Orbit's upper-case set, scribe's `[redacted:<label>]`, canon's `***`), and with the marker left glued to word characters on either side, as the surrounding text of a finding leaves it. A marker that passes a scan on its own but is captured by one of these forms around it fails this test.
+- A marker that is clean alone but fires in context is refused at build. The test callback renders a plain word in place of every marker: alone, no shipped rule matches it, but inside the header and assignment templates of [section 3.7](#37-markers) a context rule captures it as the value. Building with that callback fails, where a builder that scanned each marker only in isolation would accept it.
+- Length-dependent rendering. A callback that prints the length it was given (for example `[len=<n>]`) is refused at build: rendering it at a sampled length and again at that rendering's length gives a different marker, so it is no fixed point and would churn on every pass. A callback whose output does not depend on length, and one whose output renders itself unchanged at its own length, pass the length check, and secrets of lengths below, inside and above the sampled spread and the marker's own length all satisfy `text(text(x)) == text(x)` under them.
+- Labels added later are checked too. `with_values` adding a named value whose label's sampled marker matches a rule, alone or inside a context template, fails instead of silently producing a redactor whose output a second pass would change.
+- A property test (C4) generates rule sets and values, shuffles their order, and asserts equal spans and markers. It also asserts `text(text(x)) == text(x)` for generated inputs, including inputs that already contain markers inside the context forms above. The property runs with the shipped markers only: no finite generated test proves an arbitrary caller callback, whose lengths and neighbourhoods are unbounded, so the repeat-redaction property for those callbacks rests on the caller's obligation in section 3.7.
 
 ### 3.5 Structured text and bytes
 
@@ -122,17 +169,62 @@ One case needs a second pass. A live value can sit inside a longer credential th
 
 ### 3.6 Streams
 
-A captured stream arrives in chunks, and a secret can straddle two. `Stream` holds back:
+A captured stream arrives in chunks, and a secret can straddle two. `Stream` preserves the same overlapping live-value union as one-shot `text()` and `scan()` ([section 3.1](#31-live-values), [section 3.4](#34-spans)) across every chunk boundary and across `flush()`.
 
-- the longest suffix that is a proper prefix of a live value form, which is the automaton's state and costs nothing extra (Orbit's holdback, `env.rs:182` and the functions after it, done by the automaton);
-- the unfinished last line, up to 8 KiB, so a header rule sees its whole line;
+**Why `aho-corasick` 1.1.5's stream iterator cannot be used.** Sharing `MatchKind::Standard` does **not** make the stream iterator equivalent to one-shot overlapping enumeration. In `aho-corasick` 1.1.5:
+
+- `Automaton::try_stream_find_iter` (and `AhoCorasick::try_stream_find_iter`, `stream_find_iter`, `try_stream_replace_all` and `try_stream_replace_all_with`) explicitly yields **non-overlapping** matches (`src/automaton.rs:552–567`): `StreamChunkIter::get_match` reads only match index `0` (`src/automaton.rs:1241–1243`), and `StreamChunkIter::next` resets `self.sid = self.start` after every match (`src/automaton.rs:1142`).
+- With `ABCDEF` and `DEFGHI` on `ABCDEFGHI`, one-shot overlapping enumeration reports `0..6` and `3..9` (union `0..9`), while `try_stream_find_iter` reports only `0..6` and resets before `DEF`, dropping `3..9`. With same-end or nested patterns such as `app` and `append` (the example in `src/ahocorasick.rs:1656–1673`), it reports only index `0` and drops the longer match.
+- It is also `std::io::Read`-driven (pull-based) rather than push-based (`push`, `flush`, `finish`), and `AhoCorasick` itself does not implement `automaton::Automaton` publicly in 1.1.5 (the concrete `dfa::DFA`, `nfa::contiguous::NFA` and `nfa::noncontiguous::NFA` types do).
+
+**Overlap-preserving live-value matching.** `Stream` drives a concrete `MatchKind::Standard` `Automaton` directly without `try_stream_find_iter` and without prefilter skipping. Starting from `sid = aut.start_state(Anchored::No)` and absolute offset `cursor = 0` (with emitted offset `emitted = 0`):
+
+1. **Step every byte without resetting.** For each incoming byte `b`, advance `sid = aut.next_state(Anchored::No, sid, b)` and set `end = cursor + 1` (`cursor = end`). Never reset `sid` to `start` on a match: the failure chain keeps every proper suffix of the stream active for future matches.
+2. **Enumerate every match at every end offset.** When `aut.is_match(sid)` is true, loop `index` over `0..aut.match_len(sid)`. For each `pid = aut.match_pattern(sid, index)` that carries a live-value role (pure keyword-only entries do not emit live-value findings; equal-byte canonicalization from [section 3.1](#31-live-values) has already assigned each distinct byte sequence its bytewise smallest name), emit candidate finding `(span = (end - aut.pattern_len(pid))..end, name)`. Empty patterns cannot exist because explicit values are non-empty and eligibility enforces `min_chars >= 1`, so every match has length `>= 1`.
+3. **Coalesce overlapping pending runs incrementally.** Keep a sorted, pairwise-disjoint queue of pending merged live-value runs, each holding its union `span` (`start..end`) and its current winning finding under [section 3.4](#34-spans) (earliest `start`, then longer span, then bytewise smallest `name`). When a new finding `f` with span `s..e` arrives, coalesce it with **all** pending runs that strictly overlap it (`r.start < e && s < r.end`), replacing them with one run whose span is `min(starts)..max(ends)` and whose winner is the best of `f` and the coalesced runs' winners. Adjacent touching spans (`r.end == s`) do **not** merge. A single new finding can bridge previously disjoint pending runs, and a chain of overlapping values can grow arbitrarily longer than the longest single pattern without being split.
+4. **Hold back behind the safe commit horizon.** After processing a chunk, let `safe` be the earliest absolute stream offset at which any future live-value match (with `end > cursor`) could start:
+   - With no live values compiled, `safe = cursor`.
+   - From `Automaton` alone, `max_live_value_len` (the longest live-value form in bytes, bounded above by `aut.max_pattern_len()`) gives the sound bound `safe = cursor.saturating_sub(max_live_value_len - 1)`: no future match of length `<= max_live_value_len` can start strictly before `cursor + 1 - max_live_value_len`.
+   - Because `aho-corasick` 1.1.5's `Automaton` trait does not expose the matched prefix depth of a `StateID`, achieving the tightest holdback (Orbit's longest suffix that is a proper prefix of a live-value form, `env.rs:182` and following) requires a build-time prefix-length lookup for live-value prefix states, giving `safe = cursor - proper_prefix_len(sid)`. Since `proper_prefix_len(sid) <= max_live_value_len - 1`, both bounds satisfy the same invariant: no future live-value match can start strictly before `safe`. When the automaton also holds keyword literals, keyword-only patterns should not inflate live-value holdback.
+   - **Finalization invariant:** no future byte can produce a match that overlaps, extends, re-labels or bridges any pending run whose `run.end <= safe`. Therefore, after each `push`:
+     1. While the front pending run satisfies `run.end <= safe`, pop it, pass plain bytes `[emitted, run.start)` and the finalized merged live-value finding (`run.span`, `run.winner`) to the line/PEM stage, and set `emitted = run.end`.
+     2. Compute `plain_end = match pending.front() { Some(front) => safe.min(front.start), None => safe }`. Pass plain bytes `[emitted, plain_end)` to the line/PEM stage and set `emitted = plain_end`.
+     3. Retain bytes `[plain_end, cursor)`, `sid`, and all remaining pending runs (each has `run.end > safe`).
+
+**Holdback buffers and shape rules.** `Stream` holds back:
+
+- the live-value holdback `[plain_end, cursor)` and open pending live-value runs above;
+- the unfinished last line of finalized bytes, up to 8 KiB, so a header rule sees its whole line;
 - everything from a private-key header until its end marker.
 
-`flush` releases the held line for a caller that echoes interactively. A live value is still caught across a flush, because the automaton state survives it. A shape split by a flush is missed; that is the stated price of interactivity.
+Because bytes after `plain_end` are withheld from the line/PEM stage, a live-value run spanning a newline or exceeding the 8 KiB line cap stays unsplit until `run.end <= safe` (or `finish`). When a line completes (newline, 8 KiB cap, `flush`, or `finish`), shape rules run over the line — and, when it contains any finalized live-value span, also over the line with each finalized live-value span replaced by a placeholder (the second pass of [section 3.4](#34-spans)) — then merge with the finalized live-value spans under section 3.4's comparator and render markers once. A finalized live-value span that exceeds the 8 KiB line cap is emitted as one merged finding/marker rather than split at the cap.
+
+**`flush` and `finish`.**
+
+- `flush` releases the held unfinished last line of finalized bytes up to `plain_end` for a caller that echoes interactively. It **must not** reset `sid`, **must not** emit bytes in `[plain_end, cursor)`, and **must not** finalize or discard any pending run with `run.end > safe`. A live value, overlapping pair, or chain split across a `flush` therefore retains its automaton state and open run and still emits the single merged union and winning marker identical to one-shot `text()`. (Emitting an open run at `flush` would either split one union into multiple markers or — when an earlier-starting match completes after the flush — leak bytes of the earlier match and pick the wrong winner.) With the tight `proper_prefix_len(sid)` holdback, interactive text that is not a proper prefix of a live value and has no open run releases immediately on `flush`. A shape rule split by a `flush` is still missed; that is the stated price of interactivity.
+- `finish` marks EOF (`safe = cursor`), finalizes every remaining pending run in order, hands all remaining bytes up to `cursor` and their finalized live-value spans to the line/PEM stage, runs shape rules (and the value-masked second pass where applicable), merges, and renders the remaining output.
+
+**Tests (stage 2).** Proposed, through the public API (`Redactor::builder`, `text`, `stream` with `push`/`flush`/`finish`). Intended location: `crates/cw-redact/tests/stream.rs`, when `Stream` lands at stage 2; no crate exists in this tree yet. Every live-value case registers synthetic short strings explicitly with `.value(...)` so eligibility ([section 3.1](#31-live-values)) does not filter them out, and compares streamed output directly against one-shot `text()`:
+
+- **Partially overlapping values.** `.value("alpha-token", "ABCDEF")` and `.value("beta-token", "DEFGHI")` over `"ABCDEFGHI"` and `"prefix ABCDEFGHI suffix"`, in both value registration orders, streamed at every single-split boundary, as 1-byte chunks, and with `flush()` at each boundary (including immediately after `"ABCDEF"`). Every run asserts the exact same output as one-shot `text()` — one marker for `alpha-token` covering the full union (`0..9` / `7..16`), not two markers, and with no character of the union (in particular not `GHI`) surviving.
+- **Chain spanning multiple chunks.** `.value("alpha", "ABCDEF")`, `.value("beta", "DEFGHI")`, `.value("gamma", "GHIJKL")` and `.value("delta", "JKLMNO")` (union length 15, longer than `max_live_value_len = 6`) over `"xABCDEFGHIJKLMNOy"`, in forward and reverse registration order, delivered in 3-byte chunks (`"xAB"`, `"CDE"`, `"FGH"`, `"IJK"`, `"LMN"`, `"Oy"`), 1-byte chunks, and splits with `flush()` between chunks (including after `"xABCDEF"` and `"xABCDEFGHI"`). Every run asserts `"x" + marker("alpha") + "y"`, identical to one-shot `text()`, with a single merged union covering `1..16` and no substring of the chain surviving.
+- **Earlier-starting match completing after `flush`.** `.value("inner", "CDEF")` and `.value("outer", "BCDEFG")` over `"ABCDEFG"`, split as `push("ABCDEF")`, `flush()`, `push("G")`, `finish()`. Asserts `"A" + marker("outer")` — neither `"B"` leaked nor `inner` winning.
+- **Bridging match across disjoint pending runs and `flush`.** `.value("left", "AB")`, `.value("right", "EF")` and `.value("bridge", "ABCDEFGH")` over `"ABCDEFGH"`, split as `push("ABCDEF")`, `flush()`, `push("GH")`, `finish()`. Asserts the single marker for `bridge` (`0..8`).
+- **Same-end nested matches.** `.value("short", "DEF")` and `.value("long", "ABCDEF")` over `"ABCDEF"`, chunked and flushed across boundaries. Asserts the single marker for `long` (`0..6`), matching one-shot (guarding against index-0-only emission).
+- **Adjacent non-overlapping values.** `.value("first", "ABCDEF")` and `.value("second", "GHIJKL")` over `"ABCDEFGHIJKL"`, chunked and flushed. Asserts `marker("first") + marker("second")` (two markers, matching one-shot; touching spans do not merge).
+- **Non-prefix interactive `flush`.** With live values registered that share no prefix with `"password: "` (and the tight proper-prefix holdback enabled), `push("password: ")` followed by `flush()` releases `"password: "` before `finish()`.
+- **Equal-byte canonicalization and shape overlap.** Equal-byte live values across chunks and `flush` match one-shot's bytewise smallest name; a finalized live value overlapping a shape rule on the same line yields the single merged span with the live value's label; and a shape rule split by `flush()` remains documented as missed.
 
 ### 3.7 Markers
 
-The three projects persist three marker formats, and each is a contract in its own stored data. The caller supplies the marker as a function of the finding's label and length. The crate ships one default, `[REDACTED:<label>]`. Orbit's upper-case set, scribe's `[redacted:<label>]` and canon's length-capped `***` are each a few lines in their project.
+The three projects persist three marker formats, and each is a contract in its own stored data. The caller supplies the marker as a function of the finding's label and length. For a merged span these are the label of its winning finding and the span's length, as [section 3.4](#34-spans) defines. The crate ships one default, `[REDACTED:<label>]`. Orbit's upper-case set, scribe's `[redacted:<label>]` and canon's length-capped `***` are each a few lines in their project.
+
+Repeat redaction preserves output only under two conditions, for every label the redactor can render (its rules' labels and its named and explicit values' names) and every span length it can be asked to render:
+
+1. **Nothing is found in redacted text.** Scanning text containing a rendered marker finds nothing: not the marker alone, not the marker inside a context form a context rule fires in (a header line, a `key=value` assignment, a JSON property, a query `key=`, a password in a URL), not the marker glued to neighbouring word characters, and not a match spanning the marker and its neighbours. Live values are findings too, so a marker that is, contains or helps complete a live value, in any of its encoded forms ([section 3.1](#31-live-values)), breaks this condition. For the JSON entry point the same equality must also hold for the whole-value mask under a credential-named key ([section 3.5](#35-structured-text-and-bytes)), which re-fires on already-redacted values by construction.
+2. **The marker is a fixed point under re-rendering.** Where `m` is the marker rendered for a label at a span's length, rendering that label again at `m`'s length gives `m` again. A length-dependent callback that breaks this churns on every pass even when its label never changes: a marker that prints the length it was given renders a different length each time. The default marker ignores length, so this condition holds for it by construction, as it does for the three shipped formats; all four are also tested in context ([section 3.4](#34-spans) Tests) rather than assumed clean there.
+
+The builder's check covers only a sample of these conditions, because neither the callback's lengths nor the neighbourhoods a marker can land in are bounded. For every label known at build, the builder renders the marker at a fixed spread of lengths (proposed: every length from 1 to 64, and each rendering's own length), scans each rendering alone and inside the context templates named in condition 1, and checks condition 2 for those pairs; a finding or a non-fixed rendering is a build error. `with_values` reruns the same check for the labels it adds. Passing establishes that the sampled cases are clean and nothing more: a callback can be clean at every sampled length and still match a rule at an unsampled length, in an unsampled neighbourhood, or under a label nobody has rendered yet. The remaining obligation is the caller's — a marker callback must satisfy both conditions for every label and length it will be used with. A callback outside them can re-mask its own output on the second pass, come back under a different label, or churn between lengths without settling, and the crate does not claim otherwise. In particular, scanning a rendered marker on its own is never offered as proof of idempotence for an arbitrary callback.
 
 ## 4. The crate
 
@@ -145,7 +237,7 @@ let redactor = Redactor::builder()
     .profile(Profile::Strict)
     .rule(orbit_lease_token())                     // a project's own rule
     .marker(Marker::default())
-    .build()?;                                     // fails on a marker a rule matches
+    .build()?;                                     // fails if a sampled marker matches a rule (3.7)
 
 redactor.text(input)            // -> String
 redactor.bytes(input)           // -> Vec<u8>
@@ -159,7 +251,7 @@ redactor.with_values(more)      // a new redactor that shares the compiled rules
 - A `Redactor` is immutable, `Send + Sync`, and cheap to clone. It reads no environment and no file, and makes no network call.
 - A program that learns secrets as it runs (Orbit, when it mints a token or starts a child) keeps its own registry and swaps in `with_values`. The expiry and the cap are that program's policy.
 - `Debug` on a `Redactor` prints value names and rule ids, never a value (§R13), as scribe's does.
-- `scan` exists because `text` is built on it. Orbit's `is_high_confidence_single_token_credential` is `is_credential`.
+- `scan` exists because `text` is built on it. A merged finding names its winning finding's rule id or value name ([section 3.4](#34-spans)), so `scan` and the rendered marker agree. Orbit's `is_high_confidence_single_token_credential` is `is_credential`.
 
 ### 4.2 Modules
 
@@ -202,9 +294,40 @@ No Vectorscan: both leading Rust scanners use it to scan gigabytes of repositori
 | C1, public | CredData: 73,842 labelled lines from 297 repositories, 4,583 of them true credentials, in eight categories. Tooling is Apache-2.0; each file keeps its source project's licence | fetched by its own script; never vendored |
 | C2, project cases | every case in the three projects' redaction tests, as rows of input and expected spans | checked into the crate |
 | C3, clean | text with no secrets, where any mask is damage: the tracked sources and docs of the constellation repositories at pinned commits, less their redaction fixtures | fetched by script |
-| C4, values | generated: random values, in every form, in varied surroundings, at every chunk split | a property test in the crate |
+| C4, values | generated: random values, in every form, in varied surroundings; streamed, at every chunk split | a property test in the crate |
 
-CredData's secret values are replaced by generated ones of the same character set and length. A checksum cannot hold on a generated value, so C1 is scored with checksum filters off, and checksum rules are proved by their own examples instead. SecretBench is larger (97,479 candidates, 15,084 true); its access terms were not checked for this draft.
+CredData obfuscates the credential values in its files by three documented methods, chosen so that real values are substituted while the detectability of the various tools is damaged as little as possible: replacing the real value with an example value where a fixed pattern is clear (CredData's example is an AWS access key); replacing the entire file containing credential information with an example file (its example is an X.509 key); and random key generation using a regex pattern derived from the character set of the real string and its length. Only the third method is random generation in the character set and length of the real string; the first two substitute example values or files, so the corpus is not one uniform random same-alphabet, same-length replacement. Directory and file names and the directory hierarchy are obfuscated separately.
+
+Checksum policy, stated separately from the obfuscation methods above: because the substitution method varies by credential and need not preserve a value's original checksum, C1 is scored with checksum filters off, and checksum rules are proved by their own examples instead ([section 3.3](#33-filters)). That is this design's scoring policy for C1 — it does not follow from any single obfuscation method, and it is not a claim that every obfuscated value fails its checksum. SecretBench is larger (97,479 candidates, 15,084 true); its access terms were not checked for this draft.
+
+#### C2 named-value eligibility parity cases
+
+In addition to the three projects' existing redaction tests, corpus C2 includes named-value rows that pin character-vs-byte length, trimming, digit exclusion and ordinary-word list differences at both `min_chars = 4` (Orbit's migration setting) and `min_chars = 8` (the default, for scribe and canon). Each row records whether the value is eligible (masked) in each copy at its cited revision and in `cw-redact`. Eligibility rows use a delimited (standalone) occurrence unless the case says otherwise; the three boundary rows below pin canon's whole-token boundary from [the live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears) with an eligible value so that the boundary is the only variable:
+
+| Case | Value (trimmed chars / bytes) | Orbit `bfd9364f64` | scribe `7b528fd1e0` | canon `5b9291cb19` | `cw-redact` (`min_chars = 4`) | `cw-redact` (`min_chars = 8`) | Intentional difference |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Below both floors | `"aé"` (2 / 3) | skip | skip | skip | skip | skip | none |
+| 2-char, 4-byte | `"éé"` (2 / 4) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| 3-char, 4-byte | `"abé"` (3 / 4) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| 1-char, 4-byte | `"🔑"` (1 / 4) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| 3-char, 9-byte | `"日本語"` (3 / 9) | mask | skip | skip | skip | skip | Orbit: byte floor → char floor |
+| At 4-char floor | `"éééé"` (4 / 8) | mask | skip | skip | mask | skip | none (at each adopter's floor) |
+| Below 8-char floor | `"αβγδεζη"` (7 / 14) | mask | skip | skip | mask | skip | none (at each adopter's floor) |
+| At 8-char floor | `"éééééééé"` (8 / 16) | mask | mask | mask | mask | mask | none |
+| Padded under 8 chars | `"  abcdef  "` (6 / 6; 10 untrimmed) | mask | mask | mask | mask | skip | scribe, canon: trimming added |
+| Padded short word | `"  user  "` (4 / 4; 8 untrimmed) | skip | mask | mask | skip | skip | scribe, canon: trimming + word list |
+| 8 ASCII digits | `"12345678"` (8 / 8) | skip | mask | mask | skip | skip | scribe, canon: `< 12`-digit rule |
+| 12 ASCII digits | `"123456789012"` (12 / 12) | mask | mask | mask | mask | mask | none |
+| Orbit ordinary word | `"user"`, `"USER"`, `"true"`, `"auto"` (4 / 4) | skip | skip | skip | skip | skip | none |
+| canon short word (5–7) | `"token"`, `"TOKEN"`, `"secret"`, `"secrets"`, `"example"` (5–7) | mask | skip | skip | skip | skip | Orbit: 25-word union |
+| canon long word (8–14) | `"password"`, `"Password"`, `"production"`, `"authentication"`, … (10 words) | mask | mask | skip | skip | skip | Orbit, scribe: 25-word union |
+| Padded ordinary word | `" password "` (8 / 8; 10 untrimmed) | mask | mask | mask | skip | skip | Orbit, scribe, canon: trimming + 25-word union |
+| Delimited URL boundary | `"fixture-value"` (13 / 13) in `https://host/?t=<value>&x=1` | mask | mask | mask | mask | mask | none — canon masks: `=` and `&` delimit both sides |
+| Glued identifier boundary | `"fixture-value"` (13 / 13) in `prefix<value>` and `my_<value>_id` | mask | mask | skip | mask | mask | canon: whole token → anywhere (underscore neighbour included) |
+| Non-word value edge boundary | `"-fixturevalue"` (13 / 13) in `prefix<value>` (the text `prefix-fixturevalue`) | mask | mask | mask | mask | mask | none — canon masks: the touching value character `-` is not a word character, so the letter neighbour does not glue |
+| Explicit contrast | `"éé"`, `"password"` via explicit `value` | mask | n/a (no explicit-value API) | mask (whole token) | mask | mask | canon: whole token → anywhere; otherwise none (bypasses eligibility) |
+
+Every row marked as an intentional difference is decided before its adopter switches (stage 1 for scribe and canon; stage 5 for Orbit). In C2, `"password"`, `"Password"`, `"production"`, `"authentication"`, `"authorization"`, `"credential"`, `"credentials"`, `"definitely"`, `"development"`, `"passwords"` and `"placeholder"` are tested individually, alongside all 11 Orbit words and all 4 shorter canon words (`"example"`, `"secret"`, `"secrets"`, `"token"`).
 
 ### 5.2 Reference tools
 
@@ -218,9 +341,11 @@ Published figures, for orientation only. Each is the tool author's own and none 
 
 | Tool | Precision | Recall | F1 | Whose figure |
 | --- | --- | --- | --- | --- |
-| Betterleaks, end to end | 0.913 | 0.873 | 0.892 | its author, February 2026 |
+| Betterleaks, tuned end-to-end ([section 3.3](#33-filters), configuration 2) | 0.913 | 0.873 | 0.892 | its author, February 2026 |
 | CredSweeper | 0.917 | 0.808 | 0.859 | CredData's README, April 2022 |
 | gitleaks | 0.526 | 0.244 | 0.334 | the same README |
+
+The Betterleaks row above is the author's tuned end-to-end run, not the default-rules reference run listed at the head of this section: stage 0 measures the defaults itself on this harness ([section 3.3](#33-filters), configuration 3), and [section 5.3](#53-the-bars) is fixed from that measurement.
 
 ### 5.3 The bars
 
@@ -228,23 +353,29 @@ Proposed. The numbers are fixed after stage 0 measures the references, and fixin
 
 | Bar | Corpus | Passing |
 | --- | --- | --- |
-| B1, live values | C4 | every value masked in every form at every split; no exception |
+| B1, live values (one-shot) | C4 | every value masked in every form, in every surrounding tried; no exception |
 | B2, no damage | C3 | `strict` masks nothing |
 | B3, strict precision | C1 | at least 0.98 |
 | B4, strict recall | C1, provider-token categories | within 0.02 of the best reference tool |
 | B5, wide | C1, all categories | F1 within 0.05 of the best reference tool; the Betterleaks author puts CredData's label noise at about that much |
 | B6, project cases | C2 | every row passes or is a listed, decided difference |
-| B7, speed | a fixed log sample with 20 live values | at least Orbit's current `redact_all`, and flat as values are added |
+| B7, speed | (a) a fixed representative log sample with 20 live values, plus growing non-overlapping values; (b) a dense-overlap workload with multiple distinct overlapping values matching the same positions | on (a), at least Orbit's current `redact_all`, with traversal flat and total cost scaling only with reported matches; on (b), reports runtime alongside overlap density (reported-match count vs. merged-span count) while keeping the complete-union contract |
+| B8, live values at every split | C4, streamed | every value masked in every form at every chunk split; no exception |
 
-B1, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`. C1 and full C3 need the network and minutes of time; they run from `make redact-bench`, outside CI. Each run is recorded in `references/benchmark.md` with the commit and the tools' versions, and a change to the rule table re-runs it.
+B1, B8, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`. B1 is runnable on the one-shot API at stage 1; B8 is the same values streamed, so it is runnable only at stage 2, once `Stream` exists. C1 and full C3 need the network and minutes of time; they run from `make redact-bench`, outside CI. Each run is recorded in `references/benchmark.md` with the commit and the tools' versions, and a change to the rule table re-runs it.
+
+**B7 speed verification plan.** Measure both workloads with the same harness and record input length, registered value/form count, reported-match count, merged-span count, and runtime in `references/benchmark.md` (exact numeric bounds are fixed once stage 0/3 measures the baseline):
+
+- *Representative log:* run the fixed log sample with 20 live values against Orbit's current `redact_all`, then add values that do not increase overlap at the same input positions to confirm text traversal remains a single pass (flat in registration count when the report count stays unchanged).
+- *Dense overlap:* run a crafted input where multiple distinct registered values match overlapping positions and collapse into one merged span (for example, repeated characters with increasing pattern lengths, or chained overlapping substrings). Cost is expected to grow with the number of reported matches (reporting plus merging work), not stay flat; verify it tracks traversal plus per-report/merge work and never trades away complete-union masking (no non-overlapping enumeration shortcut, no unmasked tail). Deterministic correctness coverage for overlapping union and winner resolution lives in `crates/cw-redact/tests/span.rs` once stage 1 lands.
 
 ## 6. The stages
 
 | Stage | Builds | Proved by |
 | --- | --- | --- |
-| 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks and Kingfisher on C1 and C3; reproduces the token-efficiency figures | `references/benchmark.md`; the bars in 5.3 become numbers |
+| 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks (default rules) and Kingfisher on C1 and C3; records a ratio-only `cl100k_base` token-efficiency count split at 2.5 with equality in `At or above 2.5` ([section 3.3](#33-filters), configuration 1); full reproduction of configuration 1 remains unrun | `references/benchmark.md`; the bars in 5.3 become numbers |
 | 1, core | values and forms, the copies' rules, spans, `text`, `bytes`, `json`, `scan`, markers | B1, B6; scribe and canon switch, each in its own workspace |
-| 2, streams | `Stream` | B1 at every split |
+| 2, streams | `Stream` | B8 — B1 at every split |
 | 3, rules | the import script and table, the keyword prefilter, checksums | B2, B3, B4, B7 |
 | 4, wide | rarity and the generic rules, only if stage 0 shows scribe's transcripts or Orbit's captured output need it | B5 |
 | 5, Orbit | Orbit switches, after Orbit 1.0.0 | Orbit's own redaction tests, with each difference listed in C2 |
@@ -257,7 +388,7 @@ Each stage's candidate gets a review against [STD-05](../../standards/STD-05-sec
 
 - Can any path print, log or return a live value? `Debug`, errors, findings and panics are the places to look.
 - Does a build-time refusal name the value that caused it?
-- Can crafted input make redaction slow enough to stall a log sink? Rust's `regex` and the automaton are linear in the input; the review checks the rule table has no pattern whose size blows the compile limit.
+- Can crafted input make redaction slow enough to stall a log sink? Rust's `regex` and automaton text traversal are linear in the input length, but `find_overlapping_iter` in `aho-corasick` 1.1.5 reports every matching pattern at each match state before advancing, so enumeration is linear in input length **plus reported matches** and span merging runs over every reported match — both growing with overlap density when multiple registered values or forms match the same positions, even if they merge into one span. The review checks both that the rule table has no pattern whose size blows the compile limit and the dense-overlap behaviour measured under B7, without weakening the complete-union contract.
 - Can crafted input make a marker that hides a later secret, or split a secret so that neither half matches?
 - Does the import script trust anything in the upstream file beyond patterns and literals?
 
@@ -278,7 +409,7 @@ Read on 2026-12-19. None was re-measured.
 - Token efficiency: Zachary Rice, "Rare Not Random", 20 February 2026, `lookingatcomputer.substack.com/p/rare-not-random`; reproduction code at `github.com/zricethezav/creddata_helpers`.
 - Kingfisher: `github.com/mongodb/kingfisher` (Apache-2.0). Its README states 609 rules from Betterleaks, selected Veles detectors and its own; Vectorscan for candidates and Rust regexes for extraction; offline checksums; a `kingfisher-scanner` crate.
 - Nosey Parker: `github.com/praetorian-inc/noseyparker`, archived on 24 April 2026 and replaced by Titus, which was not read.
-- CredData: `github.com/Samsung/CredData`.
+- CredData: `github.com/Samsung/CredData`; credential-value obfuscation methods in its README's Obfuscation section.
 - SecretBench: Basak, Neil, Reaves and Williams, MSR 2023, arXiv 2303.06729.
 
 ## Task References

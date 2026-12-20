@@ -123,9 +123,34 @@ fn ids(record: &Record) -> (Option<&str>, Option<&str>) {
     )
 }
 
+/// A temporary directory that is owner-only (`0700` on Unix) whatever the umask.
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::disallowed_methods,
+        reason = "test fixture sets the temp root owner-only whatever the umask"
+    )
+)]
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "modes are Unix-only"))]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
 #[test]
 fn a_single_outcome_keeps_the_instruction_beside_the_actor_target_and_code() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     for (end, expected_code) in [
         (End::Success, None),
@@ -181,7 +206,7 @@ fn a_single_outcome_keeps_the_instruction_beside_the_actor_target_and_code() -> 
 
 #[test]
 fn missing_notes_and_an_interrupted_command_keep_only_known_ids() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     let origin = origin();
     for session in [Some(SESSION), None] {
@@ -221,7 +246,7 @@ fn missing_notes_and_an_interrupted_command_keep_only_known_ids() -> TestResult 
 
 #[test]
 fn read_only_and_detached_contexts_ignore_instruction_notes() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     let runtime = Runtime::new(&root, ());
     let origin = origin();
@@ -235,7 +260,7 @@ fn read_only_and_detached_contexts_ignore_instruction_notes() -> TestResult {
 
 #[test]
 fn both_lines_of_each_item_carry_its_own_instruction_ids() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     let items = vec![
         Item::wrote(Some("note-1".to_owned()))
@@ -299,7 +324,7 @@ fn both_lines_of_each_item_carry_its_own_instruction_ids() -> TestResult {
 
 #[test]
 fn a_format_five_record_upgrades_and_the_writer_guards_direct_appends() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let root = scratch.path().join("data");
     cw_fs::create_private_dir(&root)?;
     let log = AuditLog::new(root);
@@ -329,7 +354,7 @@ fn a_format_five_record_upgrades_and_the_writer_guards_direct_appends() -> TestR
 
 #[test]
 fn instruction_notes_use_the_target_identifier_rule_without_trimming() -> TestResult {
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     let max = "A9.-_@+:/"
         .chars()
@@ -395,7 +420,7 @@ fn credential_shapes_are_guarded_on_command_and_item_writes() -> TestResult {
             Some(outcome.clone())
         }
     }
-    let scratch = tempfile::tempdir()?;
+    let scratch = private_tempdir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     let value = format!("sk-proj-{}", "x".repeat(20));
     let origin = Origin::new(Surface::MCP, Some(value.clone()));

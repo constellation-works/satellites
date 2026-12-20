@@ -2,7 +2,7 @@
 title: cw-supervise — Overview
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-08
+updated_date: 2026-12-20
 status: Accepted
 feature: cw-supervise
 doc_role: overview
@@ -48,7 +48,7 @@ Orbit has a third supervisor, `orbit-common/src/process/`, 5,377 lines without t
 
 - **Replacing Orbit's supervisor.** It is twenty times the size, has 65 call sites and handles cases this crate does not. Orbit keeps it, and it stays the reference if a consumer needs more.
 - **Descendants that leave the group** (`setsid`, daemonizing). Neither small runner handled them and no caller had hit one. The crate documents the limit and reports a pipe such a process still holds. (Stopped members of the group are handled since the parent-signal work; see the [design](2_design.md#4-the-limits).)
-- **A sandbox.** That is the proposed `cw-sandbox` ([process-sandbox](../process-sandbox/1_overview.md)), which would hand its confined command to this crate.
+- **A sandbox.** That is `cw-sandbox` ([process-sandbox](../process-sandbox/1_overview.md)), the approved port of Orbit's sandbox code, now in its building stage. Supervision stays a separate crate for caller-owned confined workloads: `cw-sandbox` compiles and attaches the confinement, does not run or supervise the caller's child, and the caller hands its confined command to this crate or to its own runner. Its one internally supervised child is the macOS Seatbelt capability probe's trial — `/usr/bin/true` under a permissive profile through `sandbox-exec` — which `cw-sandbox` runs through this crate with a 64 KiB truncation cap on each stream (the prefix is kept and the rest drained and discarded, so the child runs on to its exit or deadline) and classifies by exit, deadline or interruption; that trial is the crate's own, not a caller workload.
 - **Async.** All three supervisors were synchronous on std threads.
 - **Terminal children.** scribe's tmux popup needs the foreground group and no budget, and deliberately does not use a runner.
 - **Windows.** The crate refuses there: every run returns `Error::Unsupported`. A fallback that killed only the direct child would leave a caller believing a group was swept.

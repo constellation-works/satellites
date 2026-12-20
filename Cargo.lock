@@ -209,6 +209,8 @@ dependencies = [
  "cw-base",
  "cw-git",
  "cw-supervise",
+ "libc",
+ "rustix",
  "tempfile",
  "thiserror",
 ]

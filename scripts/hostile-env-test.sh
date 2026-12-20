@@ -18,7 +18,20 @@
 #                    reach the host's;
 #   TMPDIR           a fresh owner-only (0700, whatever the umask) directory
 #                    whose path has a space and a non-ASCII letter, so a
-#                    fixture that splits or re-encodes paths breaks.
+#                    fixture that splits or re-encodes paths breaks;
+#   umask            0002, whatever the caller's umask, so a fixture that
+#                    relies on the caller's mask to keep newly created
+#                    paths private gets no such stripping here beyond
+#                    the group-write bit: the created mode is the
+#                    requested mode with that bit cleared, so a file
+#                    requested as 0644 stays 0644 (group/other-readable,
+#                    not group-writable; 0600 under a caller 0077),
+#                    and only a requested or default mode that includes
+#                    group-write (0664, or a directory created 0777,
+#                    hence 0775 here) comes out group-writable.
+#                    The runner does not inspect modes under TMPDIR;
+#                    detecting unsafe permissions there is the suite's
+#                    or its fixture APIs' job.
 #
 # Afterwards it checks that the suite passed, no git hook marker exists, the
 # home tree is byte for byte as it was, and TMPDIR holds nothing (every temp
@@ -109,16 +122,19 @@ chmod -R a-w "$home"
 home_before="$(snapshot)"
 
 status=0
-env HOME="$home" \
-    XDG_CONFIG_HOME="$home/.config" \
-    XDG_DATA_HOME="$home/.local/share" \
-    XDG_STATE_HOME="$home/.local/state" \
-    XDG_CACHE_HOME="$home/.cache" \
-    XDG_RUNTIME_DIR="$home/.run" \
-    XDG_CONFIG_DIRS="$home/.config-dirs" \
-    XDG_DATA_DIRS="$home/.data-dirs" \
-    TMPDIR="$tmp" \
-    "$@" || status=$?
+(
+    umask 0002
+    exec env HOME="$home" \
+        XDG_CONFIG_HOME="$home/.config" \
+        XDG_DATA_HOME="$home/.local/share" \
+        XDG_STATE_HOME="$home/.local/state" \
+        XDG_CACHE_HOME="$home/.cache" \
+        XDG_RUNTIME_DIR="$home/.run" \
+        XDG_CONFIG_DIRS="$home/.config-dirs" \
+        XDG_DATA_DIRS="$home/.data-dirs" \
+        TMPDIR="$tmp" \
+        "$@"
+) || status=$?
 
 [[ "$status" -eq 0 ]] || fail "the suite exited $status under the hostile environment"
 if [[ -e "$marker" ]]; then

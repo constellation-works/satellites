@@ -75,9 +75,23 @@ against a golden: `cargo run -p cw-testkit --example isolated_child`.
 `scripts/hostile-env-test.sh` in this repository runs a whole suite under a read-only decoy
 `HOME` and `XDG_*` tree, the system search paths included (with a git config whose hooks
 leave a marker), and a `TMPDIR` (owner-only, `0700`, whatever the umask) whose path has a
-space and a non-ASCII letter. It then checks that the suite passed, no hook ran, the home is
-unchanged and `TMPDIR` is empty. A plain read of the decoys is not detected; it only finds
-decoys instead of the developer's files. Copy it into a project and pass the suite's command:
+space and a non-ASCII letter. It also runs the command in a subshell with `umask 0002`,
+independently of the caller's umask, so a fixture that relies on the caller's mask to keep
+newly created paths private gets no such stripping here beyond the group-write bit: `0002`
+clears only that bit, so every other bit in the requested mode survives — the created mode
+is the requested mode with group-write cleared. A file requested as `0644` is therefore
+`0644` here, exposed for reading by group and other but not group-writable, where a caller
+mask of `0077` would have made it `0600`; only a path whose requested or default mode
+includes group-write, such as `0664` or a directory created with `0777` (`0775` here), comes
+out group-writable. That happens here rather than only on a developer host whose umask
+is `0002`. The runner itself does not inspect the modes of
+anything created under `TMPDIR`: it checks only that the suite passed, no hook ran, the
+home is unchanged and `TMPDIR` is empty afterwards. Detecting unsafe permissions within
+`TMPDIR` — a group-writable ancestor, say — is the suite's or its fixture APIs' job; for
+example, `TempRoot` refuses a replaceable temporary parent and sets its root, `home/` and
+`bin/` to `0700` explicitly. A plain read of the decoys is not detected; it only finds
+decoys instead of the developer's files. Copy it into a project and pass the suite's
+command:
 
 ```sh
 scripts/hostile-env-test.sh cargo test --workspace --locked
