@@ -131,30 +131,57 @@ class CoverageEvidenceTest(unittest.TestCase):
 
     def setUp(self):
         self.paths = [".github/workflows/ci.yml", "src/.config/policy"]
-        self.pr = {"state": "open", "draft": False, "labels": [], "changed_files": 1,
-                   "base": {"ref": "agent-main"}, "requested_teams": [{"id": 71}],
-                   "head": {"sha": "a" * 40}, "user": {"id": 1}}
-        self.review = {"state": "APPROVED", "commit_id": "a" * 40, "user": {"id": 50}}
-        self.result = {"reviewDecision": "REVIEW_REQUIRED", "headRefOid": "a" * 40}
+        self.pr = {
+            "state": "open", "draft": False, "labels": [], "changed_files": 1,
+            "base": {
+                "ref": "agent-main",
+                "sha": "c" * 40,
+                "repo": {"full_name": "constellation-works/example"},
+            },
+            "requested_teams": [{"id": 71}],
+            "head": {"sha": "a" * 40}, "user": {"id": 1},
+        }
+        self.pr_after = None
+        self.pr_reads = {}
+        self.reviews = [{"state": "APPROVED", "commit_id": "a" * 40, "user": {"id": 50}}]
+        self.review = self.reviews[0]
+        self.collaborators = [
+            {"id": 50, "permissions": {"push": True, "admin": False}},
+            {"id": 52, "permissions": {"push": True, "admin": False}},
+        ]
+        self.result = {
+            "state": "OPEN", "isDraft": False, "labels": [], "changedFiles": 1,
+            "baseRefName": "agent-main", "headRefOid": "a" * 40,
+            "reviewDecision": "REVIEW_REQUIRED",
+        }
 
     def request(self, path, *, pages=False):
         if path.endswith("/files"):
             return [{"filename": self.paths[int(path.split("/")[-2]) - 1], "status": "modified"}]
         if path.endswith("/reviews"):
-            return [self.review]
+            return self.reviews
         if path.endswith("/collaborators"):
-            return [{"id": 50, "permissions": {"push": True, "admin": False}}]
+            return self.collaborators
         if path.endswith("/rules/branches/agent-main"):
             return [{"type": "pull_request", "ruleset_id": 7}]
         if path.endswith("/rulesets/7"):
             return gate.policy(71)
         if path.endswith(("/pulls/1", "/pulls/2")):
+            count = self.pr_reads.get(path, 0)
+            self.pr_reads[path] = count + 1
+            if count > 0 and self.pr_after is not None:
+                return self.pr_after
             return self.pr
         self.fail(path)
 
+    def gh_view(self, cmd, timeout=60):
+        fields = set(cmd[cmd.index("--json") + 1].split(","))
+        return gate.json.dumps({key: value for key, value in self.result.items() if key in fields})
+
     def check(self):
+        self.pr_reads = {}
         with patch.object(gate, "api", self.request), patch.object(
-                gate.subprocess, "check_output", return_value=gate.json.dumps(self.result)):
+                gate.subprocess, "check_output", side_effect=self.gh_view):
             gate.verify_examples(71, {51}, self.urls)
 
     def test_both_distinct_single_file_examples_are_required(self):
@@ -168,11 +195,69 @@ class CoverageEvidenceTest(unittest.TestCase):
     def test_missing_or_stale_github_evidence_stops_installation(self):
         for obj, key, value in [
             (self.pr, "requested_teams", []), (self.pr, "changed_files", 2),
+            (self.pr, "changed_files", True),
             (self.pr, "labels", ["security"]), (self.pr, "draft", True),
+            (self.pr, "draft", None), (self.pr, "state", "closed"),
+            (self.pr, "base", {"ref": "main", "sha": "c" * 40,
+                               "repo": {"full_name": "constellation-works/example"}}),
+            (self.pr, "base", {"ref": "agent-main", "sha": "",
+                               "repo": {"full_name": "constellation-works/example"}}),
+            (self.pr, "base", {"ref": "agent-main", "sha": "c" * 40,
+                               "repo": {"full_name": "constellation-works/other"}}),
+            (self.pr, "head", {"sha": ""}),
             (self.review, "commit_id", "b" * 40), (self.review, "user", {"id": 51}),
+            (self.result, "state", "CLOSED"), (self.result, "isDraft", True),
+            (self.result, "isDraft", None), (self.result, "labels", [{"name": "security"}]),
+            (self.result, "changedFiles", 2), (self.result, "changedFiles", True),
+            (self.result, "baseRefName", "main"),
             (self.result, "headRefOid", "b" * 40), (self.result, "reviewDecision", "APPROVED"),
         ]:
-            with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(gate.GateError):
+            with self.subTest(key=key, value=value), patch.dict(obj, {key: value}), \
+                    self.assertRaises(gate.GateError):
+                self.check()
+
+    def test_changed_target_or_revision_during_reads_stops_installation(self):
+        base = self.pr["base"]
+        for key, value in [
+            ("base", dict(base, ref="main")),
+            ("base", dict(base, sha="d" * 40)),
+            ("base", dict(base, repo={"full_name": "constellation-works/other"})),
+            ("head", {"sha": "b" * 40}),
+            ("state", "closed"),
+            ("draft", True),
+            ("labels", ["security"]),
+            ("changed_files", 2),
+            ("requested_teams", []),
+            ("user", {"id": 99}),
+        ]:
+            self.pr_after = deepcopy(self.pr)
+            self.pr_after[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(gate.GateError):
+                self.check()
+
+    def test_superseded_ordinary_review_stops_installation(self):
+        approval = self.review
+        for reviews in [
+            [approval, {"state": "DISMISSED", "commit_id": "a" * 40, "user": {"id": 50}}],
+            [approval, {"state": "CHANGES_REQUESTED", "commit_id": "a" * 40, "user": {"id": 50}}],
+            [approval, {"state": "APPROVED", "commit_id": "b" * 40, "user": {"id": 50}}],
+            [approval, {"state": "CHANGES_REQUESTED", "commit_id": "a" * 40, "user": {"id": 52}}],
+            [approval, {"state": "UNKNOWN", "commit_id": "a" * 40, "user": {"id": 50}}],
+        ]:
+            self.reviews = reviews
+            with self.subTest(reviews=reviews), self.assertRaises(gate.GateError):
+                self.check()
+        for reviews in [
+            [approval, {"state": "COMMENTED", "commit_id": "a" * 40, "user": {"id": 50}}],
+            [approval, {"state": "PENDING", "commit_id": "a" * 40, "user": {"id": 50}}],
+            [dict(approval, state="CHANGES_REQUESTED"), approval],
+            [dict(approval, state="DISMISSED"), approval],
+            [approval, {"state": "DISMISSED", "commit_id": "a" * 40, "user": {"id": 52}}],
+            [approval, {"state": "CHANGES_REQUESTED", "commit_id": "a" * 40, "user": {"id": 52}},
+             {"state": "DISMISSED", "commit_id": "a" * 40, "user": {"id": 52}}],
+        ]:
+            self.reviews = reviews
+            with self.subTest(reviews=reviews):
                 self.check()
 
 
