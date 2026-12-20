@@ -207,4 +207,4 @@ The three projects' formats are in their stored data already and are each a cont
 
 ## Task References
 
-None yet.
+Stage 0 was measured under ORB-39124 and reconciled under ORB-39384; the record is [references/benchmark.md](references/benchmark.md).
