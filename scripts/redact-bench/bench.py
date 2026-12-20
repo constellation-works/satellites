@@ -12,7 +12,7 @@ import sys
 import tarfile
 from collections import Counter
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import mkdtemp
 
 from driver import build_driver
@@ -76,16 +76,91 @@ def verify_archive(path, digest):
         raise ValueError(f"release archive checksum mismatch: {path}")
 
 
+def tracked_changes(root):
+    raw = output(["git", "status", "--porcelain=v1", "-z", "--untracked-files=no"], root)
+    entries = []
+    parts = raw.split(b"\0")
+    index = 0
+    while index < len(parts) and parts[index]:
+        entry = parts[index]
+        status = os.fsdecode(entry[:2])
+        path = os.fsdecode(entry[3:])
+        entries.append((status, path))
+        # Renames and copies carry a second NUL-terminated path.
+        index += 2 if ("R" in status or "C" in status) else 1
+    return entries
+
+
+def recoverable_metadata_backups(root, changes):
+    backups = []
+    for status, rel in changes:
+        if status != " D":
+            return None
+        path = PurePosixPath(rel)
+        if (
+            len(path.parts) < 2
+            or path.parts[0] != "meta"
+            or path.suffix != ".csv"
+            or path.is_absolute()
+            or ".." in path.parts
+        ):
+            return None
+        target = root.joinpath(*path.parts)
+        backup = target.with_name(f"{target.name}.bak")
+        # Reject symlinked metadata directories, targets or backup files.
+        if target.is_symlink() or any(
+            entry.is_symlink()
+            for entry in (backup, *backup.parents)
+            if entry != root and root in entry.parents
+        ):
+            return None
+        if not backup.is_file():
+            return None
+        backups.append((rel, backup))
+    return backups
+
+
+def recover_creddata_metadata(root):
+    if not (root / ".git").is_dir() or (root / ".bench-ready").exists():
+        return None
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"],
+                          cwd=root, capture_output=True, text=True)
+    if head.returncode or head.stdout.strip() != CRED_DATA:
+        return None
+    backups = recoverable_metadata_backups(root, tracked_changes(root))
+    if not backups:
+        return None
+    saved = Path(mkdtemp(prefix="creddata-incomplete-", dir=CACHE))
+    for _, backup in backups:
+        destination = saved / backup.relative_to(root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backup, destination)
+    subprocess.run(["git", "checkout", "--quiet", "HEAD", "--", *(rel for rel, _ in backups)],
+                   cwd=root, check=True)
+    for _, backup in backups:
+        backup.unlink()
+    return saved
+
+
+def display_path(path):
+    return path.relative_to(REPO) if path.is_relative_to(REPO) else path
+
+
 def creddata():
+    saved = recover_creddata_metadata(CACHE / f"creddata-{CRED_DATA}")
     root = checkout("creddata", "https://github.com/Samsung/CredData.git", CRED_DATA)
     ready = root / ".bench-ready"
     if not ready.exists():
         log = CACHE / "creddata.log"
         command = [sys.executable, "download_data.py", "--jobs", "2", "--noise", "0"]
         if (root / "data").exists():
+            if saved is None:
+                saved = Path(mkdtemp(prefix="creddata-incomplete-", dir=CACHE))
             # Preserve partial output from an interrupted downloader for diagnosis.
-            (root / "data").rename(Path(mkdtemp(prefix="creddata-incomplete-", dir=CACHE)) / "data")
-        print(f"Preparing CredData (progress in {log.relative_to(REPO)})", flush=True)
+            (root / "data").rename(saved / "data")
+        if saved is not None:
+            print(f"Preserved incomplete CredData state in {display_path(saved)}", flush=True)
+        print(f"Preparing CredData (progress in {display_path(log)})", flush=True)
         # The pinned snapshot names JApiDocs before its GitHub owner rename.
         # Keep the pinned commit and use the canonical HTTPS endpoint.
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
@@ -94,8 +169,15 @@ def creddata():
                "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
                "GIT_CONFIG_KEY_1": "url.https://github.com/hidaxia/JApiDocs.git.insteadOf",
                "GIT_CONFIG_VALUE_1": "https://github.com/YeDaxia/JApiDocs"}
-        with log.open("wb") as stream:
+        mode = "ab" if log.exists() and log.stat().st_size > 0 else "wb"
+        with log.open(mode) as stream:
+            if mode == "ab":
+                note = f" (preserved incomplete state in {saved.name})" if saved is not None else ""
+                stream.write(f"\n--- Retrying CredData downloader{note} ---\n".encode())
+                stream.flush()
             result = subprocess.run(command, cwd=root, stdout=stream, stderr=subprocess.STDOUT, env=env)
+            if result.returncode:
+                stream.write(f"\nCredData downloader exited {result.returncode}\n".encode())
         if result.returncode:
             raise RuntimeError(f"CredData downloader exited {result.returncode}; see {log}")
         ready.touch()
