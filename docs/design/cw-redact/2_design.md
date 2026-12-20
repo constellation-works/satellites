@@ -230,7 +230,7 @@ No Vectorscan: both leading Rust scanners use it to scan gigabytes of repositori
 | C1, public | CredData: 73,842 labelled lines from 297 repositories, 4,583 of them true credentials, in eight categories. Tooling is Apache-2.0; each file keeps its source project's licence | fetched by its own script; never vendored |
 | C2, project cases | every case in the three projects' redaction tests, as rows of input and expected spans | checked into the crate |
 | C3, clean | text with no secrets, where any mask is damage: the tracked sources and docs of the constellation repositories at pinned commits, less their redaction fixtures | fetched by script |
-| C4, values | generated: random values, in every form, in varied surroundings, at every chunk split | a property test in the crate |
+| C4, values | generated: random values, in every form, in varied surroundings; streamed, at every chunk split | a property test in the crate |
 
 CredData's secret values are replaced by generated ones of the same character set and length. A checksum cannot hold on a generated value, so C1 is scored with checksum filters off, and checksum rules are proved by their own examples instead. SecretBench is larger (97,479 candidates, 15,084 true); its access terms were not checked for this draft.
 
@@ -282,15 +282,16 @@ Proposed. The numbers are fixed after stage 0 measures the references, and fixin
 
 | Bar | Corpus | Passing |
 | --- | --- | --- |
-| B1, live values | C4 | every value masked in every form at every split; no exception |
+| B1, live values (one-shot) | C4 | every value masked in every form, in every surrounding tried; no exception |
 | B2, no damage | C3 | `strict` masks nothing |
 | B3, strict precision | C1 | at least 0.98 |
 | B4, strict recall | C1, provider-token categories | within 0.02 of the best reference tool |
 | B5, wide | C1, all categories | F1 within 0.05 of the best reference tool; the Betterleaks author puts CredData's label noise at about that much |
 | B6, project cases | C2 | every row passes or is a listed, decided difference |
 | B7, speed | a fixed log sample with 20 live values | at least Orbit's current `redact_all`, and flat as values are added |
+| B8, live values at every split | C4, streamed | every value masked in every form at every chunk split; no exception |
 
-B1, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`. C1 and full C3 need the network and minutes of time; they run from `make redact-bench`, outside CI. Each run is recorded in `references/benchmark.md` with the commit and the tools' versions, and a change to the rule table re-runs it.
+B1, B8, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`. B1 is runnable on the one-shot API at stage 1; B8 is the same values streamed, so it is runnable only at stage 2, once `Stream` exists. C1 and full C3 need the network and minutes of time; they run from `make redact-bench`, outside CI. Each run is recorded in `references/benchmark.md` with the commit and the tools' versions, and a change to the rule table re-runs it.
 
 ## 6. The stages
 
@@ -298,7 +299,7 @@ B1, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`. C1 
 | --- | --- | --- |
 | 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks and Kingfisher on C1 and C3; reproduces the token-efficiency figures | `references/benchmark.md`; the bars in 5.3 become numbers |
 | 1, core | values and forms, the copies' rules, spans, `text`, `bytes`, `json`, `scan`, markers | B1, B6; scribe and canon switch, each in its own workspace |
-| 2, streams | `Stream` | B1 at every split |
+| 2, streams | `Stream` | B8 — B1 at every split |
 | 3, rules | the import script and table, the keyword prefilter, checksums | B2, B3, B4, B7 |
 | 4, wide | rarity and the generic rules, only if stage 0 shows scribe's transcripts or Orbit's captured output need it | B5 |
 | 5, Orbit | Orbit switches, after Orbit 1.0.0 | Orbit's own redaction tests, with each difference listed in C2 |
