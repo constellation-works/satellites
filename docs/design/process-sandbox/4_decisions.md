@@ -155,6 +155,32 @@ The rule clauses must parse a rule: find its literal prefix, tell a subtree from
 
 Cost: a grammar change must be made twice, in two repositories, and the parity test is red between the two.
 
+## Seatbelt probe classifies exit 71 with `sandbox_apply` from stderr
+
+**Status:** recorded 2026-12-19 (ORB-39340) · deviates from `STD-02@16 §R10`
+**Paths:** `crates/cw-sandbox/src/seatbelt/probe.rs::classify`, `crates/cw-sandbox/src/seatbelt/tests/probe.rs`
+**Deviates from:** `STD-02@16 §R10`, which requires failure classification from structured evidence and forbids matching substrings of stderr.
+
+### Context
+
+On macOS, `cw_sandbox::seatbelt::probe_fresh` first calls `sandbox_check` on the calling process and then runs `/usr/bin/sandbox-exec -p "(version 1) (allow default)" /usr/bin/true` under `cw-supervise`. Every other outcome is classified from structured data: a missing wrapper (`Probe::Absent`), `status.success()` (`Probe::Applied`), or supervisor errors (`End::TimedOut`, `End::OutputLimit`, `End::Interrupted`, or spawn error -> `Probe::Failed`).
+
+For a non-zero exit of `/usr/bin/sandbox-exec`, the wrapper exposes no dedicated exit code or structured errno channel that uniquely identifies a `sandbox_apply` kernel refusal. Exit `71` is BSD `EX_OSERR`, a general system-error status; `crates/cw-sandbox/src/seatbelt/tests/probe.rs` documents that exit `71` without the `sandbox_apply` diagnostic (for example `"invalid profile"` or empty stderr) classifies as `Probe::Failed`, not `Probe::Refused`.
+
+### Decision
+
+Keep the ported classification rule in `crates/cw-sandbox/src/seatbelt/probe.rs::classify`: an exited trial is `Probe::Refused` only when both the structured exit status is `Some(71)` and stderr contains `"sandbox_apply"`; every other unsuccessful exit (including exit `71` without that marker, any other exit code, or a signal) is `Probe::Failed`.
+
+Waive only `STD-02@16 §R10`'s stderr-substring prohibition for this single check on `/usr/bin/sandbox-exec`'s platform diagnostic. No other failure classifier in `cw-sandbox` matches stderr substrings.
+
+Matching `exit_code == Some(71)` alone was rejected because it would change public `Probe` behavior, assert a kernel refusal cause the probe did not verify (`STD-02@16 §R26`), and depart from the standing rule of this port that algorithms move unchanged during the port. Replacing the wrapper trial with a direct `sandbox_init`/`sandbox_apply` call in a forked helper would be a separate macOS-only redesign that no longer probes `/usr/bin/sandbox-exec` itself.
+
+### Consequences
+
+- If macOS changes `sandbox-exec`'s exit code or omits `sandbox_apply` from its stderr diagnostic, `classify` returns `Probe::Failed` instead of `Probe::Refused`. Both report `available() == false`, so the probe fails closed and no unconfined child runs; only the diagnostic distinction between refusal and other failure is lost.
+- Cost: one narrow `[[adopt.deviation]]` waiver in `canon.toml` for `STD-02@16 §R10`.
+- Revisit: when Apple exposes a structured failure signal for `sandbox-exec` profile application, or if a post-switch task replaces the wrapper trial with a verified structured check.
+
 ## Task References
 
 - ORB-38893: the epic for the port.
@@ -162,3 +188,4 @@ Cost: a grammar change must be made twice, in two repositories, and the parity t
 - ORB-38894: writes this design.
 - ORB-18147: the earlier port task, which set the method the first entry keeps. Its closure is in the [design, section 6.4](2_design.md#64-tasks-to-file-in-order).
 - ORB-18146: its archived Orbit-side counterpart, which asked for the switch proved by goldens.
+- ORB-39340: records the narrow `STD-02@16 §R10` waiver for `seatbelt::probe::classify`.

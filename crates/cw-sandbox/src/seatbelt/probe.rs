@@ -116,6 +116,10 @@ pub(super) fn classify(result: Option<std::result::Result<Applied, String>>) -> 
                 "permissive profile exited with {exit_code:?}: {}",
                 stderr.trim()
             );
+            // Narrow STD-02@16 §R10 waiver recorded in canon.toml and
+            // docs/design/process-sandbox/4_decisions.md: exit 71 is EX_OSERR,
+            // so `sandbox_apply` in stderr distinguishes a refusal from other
+            // exit-71 failures.
             if exit_code == Some(APPLY_REFUSED_EXIT) && stderr.contains(APPLY_REFUSED_MARK) {
                 Probe::Refused(reason)
             } else {
