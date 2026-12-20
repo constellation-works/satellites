@@ -1,5 +1,5 @@
 //! Confine a child process: path rules, inherited descriptors, Linux
-//! Landlock, macOS Seatbelt and a call broker.
+//! Landlock, Linux Bubblewrap, macOS Seatbelt and a call broker.
 //!
 //! The crate compiles a confinement and attaches it to a
 //! [`std::process::Command`]. It does not run, wait for or stop the child,
@@ -34,8 +34,11 @@
 //! The crate uses `libc` in [`fd`] and in the Landlock ruleset, for the
 //! calls a child makes between `fork` and `exec` and for the three Landlock
 //! syscalls, in [`process`] and [`broker`], to read a process's identity
-//! and a socket peer's credentials, and in the Seatbelt probe, to ask the
-//! kernel whether this process is already sandboxed.
+//! and a socket peer's credentials, in the Seatbelt probe, to ask the
+//! kernel whether this process is already sandboxed, and in [`bwrap`]'s
+//! `descriptor.rs` and `probe/linux.rs`, to open and inspect a mount
+//! source, keep it open across `exec`, and drop to another user for a
+//! trial.
 
 #![deny(unsafe_code)]
 
