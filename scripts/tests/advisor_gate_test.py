@@ -2,6 +2,7 @@
 
 import glob
 import inspect
+import io
 import os
 import shlex
 import signal
@@ -13,6 +14,7 @@ import unittest
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -381,6 +383,114 @@ class LingerWaitTest(unittest.TestCase):
         ):
             self.wait([False, False], [None], [10.0])
 
+    def run_generated_leader(self, script_path, *, popen, monotonic, sleep, stdout=None):
+        fake_subprocess = SimpleNamespace(Popen=popen)
+        fake_time = SimpleNamespace(monotonic=monotonic, sleep=sleep)
+        fake_sys = SimpleNamespace(
+            executable=sys.executable,
+            stdout=stdout if stdout is not None else io.StringIO(),
+        )
+        with patch.dict(
+            sys.modules,
+            {"subprocess": fake_subprocess, "sys": fake_sys, "time": fake_time},
+        ):
+            exec(
+                compile(script_path.read_text(encoding="utf-8"), str(script_path), "exec"),
+                {"__name__": "__main__"},
+            )
+
+    def test_deadline_waits_for_cleanup_pid_after_old_startup_window(self):
+        fixture = SubprocessContractTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        clock = [0.0]
+        monotonic_calls = []
+        sleeps = []
+        grandchild = Mock()
+        grandchild.poll.return_value = None
+        popen = Mock(return_value=grandchild)
+        stdout = io.StringIO()
+        cleanup_pid_file = fixture.tmp / "linger-timeout-grand.pid"
+        leader_path = fixture.tmp / "linger-grandchild.py"
+
+        def fake_monotonic():
+            monotonic_calls.append(clock[0])
+            return clock[0]
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 1:
+                # Past the old 1.0s startup window before grandchild runs.
+                clock[0] = 1.5
+            elif len(sleeps) == 2:
+                cleanup_pid_file.write_text("424242", encoding="utf-8")
+                clock[0] = 2.0
+            elif len(sleeps) == 3:
+                # Still inside the 1.0s window measured from cleanup publication.
+                clock[0] = 2.5
+            elif len(sleeps) == 4:
+                clock[0] = 3.0
+            else:
+                self.fail(f"unexpected sleep #{len(sleeps)} at t={clock[0]}")
+
+        def fake_run_cli(cmd, *, label, timeout, grace):
+            self.assertEqual(cmd, [str(fixture.bin_dir / "linger-grandchild")])
+            self.assertEqual(label, "gh api linger")
+            try:
+                self.run_generated_leader(
+                    leader_path,
+                    popen=popen,
+                    monotonic=fake_monotonic,
+                    sleep=fake_sleep,
+                    stdout=stdout,
+                )
+            except TimeoutError as exc:
+                raise gate.GateError(f"{label} failed: {exc}") from exc
+            self.fail("generated leader unexpectedly returned before deadline")
+
+        # Exercise the test method itself even on platforms without os.waitid.
+        with patch.object(gate, "run_cli", side_effect=fake_run_cli), \
+                patch.object(fixture, "wait_gone") as wait_gone:
+            SubprocessContractTest.test_linger_reports_deadline_without_pid_publication.__wrapped__(
+                fixture
+            )
+
+        popen.assert_called_once()
+        # First 2.0 arms the deadline; subsequent checks occur at 2.0, 2.5, and 3.0.
+        self.assertEqual(monotonic_calls, [2.0, 2.0, 2.5, 3.0])
+        self.assertEqual(len(sleeps), 4)
+        self.assertEqual(stdout.getvalue(), "")
+        wait_gone.assert_called_once_with(424242)
+
+    def test_generated_leader_reports_exit_before_ready_pid_publication(self):
+        fixture = SubprocessContractTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        grand_pid_file = fixture.tmp / "linger-grand.pid"
+        cleanup_pid_file = fixture.tmp / "linger-timeout-grand.pid"
+        fixture.make_linger_fixture(
+            grand_pid_file,
+            "raise SystemExit(17)",
+            deadline_seconds=1.0,
+            ready_pid_file=cleanup_pid_file,
+        )
+        grandchild = Mock()
+        grandchild.poll.return_value = 17
+        monotonic = Mock(side_effect=AssertionError("deadline must not arm before ready pid"))
+        sleep = Mock(side_effect=AssertionError("should fail immediately on exited grandchild"))
+
+        with self.assertRaisesRegex(
+            RuntimeError, "grandchild exited with status 17 before publishing its ready pid file"
+        ):
+            self.run_generated_leader(
+                fixture.tmp / "linger-grandchild.py",
+                popen=Mock(return_value=grandchild),
+                monotonic=monotonic,
+                sleep=sleep,
+            )
+        monotonic.assert_not_called()
+        sleep.assert_not_called()
+
 
 class SubprocessContractTest(unittest.TestCase):
     def setUp(self):
@@ -688,14 +798,28 @@ time.sleep(30)
         self.assertIn("gh pr view polite-check", str(ctx.exception))
         self.assertIn("timed out", str(ctx.exception))
 
-    def make_linger_fixture(self, grand_pid_file, grand_code, deadline_seconds=5):
+    def make_linger_fixture(
+        self, grand_pid_file, grand_code, deadline_seconds=5, ready_pid_file=None
+    ):
+        ready_path = str(ready_pid_file) if ready_pid_file is not None else None
         return self.make_script(
             "linger-grandchild",
             f"""
 import os, subprocess, sys, time
 {inspect.getsource(_wait_for_linger_pid_file)}
 grand_code = {grand_code!r}
+ready_pid_file = {ready_path!r}
 grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
+if ready_pid_file is not None:
+    while not os.path.exists(ready_pid_file):
+        returncode = grandchild.poll()
+        if returncode is not None:
+            if os.path.exists(ready_pid_file):
+                break
+            raise RuntimeError(
+                f"grandchild exited with status {{returncode}} before publishing its ready pid file"
+            )
+        time.sleep(0.01)
 deadline = time.monotonic() + {deadline_seconds!r}
 _wait_for_linger_pid_file(
     lambda: os.path.exists({str(grand_pid_file)!r}),
@@ -760,13 +884,15 @@ atomic_write({str(cleanup_pid_file)!r}, str(os.getpid()))
 time.sleep(30)
 """,
             deadline_seconds=1.0,
+            ready_pid_file=cleanup_pid_file,
         )
         start = time.monotonic()
         with self.assertRaisesRegex(gate.GateError, "grandchild did not publish its pid file"):
             gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertFalse(grand_pid_file.exists())
-        self.wait_gone(int(self.wait_for_file(cleanup_pid_file).strip()))
+        self.assertTrue(cleanup_pid_file.exists())
+        self.wait_gone(int(cleanup_pid_file.read_text(encoding="utf-8").strip()))
 
     @_requires_waitid
     def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
