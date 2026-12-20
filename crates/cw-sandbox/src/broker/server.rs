@@ -248,6 +248,10 @@ impl Server {
     /// `handler`. Every connection is closed until [`Self::anchor`] names
     /// the sandbox.
     ///
+    /// The limits are validated, and the admission channel and the worker
+    /// list allocated for them, before the socket is bound: an out-of-range
+    /// limit is refused without a socket being bound.
+    ///
     /// The socket file's own mode is whatever the process's umask gives it:
     /// the run directory, at `0700`, is what keeps other users out. On
     /// failure the run directory is removed, unless the socket's name was
@@ -263,6 +267,10 @@ impl Server {
     /// cannot be started.
     pub fn bind(mut socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self> {
         let bound = limits.bound()?;
+        // Allocated before the socket is bound, as the `Limits` docs say:
+        // an allocation failure here leaves no bound socket behind.
+        let (queue, pending) = mpsc::sync_channel::<Admitted>(bound);
+        let mut workers = Vec::with_capacity(limits.in_flight);
         let listener = UnixListener::bind(socket.path())
             .map_err(|error| Error::io("bind broker socket", socket.path(), error))?;
         socket.bound();
@@ -276,13 +284,11 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let admitted = Arc::new(AtomicUsize::new(0));
         let anchor = Arc::new(AnchorSlot::default());
-        let (queue, pending) = mpsc::sync_channel::<Admitted>(bound);
         let pending = Arc::new(Mutex::new(pending));
 
         // A failure below returns before `Self` exists. The queue's sender
         // is dropped with it, which ends every worker already started, and
         // `socket` is dropped, which removes the run directory.
-        let mut workers = Vec::with_capacity(limits.in_flight);
         for _ in 0..limits.in_flight {
             let worker = Worker {
                 limits,
