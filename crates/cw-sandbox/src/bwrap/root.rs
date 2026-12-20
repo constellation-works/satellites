@@ -18,15 +18,21 @@ use crate::error::{Error, Result};
 /// Off Linux the host's root is not listed as though it were a Linux
 /// host's: one bind of `/` stands for the entries, and the plan is for
 /// reading, since nothing there can launch it.
-pub(super) fn host_readonly() -> Result<Vec<String>> {
+///
+/// The index returned beside the arguments is where the seal begins:
+/// every bind before it is the host view itself, not a caller's grant,
+/// so a later clause that refuses what the plan grants must not count
+/// them.
+pub(super) fn host_readonly() -> Result<(Vec<String>, usize)> {
     let mut args = namespace();
     if cfg!(target_os = "linux") {
         host_entries(&mut args)?;
     } else {
         args.extend(["--ro-bind", "/", "/"].map(String::from));
     }
+    let host_end = args.len();
     seal(&mut args);
-    Ok(args)
+    Ok((args, host_end))
 }
 
 /// [`host_readonly`] with the host entries left out, so the arguments are

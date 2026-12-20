@@ -45,6 +45,10 @@ pub enum Unmountable {
 pub struct Plan {
     wrapper: Wrapper,
     args: Vec<String>,
+    /// Where the host view's own binds end and its seal begins. Binds
+    /// before it are the host view itself, not a caller's grant, so
+    /// [`Self::hide`] does not refuse a hidden directory for them.
+    host_end: usize,
     /// Mount sources the plan's descriptor arguments name. They stay open
     /// for as long as the plan, or a command built from it, exists.
     sources: Vec<Source>,
@@ -71,7 +75,8 @@ impl Plan {
     /// [`Error::NotText`] for an entry whose name is not UTF-8;
     /// [`Error::Io`] when `/` cannot be listed.
     pub fn host_readonly(wrapper: Wrapper) -> Result<Self> {
-        Ok(Self::start(wrapper, root::host_readonly()?, true))
+        let (args, host_end) = root::host_readonly()?;
+        Ok(Self::start(wrapper, args, true, host_end))
     }
 
     /// Start from an empty root with `/proc` and `/dev` and nothing of the
@@ -80,7 +85,7 @@ impl Plan {
     /// none. To seal the root itself, append `--remount-ro /` after the binds.
     #[must_use]
     pub fn empty_root(wrapper: Wrapper, share_net: bool) -> Self {
-        Self::start(wrapper, root::empty_root(share_net), true)
+        Self::start(wrapper, root::empty_root(share_net), true, 0)
     }
 
     /// [`Self::host_readonly`] with the host's entries left out, so the
@@ -88,13 +93,14 @@ impl Plan {
     /// a test: [`Self::confine`] refuses such a plan.
     #[must_use]
     pub fn render_only() -> Self {
-        Self::start(Wrapper::Host, root::render_only(), false)
+        Self::start(Wrapper::Host, root::render_only(), false, 0)
     }
 
-    fn start(wrapper: Wrapper, args: Vec<String>, launchable: bool) -> Self {
+    fn start(wrapper: Wrapper, args: Vec<String>, launchable: bool, host_end: usize) -> Self {
         Self {
             wrapper,
             args,
+            host_end,
             sources: Vec::new(),
             evidence: Vec::new(),
             launchable,
@@ -449,6 +455,10 @@ impl Plan {
     /// a directory is skipped, and a path of `files` that is a directory is
     /// hidden as one.
     ///
+    /// The host view's own binds on a [`Self::host_readonly`] plan are not
+    /// such a grant: hiding a top-level host directory hides the host
+    /// view's bind of it, which is the point.
+    ///
     /// # Errors
     ///
     /// [`Error::Mask`] when the plan binds a path onto itself at or inside
@@ -461,7 +471,7 @@ impl Plan {
         files: &[PathBuf],
         mounts: &Mounts,
     ) -> Result<()> {
-        self.transact(|plan| mask::hide(&mut plan.args, directories, files, mounts))
+        self.transact(|plan| mask::hide(&mut plan.args, plan.host_end, directories, files, mounts))
     }
 
     /// Mount the open `source` wherever the plan binds a path at
@@ -624,6 +634,7 @@ impl fmt::Debug for Plan {
             .debug_struct("Plan")
             .field("wrapper", &self.wrapper)
             .field("args", &self.args)
+            .field("host_end", &self.host_end)
             .field("sources", &sources)
             .field("evidence", &self.evidence)
             .field("launchable", &self.launchable)

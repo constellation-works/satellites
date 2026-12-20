@@ -863,6 +863,73 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     assert!(matches!(reached, Err(Error::Mask { .. })), "{reached:?}");
 }
 
+/// The host view's own top-level binds are not a caller's grant: hiding
+/// such a directory succeeds unless the caller granted a path at or
+/// inside it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
+    let none = Mounts::parse(b"");
+    // The host view requires a root-owned `/`; a host without one has no
+    // host view to hide from.
+    let host_view = Plan::host_readonly(Wrapper::Host);
+    if matches!(host_view, Err(Error::HostRoot { .. })) {
+        use std::io::Write as _;
+        writeln!(
+            std::io::stderr(),
+            "SKIP: a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it"
+        )
+        .expect("report the skip");
+        return;
+    }
+    let host = host_view.expect("the host view");
+    let target = ["/opt", "/srv", "/home", "/var", "/root"]
+        .iter()
+        .map(PathBuf::from)
+        .filter(|path| !path.is_symlink())
+        .filter_map(|path| {
+            let canonical = path.canonicalize().ok()?;
+            let text = path.to_str()?;
+            host.args()
+                .windows(3)
+                .any(|triple| triple == ["--ro-bind", text, text])
+                .then_some(canonical)
+        })
+        .next()
+        .expect("a top-level host directory");
+    let target_text = exact(&target);
+
+    let mut plan = Plan::host_readonly(Wrapper::Host).expect("the host view");
+    let before = plan.args().len();
+    plan.hide(std::slice::from_ref(&target), &[], &none)
+        .expect("hide an ungranted top-level directory");
+    assert_eq!(plan.args()[before..], ["--tmpfs", target_text.as_str()]);
+
+    let inside = exact(&target.join("cw-granted-inside"));
+    let grant = ["--bind", inside.as_str(), inside.as_str()];
+    let mut granted = Plan::host_readonly(Wrapper::Host).expect("the host view");
+    granted.raw(grant);
+    let refused = granted.hide(std::slice::from_ref(&target), &[], &none);
+    assert!(
+        matches!(&refused, Err(Error::Mask { path, .. }) if *path == target),
+        "{refused:?}"
+    );
+    assert_eq!(
+        granted.args()[granted.args().len() - 3..],
+        grant,
+        "a refused hide leaves the plan as it was"
+    );
+
+    let at = ["--ro-bind", target_text.as_str(), target_text.as_str()];
+    let mut granted_at = Plan::host_readonly(Wrapper::Host).expect("the host view");
+    granted_at.raw(at);
+    let refused = granted_at.hide(std::slice::from_ref(&target), &[], &none);
+    assert!(
+        matches!(&refused, Err(Error::Mask { path, .. }) if *path == target),
+        "{refused:?}"
+    );
+}
+
 /// A second bind of a directory does not carry the mounts made over the
 /// first, so each is written again beneath the second.
 #[test]

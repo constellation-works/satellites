@@ -89,6 +89,7 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
 /// that is a directory is hidden as one.
 pub(super) fn hide(
     out: &mut Vec<String>,
+    host_end: usize,
     directories: &[PathBuf],
     files: &[PathBuf],
     mounts: &Mounts,
@@ -107,7 +108,7 @@ pub(super) fn hide(
         }
     }
     for target in targets {
-        if let Some(granted) = granted_inside(out, &target) {
+        if let Some(granted) = granted_inside(out, host_end, &target) {
             return Err(refused(
                 &target,
                 format!(
@@ -162,8 +163,12 @@ fn refuse_alias(args: &[String], mounts: &Mounts, target: &Path) -> Result<()> {
 
 /// A path the plan binds onto itself, writable or read-only, that lies at
 /// or inside `target`. Hiding the target would hide it from the child.
-fn granted_inside(args: &[String], target: &Path) -> Option<PathBuf> {
-    args.windows(3)
+/// Binds before `host_end` are the host view's own, not a caller's grant,
+/// so they do not count: hiding a top-level host directory hides the
+/// host view's bind of it, which is the point.
+fn granted_inside(args: &[String], host_end: usize, target: &Path) -> Option<PathBuf> {
+    args[host_end.min(args.len())..]
+        .windows(3)
         .filter(|triple| matches!(triple[0].as_str(), "--bind" | "--ro-bind"))
         .filter(|triple| triple[1] == triple[2] && triple[1] != "/")
         .map(|triple| PathBuf::from(&triple[1]))
