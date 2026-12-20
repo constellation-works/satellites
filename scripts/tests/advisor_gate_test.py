@@ -1,6 +1,7 @@
 """Offline contract tests. No GitHub credentials or access required."""
 
 import glob
+import inspect
 import os
 import shlex
 import signal
@@ -42,6 +43,26 @@ def _requires_waitid(method):
         return method(self, *args, **kwargs)
 
     return wrapper
+
+
+def _wait_for_linger_pid_file(pid_file_exists, poll_grandchild, monotonic, sleep, deadline):
+    # Re-check existence after exit/deadline: the grandchild may publish
+    # atomically and exit between the first check and the poll/deadline test.
+    while True:
+        if pid_file_exists():
+            return
+        returncode = poll_grandchild()
+        if returncode is not None:
+            if pid_file_exists():
+                return
+            raise RuntimeError(
+                f"grandchild exited with status {returncode} before publishing its pid file"
+            )
+        if monotonic() >= deadline:
+            if pid_file_exists():
+                return
+            raise TimeoutError("grandchild did not publish its pid file")
+        sleep(0.01)
 
 
 class AdvisorGateTest(unittest.TestCase):
@@ -326,6 +347,41 @@ class ApprovalTest(unittest.TestCase):
             self.check([self.approval])
 
 
+class LingerWaitTest(unittest.TestCase):
+    """Deterministic interleavings for the linger fixture wait loop."""
+
+    def wait(self, exists, poll, monotonic, deadline=10.0):
+        sleep = Mock()
+        _wait_for_linger_pid_file(
+            Mock(side_effect=exists),
+            Mock(side_effect=poll),
+            Mock(side_effect=monotonic),
+            sleep,
+            deadline,
+        )
+        return sleep
+
+    def test_pid_published_before_exit_is_accepted_after_first_miss(self):
+        sleep = self.wait([False, True], [0], [])
+        sleep.assert_not_called()
+
+    def test_pid_published_before_deadline_is_accepted_after_first_miss(self):
+        sleep = self.wait([False, True], [None], [10.0])
+        sleep.assert_not_called()
+
+    def test_exit_without_publication_still_reports_status(self):
+        with self.assertRaisesRegex(
+            RuntimeError, "grandchild exited with status 17 before publishing its pid file"
+        ):
+            self.wait([False, False], [17], [])
+
+    def test_alive_past_deadline_without_publication_still_times_out(self):
+        with self.assertRaisesRegex(
+            TimeoutError, "grandchild did not publish its pid file"
+        ):
+            self.wait([False, False], [None], [10.0])
+
+
 class SubprocessContractTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -605,21 +661,22 @@ time.sleep(30)
         self.assertIn("gh pr view polite-check", str(ctx.exception))
         self.assertIn("timed out", str(ctx.exception))
 
-    def make_linger_fixture(self, grand_pid_file, grand_code):
+    def make_linger_fixture(self, grand_pid_file, grand_code, deadline_seconds=5):
         return self.make_script(
             "linger-grandchild",
             f"""
 import os, subprocess, sys, time
+{inspect.getsource(_wait_for_linger_pid_file)}
 grand_code = {grand_code!r}
 grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
-deadline = time.monotonic() + 5
-while not os.path.exists({str(grand_pid_file)!r}):
-    returncode = grandchild.poll()
-    if returncode is not None:
-        raise RuntimeError(f"grandchild exited with status {{returncode}} before publishing its pid file")
-    if time.monotonic() >= deadline:
-        raise TimeoutError("grandchild did not publish its pid file")
-    time.sleep(0.01)
+deadline = time.monotonic() + {deadline_seconds!r}
+_wait_for_linger_pid_file(
+    lambda: os.path.exists({str(grand_pid_file)!r}),
+    grandchild.poll,
+    time.monotonic,
+    time.sleep,
+    deadline,
+)
 sys.stdout.write('{{"ok": true}}')
 sys.stdout.flush()
 """,
@@ -634,6 +691,55 @@ sys.stdout.flush()
             gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertFalse(grand_pid_file.exists())
+
+    @_requires_waitid
+    def test_linger_accepts_pid_published_immediately_before_exit(self):
+        grand_pid_file = self.tmp / "linger-grand.pid"
+        cmd = self.make_linger_fixture(
+            grand_pid_file,
+            f"""
+import os
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
+""",
+        )
+        start = time.monotonic()
+        out = gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertEqual(out, b'{"ok": true}')
+        self.assertGreater(int(grand_pid_file.read_text(encoding="utf-8").strip()), 0)
+
+    @_requires_waitid
+    def test_linger_reports_deadline_without_pid_publication(self):
+        grand_pid_file = self.tmp / "linger-grand.pid"
+        cleanup_pid_file = self.tmp / "linger-timeout-grand.pid"
+        self.register_pid_cleanup(cleanup_pid_file, str(self.tmp))
+        cmd = self.make_linger_fixture(
+            grand_pid_file,
+            f"""
+import os, time
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(cleanup_pid_file)!r}, str(os.getpid()))
+time.sleep(30)
+""",
+            deadline_seconds=1.0,
+        )
+        start = time.monotonic()
+        with self.assertRaisesRegex(gate.GateError, "grandchild did not publish its pid file"):
+            gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertFalse(grand_pid_file.exists())
+        self.wait_gone(int(self.wait_for_file(cleanup_pid_file).strip()))
 
     @_requires_waitid
     def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
@@ -978,6 +1084,8 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
         "test_final_drain_requires_eof_on_both_streams",
         "test_group_grace_precedes_sweep_on_exception",
         "test_large_stdin_and_early_stdin_close",
+        "test_linger_accepts_pid_published_immediately_before_exit",
+        "test_linger_reports_deadline_without_pid_publication",
         "test_linger_reports_exit_before_pid_publication",
         "test_nonzero_exit_reports_check_and_truncates_stderr",
         "test_normal_api_and_paginated_response_via_fake_gh",
@@ -1029,7 +1137,7 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
             ]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Ran 32 tests in ", result.stderr)
+        self.assertIn("Ran 34 tests in ", result.stderr)
         self.assertIn(f"OK (skipped={len(self.EXPECTED_SKIPPED)})", result.stderr)
         skip_lines = [line for line in result.stderr.splitlines() if line.startswith("SKIP: ")]
         self.assertEqual(len(skip_lines), len(self.EXPECTED_SKIPPED), result.stderr)
