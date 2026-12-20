@@ -88,7 +88,7 @@ Two alternatives were weighed.
 
 ### Context
 
-Canon masks a named value only as a whole token (`redact.rs:174–197` at `5b9291cb19`), so that an ordinary identifier containing it is left alone. Orbit (`redaction/env.rs:485–498` at `bfd9364f64`) and scribe (`redact.rs:93, 110–118` at `7b528fd1e0`) mask it anywhere. Their eligibility rules also differ in unit, trimming and exclusion lists: Orbit masks from **4 UTF-8 bytes after trimming** with 11 ordinary words and `< 12` ASCII digits excluded; scribe masks from **8 characters without trimming** with no ordinary words and no digit exclusion; canon masks from **8 characters without trimming** with 14 ordinary words and no digit exclusion.
+Canon masks a named value only as a whole token (`redact.rs:154–157, 174–197` at `5b9291cb19`): an occurrence is skipped when a word character touches it on a side where the value's own touching character is also a word character, a word character being alphanumeric or `_`. An ordinary identifier containing the value is therefore left alone (`prefix<value>`, `my_<value>_id`), while a value delimited on both sides is still masked (`https://host/?t=<value>&x=1`, where `=` and `&` are not word characters). Orbit (`redaction/env.rs:485–498` at `bfd9364f64`) and scribe (`redact.rs:93, 110–118` at `7b528fd1e0`) mask it anywhere. Their eligibility rules also differ in unit, trimming and exclusion lists: Orbit masks from **4 UTF-8 bytes after trimming** with 11 ordinary words and `< 12` ASCII digits excluded; scribe masks from **8 characters without trimming** with no ordinary words and no digit exclusion; canon masks from **8 characters without trimming** with 14 ordinary words and no digit exclusion.
 
 [STD-05@3 §R14](../../standards/STD-05-security-boundaries/STD-05.md) carries two distinct negative clauses:
 
@@ -99,7 +99,7 @@ Canon masks a named value only as a whole token (`redact.rs:174–197` at `5b929
 
 A named value matches anywhere in the text, filtered by eligibility: a floor of **8 Unicode scalar values** (`chars().count()`) by default after trimming, the disjoint 25-word union of Orbit's 11 and canon's 14 ordinary words (matched case-insensitively after trimming), and no run of fewer than 12 ASCII decimal digits. A caller may lower the character floor; Orbit passes `min_chars = 4` as a deliberate migration change, not exact compatibility, because its existing floor counts UTF-8 bytes and its existing word list omits canon's 14 words. All resulting differences are listed in [C2](2_design.md#c2-named-value-eligibility-parity-cases).
 
-The alternative was canon's whole-token rule. It never masks part of an identifier, and it leaves `https://host/?t=<value>&x=1` and `prefix<value>` unmasked whenever the neighbouring character is a letter or digit.
+The alternative was canon's whole-token rule. It never masks part of an identifier: a value glued to a word character (alphanumeric or `_`) on a side where its own touching character is also a word character stays unmasked, as in `prefix<value>`. A delimited value is still masked, as in `https://host/?t=<value>&x=1`, where `=` and `&` break the glue on both sides. Matching anywhere masks both cases.
 
 **Interaction with STD-05@3 §R14.** Eligibility filters candidate values globally and does **not** inspect the surrounding text at a match site:
 
@@ -109,7 +109,7 @@ The alternative was canon's whole-token rule. It never masks part of an identifi
 Before stage 1 (or any reviewer) treats STD-05@3 §R14's ordinary-identifier clause as met for named values, the operator must choose one resolution:
 
 1. **Keep substring matching (recommended):** amend STD-05 §R14 in canon to state that the ordinary-identifier clause governs shape rules and does not require whole-token boundaries for eligible live secret values — or record an explicit `[[adopt.deviation]]` citing `STD-05@3 §R14` in `canon.toml` (and in each adopting repository that takes substring matching, notably canon).
-2. **Enforce the literal clause on named values:** require whole-token boundaries for named values (canon's current rule), accepting that `https://host/?t=<value>&x=1` and `prefix<value>` remain unmasked.
+2. **Enforce the literal clause on named values:** require whole-token boundaries for named values (canon's current rule), accepting that a value glued to an identifier, as in `prefix<value>`, remains unmasked. A delimited value such as `https://host/?t=<value>&x=1` is still masked under that rule, because `=` and `&` are not word characters.
 
 ### Consequences
 
