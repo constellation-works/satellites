@@ -20,9 +20,16 @@ crates, published for anyone to use.
 
 ## Branching
 
-- `agent-main` — dev integration; commit directly. `main` — releases only.
+- `agent-main` — dev integration via pull request. `main` — releases only.
 
 ## Gates
+
+- Check the actual diff for security impact even when no label identifies it.
+  Keep security changes in draft until an independent advisor approves the final
+  commit and confirms fixes. Recheck the revision before landing. Apply this to
+  pending, retried and automated deliveries too. Keep private evidence private.
+- [Advisor review rules](docs/advisor-review.md) describe the GitHub controls,
+  their prerequisites and how to verify enforcement. Treat missing evidence as a hold.
 
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
 - `make ci` runs in CI on Linux for every change. The macOS job also runs, except on a pull

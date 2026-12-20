@@ -1,0 +1,160 @@
+"""Install or audit the separate Satellites branch ruleset from a trusted checkout."""
+
+import argparse
+import json
+import subprocess
+import sys
+
+ORG = "constellation-works"
+REPO = f"repos/{ORG}/satellites"
+RULESETS = f"{REPO}/rulesets"
+NAME = "Independent security advisor review"
+BRANCHES = ("agent-main", "main")
+TEAM = "security-advisors"
+
+
+class GateError(Exception):
+    """Incomplete evidence or a policy mismatch."""
+
+
+def api(path, *, create=None, pages=False):
+    # Never load a token into Python, or evaluate a branch, actor or PR as shell text.
+    args = ["gh", "api", "--hostname", "github.com", path]
+    if pages:
+        args.extend(["--paginate", "--slurp"])
+    if create is not None:
+        args.extend(["--method", "POST", "--input", "-"])
+    data = subprocess.check_output(
+        args, input=json.dumps(create).encode() if create is not None else b"", timeout=60
+    )
+    result = json.loads(data)
+    if pages:
+        if not result or not all(isinstance(page, list) for page in result):
+            raise GateError("Invalid paginated response")
+        return [row for page in result for row in page]
+    return result
+
+
+def trusted_team(team_id, advisor_ids):
+    """Pin the team and its entire effective roster to the operator's independent IDs."""
+    teams = [t for t in api(f"{REPO}/teams", pages=True) if t["slug"] == TEAM]
+    if len(teams) != 1 or teams[0]["id"] != team_id or teams[0]["permission"] != "push":
+        raise GateError(f"Expected write permission for team {ORG}/{TEAM} with ID {team_id}")
+    members = api(f"orgs/{ORG}/teams/{TEAM}/members", pages=True)
+    if not advisor_ids or {m["id"] for m in members} != advisor_ids:
+        raise GateError("Advisor team does not match the approved roster")
+    admins = api(f"{REPO}/collaborators?permission=admin", pages=True)
+    if api("user")["id"] in advisor_ids or any(m["id"] in advisor_ids for m in admins):
+        raise GateError("Installer and repository admins cannot be advisor identities")
+
+
+def policy(team_id):
+    # Include root files, nested paths and dotfiles. No task, label or PR metadata input.
+    params = {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": True,
+        "require_last_push_approval": True,
+        "require_code_owner_review": False,
+        "required_review_thread_resolution": True,
+        "required_reviewers": [{
+            "reviewer": {"type": "Team", "id": team_id},
+            "minimum_approvals": 1,
+            "file_patterns": ["*", "**/*", ".*", "**/.*"],
+        }],
+    }
+    return {
+        "name": NAME, "target": "branch", "enforcement": "active",
+        "bypass_actors": [],
+        "conditions": {"ref_name": {
+            "include": [f"refs/heads/{b}" for b in BRANCHES], "exclude": []
+        }},
+        "rules": [{"type": "pull_request", "parameters": params},
+                  {"type": "deletion"}, {"type": "non_fast_forward"}],
+    }
+
+
+def verify(actual, expected):
+    """Check server readback. GitHub can add metadata or reorder arrays."""
+    for key in ("name", "target", "enforcement", "bypass_actors"):
+        if actual.get(key) != expected[key]:
+            raise GateError(f"Unexpected or missing {key}")
+    refs = actual["conditions"]["ref_name"]
+    if refs["exclude"] or set(refs["include"]) != set(expected["conditions"]["ref_name"]["include"]):
+        raise GateError("Protected branches differ")
+    rules = {r["type"]: r for r in actual["rules"]}
+    if not {"pull_request", "deletion", "non_fast_forward"} <= rules.keys():
+        raise GateError("Missing protection")
+    got = rules["pull_request"]["parameters"]
+    want = expected["rules"][0]["parameters"]
+    for key in want.keys() - {"required_reviewers"}:
+        if got.get(key) != want[key]:
+            raise GateError(f"Unexpected review rule {key}")
+    reviewers = got["required_reviewers"]
+    target = want["required_reviewers"][0]
+    if (len(reviewers) != 1 or reviewers[0]["reviewer"] != target["reviewer"]
+            or reviewers[0]["minimum_approvals"] != 1
+            or set(reviewers[0]["file_patterns"]) != set(target["file_patterns"])):
+        raise GateError("Advisor identity, coverage or approval count differs")
+
+
+def reconcile(team_id, advisor_ids, install=False):
+    trusted_team(team_id, advisor_ids)
+    expected = policy(team_id)
+    matches = [r for r in api(RULESETS, pages=True) if r["name"] == NAME]
+    if not matches and install:
+        # Creation only. Never overwrite another protection or disable a rule on failure.
+        matches = [api(RULESETS, create=expected)]
+    if len(matches) != 1:
+        raise GateError("Expected exactly one independent advisor ruleset")
+    rule_id = matches[0]["id"]
+    verify(api(f"{RULESETS}/{rule_id}"), expected)
+    for branch in BRANCHES:
+        active = api(f"{REPO}/rules/branches/{branch}", pages=True)
+        if not any(r["type"] == "pull_request" and r["ruleset_id"] == rule_id for r in active):
+            raise GateError(f"Review rule not effective on {branch}")
+    return rule_id
+
+
+def verify_head(number, head, advisor_ids):
+    """A review of an earlier commit never supplies delivery evidence."""
+    path = f"{REPO}/pulls/{number}"
+    reviews = api(f"{path}/reviews", pages=True)
+    pr = api(path)
+    if (pr["state"] != "open" or pr["head"]["sha"] != head
+            or pr["base"]["ref"] not in BRANCHES or pr["base"]["repo"]["full_name"] != f"{ORG}/satellites"):
+        raise GateError("Candidate or target changed")
+    latest = {}
+    for review in reviews:
+        actor = review["user"]["id"]
+        if actor not in advisor_ids or actor == pr["user"]["id"]:
+            continue
+        if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[actor] = review
+    if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
+        raise GateError("Unresolved advisor objection")
+    if not any(r["state"] == "APPROVED" and r["commit_id"] == head for r in latest.values()):
+        raise GateError("No independent advisor approval for this head")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--team-id", type=int, required=True)
+    parser.add_argument("--advisor-id", type=int, action="append", required=True)
+    parser.add_argument("--install", action="store_true", help="Create only if absent")
+    parser.add_argument("--pr", type=int, help="Also verify the exact PR revision")
+    parser.add_argument("--head", help="Expected full PR head SHA")
+    args = parser.parse_args()
+    if (args.pr is None) != (args.head is None) or (args.install and args.pr is not None):
+        parser.error("Use --pr and --head together in read-only mode")
+    try:
+        advisors = set(args.advisor_id)
+        rule_id = reconcile(args.team_id, advisors, args.install)
+        if args.pr is not None:
+            verify_head(args.pr, args.head, advisors)
+    except (GateError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Advisor gate unverified. Keep delivery held. {exc}")
+    print(f"Verified advisor ruleset {rule_id} for {', '.join(BRANCHES)}")
+
+
+if __name__ == "__main__":
+    main()
