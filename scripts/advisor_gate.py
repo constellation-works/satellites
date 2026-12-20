@@ -22,6 +22,7 @@ CLI_TIMEOUT_SECONDS = 60
 CLI_GRACE_SECONDS = 5
 CLI_REAP_WAIT_SECONDS = 2
 CLI_DRAIN_WAIT_SECONDS = 2
+WAITID_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
 MAX_STDOUT_BYTES = 16 * 1024 * 1024
 MAX_STDERR_BYTES = 64 * 1024
 MAX_ERROR_DETAIL_BYTES = 1024
@@ -38,6 +39,19 @@ class GateError(Exception):
 
 class _IncompleteCapture(Exception):
     """A pipe did not reach EOF, so no captured prefix can be trusted."""
+
+
+def _missing_waitid_attrs():
+    return [name for name in WAITID_ATTRS if not hasattr(os, name)]
+
+
+def _require_waitid(label):
+    missing = _missing_waitid_attrs()
+    if missing:
+        names = ", ".join(f"os.{name}" for name in missing)
+        raise GateError(
+            f"{label} requires {names} (Python 3.13+ on macOS) for subprocess supervision"
+        )
 
 
 def _only_exited_leader(pgid):
@@ -69,7 +83,7 @@ class _ProcessGroup:
     def leader_exited(self):
         if self.reaped or self.reaped_elsewhere or self.leader_had_exited:
             return True
-        if not hasattr(os, "waitid"):
+        if _missing_waitid_attrs():
             return False
         try:
             info = os.waitid(
@@ -286,6 +300,7 @@ def run_cli(
         max_stderr_bytes = MAX_STDERR_BYTES
     if max_stdout_bytes < 0 or max_stderr_bytes < 0:
         raise GateError(f"{label} configured with a negative output limit")
+    _require_waitid(label)
 
     interrupted = {"signal": None}
     prev_sigterm = None

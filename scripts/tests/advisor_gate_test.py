@@ -706,6 +706,40 @@ time.sleep(30)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
 
+    def test_missing_waitid_fails_fast_before_spawning(self):
+        cmd = self.make_script("quick", "print(123)")
+
+        class MissingAttrOS:
+            def __init__(self, real_os, missing):
+                self._real_os = real_os
+                self._missing = set(missing)
+
+            def __getattr__(self, name):
+                if name in self._missing:
+                    raise AttributeError(name)
+                return getattr(self._real_os, name)
+
+        for missing in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT"):
+            with self.subTest(missing=missing):
+                with patch.object(gate, "os", MissingAttrOS(os, (missing,))), \
+                        patch.object(gate.subprocess, "Popen", wraps=subprocess.Popen) as popen:
+                    start = time.monotonic()
+                    with self.assertRaises(gate.GateError) as ctx:
+                        gate.run_cli(
+                            [str(cmd)],
+                            label="gh api user",
+                            timeout=0.3,
+                            grace=0.1,
+                        )
+                    elapsed = time.monotonic() - start
+                    popen.assert_not_called()
+                self.assertLess(elapsed, 0.25)
+                message = str(ctx.exception)
+                self.assertIn("gh api user", message)
+                self.assertIn(f"os.{missing}", message)
+                self.assertIn("Python 3.13", message)
+                self.assertNotIn("timed out", message)
+
     def test_spawn_failure_names_check(self):
         missing = str(self.tmp / "does-not-exist")
         with self.assertRaises(gate.GateError) as ctx:
@@ -755,6 +789,10 @@ time.sleep(10)
             with self.assertRaisesRegex(gate.GateError, "read-check.*incomplete"):
                 gate.run_cli([str(cmd)], label="read-check", grace=0.05)
 
+    @unittest.skipUnless(
+        all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")),
+        "requires os.waitid and its flags (Python 3.13+ on macOS)",
+    )
     def test_final_drain_requires_eof_on_both_streams(self):
         cmd = self.make_script("drain", "print('partial')")
         # Observe the exit before the first selector poll, leaving both pipes open.
