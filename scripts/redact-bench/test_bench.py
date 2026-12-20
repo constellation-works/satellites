@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,37 +17,124 @@ if str(HERE) not in sys.path:
 
 import bench
 
-def fixture_env(home, gitconfig, tmpdir, ceiling):
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("GIT_")
-        and not key.startswith("XDG_")
-        and key not in {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TMPDIR", "TEMP", "TMP"}
+CALLER_SENTINEL_KEY = "REDACT_BENCH_CALLER_SENTINEL"
+CALLER_SENTINEL_VALUE = "redact-bench-caller-sentinel-value"
+EXPECTED_ENV_KEYS = (
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "TMPDIR",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_ATTR_NOSYSTEM",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0",
+    "GIT_CONFIG_VALUE_0",
+    "GIT_CONFIG_KEY_1",
+    "GIT_CONFIG_VALUE_1",
+)
+FORBIDDEN_ENV_KEYS = (
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_ATTR_SOURCE",
+    "GIT_CONFIG_KEY_2",
+    "GIT_CONFIG_VALUE_2",
+    CALLER_SENTINEL_KEY,
+)
+FIXTURE_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_ATTR_NOSYSTEM",
+        "GIT_TEMPLATE_DIR",
+        "GIT_CEILING_DIRECTORIES",
     }
-    env.update(
-        {
-            "HOME": str(home),
-            "USERPROFILE": str(home),
-            "XDG_CONFIG_HOME": str(home / ".config"),
-            "XDG_CACHE_HOME": str(home / ".cache"),
-            "XDG_DATA_HOME": str(home / ".local" / "share"),
-            "XDG_STATE_HOME": str(home / ".local" / "state"),
-            "TMPDIR": str(tmpdir),
-            "TEMP": str(tmpdir),
-            "TMP": str(tmpdir),
-            "GIT_AUTHOR_NAME": "Fixture",
-            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-            "GIT_COMMITTER_NAME": "Fixture",
-            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
-            "GIT_CONFIG_GLOBAL": str(gitconfig),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_ATTR_NOSYSTEM": "1",
-            "GIT_TEMPLATE_DIR": "",
-            "GIT_CEILING_DIRECTORIES": str(ceiling),
-        }
+)
+
+
+def fixture_path():
+    entries = [entry for entry in os.defpath.split(os.pathsep) if entry]
+    if shutil.which("git", path=os.defpath) is None:
+        git = shutil.which("git")
+        if git:
+            git_dir = str(Path(git).parent)
+            if git_dir not in entries:
+                entries.append(git_dir)
+    return os.pathsep.join(entries)
+
+
+def fixture_env(home, gitconfig, tmpdir, ceiling):
+    return {
+        "PATH": fixture_path(),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "TMPDIR": str(tmpdir),
+        "TEMP": str(tmpdir),
+        "TMP": str(tmpdir),
+        "GIT_AUTHOR_NAME": "Fixture",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "Fixture",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        "GIT_CONFIG_GLOBAL": str(gitconfig),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "GIT_TEMPLATE_DIR": "",
+        "GIT_CEILING_DIRECTORIES": str(ceiling),
+    }
+
+
+def env_probe_downloader(sentinel_value=None):
+    lines = [
+        "import json",
+        "import os",
+        "import sys",
+        "from pathlib import Path",
+        "",
+        f"expected_keys = {EXPECTED_ENV_KEYS!r}",
+        f"forbidden_keys = {FORBIDDEN_ENV_KEYS!r}",
+        "root = Path.cwd()",
+        'first = not (root / "seen-env-1.json").exists()',
+        'record = root / ("seen-env-1.json" if first else "seen-env-2.json")',
+        "payload = {",
+        '    "values": {key: os.environ[key] for key in expected_keys if key in os.environ},',
+        '    "present": {key: key in os.environ for key in forbidden_keys},',
+        "}",
+    ]
+    if sentinel_value is not None:
+        lines.append(
+            f'payload["sentinel_value_present"] = {sentinel_value!r} in os.environ.values()'
+        )
+    lines.extend(
+        [
+            'record.write_text(json.dumps(payload), encoding="utf-8")',
+            "if first:",
+            '    meta = root / "meta" / "repo-bad.csv"',
+            '    os.rename(meta, meta.with_name(f"{meta.name}.bak"))',
+            "    sys.exit(17)",
+            "",
+        ]
     )
-    return env
+    return "\n".join(lines)
 
 DOWNLOADER = textwrap.dedent(
     """\
@@ -385,31 +473,8 @@ class CredDataRetryTests(unittest.TestCase):
         self.assertTrue((root / "meta").is_symlink())
         self.assertEqual(list(self.cache.glob("creddata-incomplete-*")), [])
 
-    def test_retry_downloader_receives_fixture_git_and_home_env(self):
-        downloader = textwrap.dedent(
-            """\
-            import json
-            import os
-            import sys
-            from pathlib import Path
-
-            root = Path.cwd()
-            first = not (root / "seen-env-1.json").exists()
-            record = root / ("seen-env-1.json" if first else "seen-env-2.json")
-            record.write_text(json.dumps(dict(os.environ)), encoding="utf-8")
-            if first:
-                meta = root / "meta" / "repo-bad.csv"
-                os.rename(meta, meta.with_name(f"{meta.name}.bak"))
-                sys.exit(17)
-            """
-        )
-        root, _ = self.make_creddata(downloader=downloader)
-
-        with self.assertRaisesRegex(RuntimeError, "exited 17"):
-            bench.creddata()
-        self.assertEqual(bench.creddata(), root)
-
-        expected = {
+    def expected_downloader_env(self):
+        return {
             "HOME": str(self.home),
             "USERPROFILE": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -425,19 +490,63 @@ class CredDataRetryTests(unittest.TestCase):
             "GIT_CONFIG_KEY_1": "url.https://github.com/hidaxia/JApiDocs.git.insteadOf",
             "GIT_CONFIG_VALUE_1": "https://github.com/YeDaxia/JApiDocs",
         }
-        forbidden = (
-            "GIT_CONFIG_SYSTEM",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_ATTR_SOURCE",
-            "GIT_CONFIG_KEY_2",
-            "GIT_CONFIG_VALUE_2",
-        )
+
+    def assert_env_probe_records(self, root, expect_sentinel_value_check=False):
+        expected = self.expected_downloader_env()
+        self.assertEqual(tuple(expected), EXPECTED_ENV_KEYS)
+        expected_top_keys = {"values", "present"}
+        if expect_sentinel_value_check:
+            expected_top_keys.add("sentinel_value_present")
         for name in ("seen-env-1.json", "seen-env-2.json"):
-            seen = json.loads((root / name).read_text(encoding="utf-8"))
-            for key, value in expected.items():
-                self.assertEqual(seen.get(key), value, f"{name}: {key}")
-            for key in forbidden:
-                self.assertNotIn(key, seen, f"{name}: {key}")
+            raw = (root / name).read_text(encoding="utf-8")
+            seen = json.loads(raw)
+            self.assertEqual(set(seen), expected_top_keys, f"{name}: top-level keys")
+            self.assertEqual(seen["values"], expected, f"{name}: values")
+            self.assertEqual(
+                seen["present"],
+                {key: False for key in FORBIDDEN_ENV_KEYS},
+                f"{name}: present",
+            )
+            if expect_sentinel_value_check:
+                self.assertIs(seen["sentinel_value_present"], False, f"{name}: sentinel value")
+                self.assertNotIn(CALLER_SENTINEL_VALUE, raw, f"{name}: raw sentinel value")
+                self.assertNotIn(CALLER_SENTINEL_KEY, seen["values"], f"{name}: sentinel key")
+
+    def test_retry_downloader_receives_fixture_git_and_home_env(self):
+        root, _ = self.make_creddata(downloader=env_probe_downloader())
+
+        with self.assertRaisesRegex(RuntimeError, "exited 17"):
+            bench.creddata()
+        self.assertEqual(bench.creddata(), root)
+
+        self.assert_env_probe_records(root)
+
+    def test_retry_excludes_unrelated_caller_env_sentinel(self):
+        caller_env = {
+            **self.env,
+            CALLER_SENTINEL_KEY: CALLER_SENTINEL_VALUE,
+            "REDACT_BENCH_UNRELATED_VALUE_KEY": CALLER_SENTINEL_VALUE,
+        }
+        with mock.patch.dict(os.environ, caller_env, clear=True):
+            isolated = fixture_env(self.home, self.gitconfig, self.tmp, self.temp_root)
+
+        self.assertEqual(set(isolated), FIXTURE_ENV_KEYS)
+        self.assertNotIn(CALLER_SENTINEL_KEY, isolated)
+        self.assertNotIn("REDACT_BENCH_UNRELATED_VALUE_KEY", isolated)
+        self.assertNotIn(CALLER_SENTINEL_VALUE, isolated.values())
+
+        with mock.patch.dict(os.environ, isolated, clear=True):
+            root, _ = self.make_creddata(
+                downloader=env_probe_downloader(sentinel_value=CALLER_SENTINEL_VALUE)
+            )
+            with self.assertRaisesRegex(RuntimeError, "exited 17"):
+                bench.creddata()
+            self.assertEqual(bench.creddata(), root)
+
+        self.assert_env_probe_records(root, expect_sentinel_value_check=True)
+        log_text = (self.cache / "creddata.log").read_text(encoding="utf-8")
+        self.assertNotIn(CALLER_SENTINEL_KEY, log_text)
+        self.assertNotIn(CALLER_SENTINEL_VALUE, log_text)
 
     def test_retry_ignores_caller_git_and_home_config(self):
         caller_dir = self.tmp / "caller"
@@ -486,6 +595,7 @@ class CredDataRetryTests(unittest.TestCase):
                     "GIT_CONFIG_KEY_2": "core.attributesFile",
                     "GIT_CONFIG_VALUE_2": str(attrs),
                     "GIT_CONFIG_PARAMETERS": f"'core.attributesFile={attrs.as_posix()}'",
+                    CALLER_SENTINEL_KEY: CALLER_SENTINEL_VALUE,
                 },
             ),
         )
@@ -509,6 +619,8 @@ class CredDataRetryTests(unittest.TestCase):
                 )
                 self.assertNotIn("UTF-16LE", result.stderr)
                 self.assertNotIn("bad config line", result.stderr)
+                self.assertNotIn(CALLER_SENTINEL_VALUE, result.stdout)
+                self.assertNotIn(CALLER_SENTINEL_VALUE, result.stderr)
                 self.assertEqual(snapshot(), before)
 
 
