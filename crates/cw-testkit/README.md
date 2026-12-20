@@ -77,11 +77,15 @@ against a golden: `cargo run -p cw-testkit --example isolated_child`.
 leave a marker), and a `TMPDIR` (owner-only, `0700`, whatever the umask) whose path has a
 space and a non-ASCII letter. It also runs the command in a subshell with `umask 0002`,
 independently of the caller's umask, so a fixture that relies on the caller's mask to keep
-newly created paths private, or leaves a private root ancestor group-writable, fails here
-rather than only on a developer host whose umask is `0002`. It then checks that the suite
-passed, no hook ran, the home is unchanged and `TMPDIR` is empty. A plain read of the decoys
-is not detected; it only finds decoys instead of the developer's files. Copy it into a project
-and pass the suite's command:
+newly created paths private creates group-writable paths here rather than only on a
+developer host whose umask is `0002`. The runner itself does not inspect the modes of
+anything created under `TMPDIR`: it checks only that the suite passed, no hook ran, the
+home is unchanged and `TMPDIR` is empty afterwards. Detecting unsafe permissions within
+`TMPDIR` — a group-writable ancestor, say — is the suite's or its fixture APIs' job; for
+example, `TempRoot` refuses a replaceable temporary parent and sets its root, `home/` and
+`bin/` to `0700` explicitly. A plain read of the decoys is not detected; it only finds
+decoys instead of the developer's files. Copy it into a project and pass the suite's
+command:
 
 ```sh
 scripts/hostile-env-test.sh cargo test --workspace --locked

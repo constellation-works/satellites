@@ -19,8 +19,12 @@
 #   TMPDIR           a fresh owner-only (0700, whatever the umask) directory
 #                    whose path has a space and a non-ASCII letter, so a
 #                    fixture that splits or re-encodes paths breaks;
-#   umask            0002, so a test that leaves a private root ancestor
-#                    group-writable fails here rather than on a developer host.
+#   umask            0002, whatever the caller's umask, so a fixture that
+#                    relies on the caller's mask to keep newly created
+#                    paths private creates group-writable paths here.
+#                    The runner does not inspect modes under TMPDIR;
+#                    detecting unsafe permissions there is the suite's
+#                    or its fixture APIs' job.
 #
 # Afterwards it checks that the suite passed, no git hook marker exists, the
 # home tree is byte for byte as it was, and TMPDIR holds nothing (every temp
