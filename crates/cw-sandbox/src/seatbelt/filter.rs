@@ -10,21 +10,8 @@ use regex::Regex;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::path::physical;
-
-/// The positive write rules that came from one policy root.
-///
-/// A rule in `rules` grants what it was written to grant and nothing a link
-/// redirects it to: its literal prefix must be its own physical path, and
-/// lie under `root`. Rules the caller added from elsewhere are not listed,
-/// and are resolved to their physical paths instead.
-#[derive(Debug, Clone, Copy)]
-pub struct WriteScope<'a> {
-    /// The canonical root the listed rules were resolved from.
-    pub root: &'a Path,
-    /// The listed rules, exactly as they appear in the write rules.
-    pub rules: &'a [String],
-}
+use crate::path::{keeps_place, physical};
+use crate::rule::WriteScope;
 
 /// Escape `value` for an SBPL string literal: a backslash and a double
 /// quote each get a backslash. Nothing else is changed.
@@ -98,7 +85,7 @@ pub(super) fn deny_filter(rule: &str) -> Result<String> {
 /// emitted as written, after its literal prefix is shown to be its own
 /// physical path under the scope's root.
 pub(super) fn allow_filter(rule: &str, scope: Option<&WriteScope<'_>>) -> Result<String> {
-    let Some(scope) = scope.filter(|scope| scope.rules.iter().any(|listed| listed == rule)) else {
+    let Some(scope) = scope.filter(|scope| scope.lists(rule)) else {
         return Ok(render(&physical_rule("write rule", rule)?));
     };
     if !rule.starts_with('/') {
@@ -110,7 +97,7 @@ pub(super) fn allow_filter(rule: &str, scope: Option<&WriteScope<'_>>) -> Result
     } else {
         Path::new(&rule[..prefix_end])
     };
-    if !(retains_path(prefix)? && prefix.starts_with(scope.root)) {
+    if !(keeps_place(prefix)? && prefix.starts_with(scope.root)) {
         return Err(Error::Scope {
             path: prefix.to_path_buf(),
         });
@@ -178,53 +165,6 @@ fn render(rule: &str) -> String {
     } else {
         format!("(regex \"{}\")", escape(&glob_rule_to_regex(rule)))
     }
-}
-
-/// Whether `prefix` is its own physical path: every component that exists
-/// is spelled as the filesystem spells it, none is a link, a dangling one
-/// included, and the missing tail holds no `..`.
-///
-/// A link that dangles is refused and not treated as a missing name: a
-/// create through it lands at the link's target.
-fn retains_path(prefix: &Path) -> Result<bool> {
-    let failed = |path: &Path, source| Error::io("resolve write grant", path, source);
-    match prefix.canonicalize() {
-        Ok(canonical) => return Ok(canonical == prefix),
-        Err(error) if is_missing(&error) => {}
-        Err(error) => return Err(failed(prefix, error)),
-    }
-    let mut ancestors: Vec<&Path> = prefix.ancestors().collect();
-    ancestors.reverse();
-    let mut missing = false;
-    for ancestor in ancestors {
-        if missing {
-            // Nothing below a missing name exists, so only its spelling can
-            // differ from the physical path.
-            if ancestor.file_name().is_none() {
-                return Ok(false);
-            }
-            continue;
-        }
-        match ancestor.symlink_metadata() {
-            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(false),
-            Ok(_) => match ancestor.canonicalize() {
-                Ok(canonical) if canonical == ancestor => {}
-                Ok(_) => return Ok(false),
-                Err(error) if is_missing(&error) => missing = true,
-                Err(error) => return Err(failed(ancestor, error)),
-            },
-            Err(error) if is_missing(&error) => missing = true,
-            Err(error) => return Err(failed(ancestor, error)),
-        }
-    }
-    Ok(true)
-}
-
-fn is_missing(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
 }
 
 /// Resolve only the literal directory above the first wildcard: the

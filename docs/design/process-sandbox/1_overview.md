@@ -7,7 +7,7 @@ status: Accepted
 feature: process-sandbox
 doc_role: overview
 stage: building
-next: Port stage 4, Bubblewrap, into cw-sandbox (ORB-38929); the Orbit switches wait for Orbit 1.0.0.
+next: Review stage 4, Bubblewrap (ORB-38932); the Orbit switches wait for Orbit 1.0.0.
 summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
 
