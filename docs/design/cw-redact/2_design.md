@@ -94,7 +94,7 @@ A rule is data:
 | `pattern` | a Rust `regex` |
 | `secret` | the capture group that is masked; the rest of the match is kept as written |
 | `keywords` | literals, one of which must be in the text before the pattern runs |
-| `filter` | none, a checksum, or a rarity floor ([section 3.3](#33-filters)) |
+| `filter` | none, a checksum, or rarity — an upper token-efficiency cutoff ([section 3.3](#33-filters)) |
 | `profile` | `strict` or `wide` |
 | `group` | `credential`, or `ssh-identifier`, which a caller opts into |
 | `examples`, `counter_examples` | strings a test checks: each example must be found, each counter-example must not |
@@ -112,7 +112,13 @@ Rules come from three places.
 A filter runs on the captured secret after the pattern matches, and can only remove a finding.
 
 - **Checksum.** Some token formats end in a checksum of the rest, so a string of the right shape that fails it is not a token. Kingfisher ships these as "offline checksums". Which formats to cover is settled at stage 3 from the providers' own documentation.
-- **Rarity.** A generic rule (`secret = "…"`) matches any quoted string, so it needs a test for "looks random". The current best published test is token efficiency: the characters of a string divided by the number of byte-pair tokens it encodes to. English packs many characters into a token; a random string does not. Betterleaks uses the `cl100k_base` vocabulary with a floor of 2.5. Its author reports, on CredData's extracted values, recall 98.6% and precision 57.3% for token efficiency against 70.4% and 21.1% for Shannon entropy at 3.5. Those are the author's own figures from a script he says was machine-written. Stage 0 reproduces them before anything is built on them.
+- **Rarity.** A generic rule (`secret = "…"`) matches any quoted string, so it needs a test for "looks random". The current best published test is token efficiency: the length of a string divided by the number of byte-pair tokens it encodes to, with the `cl100k_base` vocabulary in the article's experiments. The direction is an **upper cutoff, not a floor**: English packs many characters into a token, so ordinary text has a high ratio; a rare, secret-like string encodes to many short tokens, so a *low* ratio is the credential-like signal. A candidate passes only when its ratio is below the cutoff — `<= 2.5` in the extracted-values experiment below, `< threshold` in the published end-to-end code, which rejects a ratio `>= threshold`.
+
+Three configurations in the February 2026 article ["Rare Not Random"](https://lookingatcomputer.substack.com/p/rare-not-random) must not be conflated. Stage 0 ([section 5.2](#52-reference-tools), [section 6](#6-the-stages)) measures the first and the third; the second is published context only.
+
+1. **Extracted-values experiment (classification only).** The author sliced every labelled value out of CredData's data files at the ranges given in its index files, and classified those already-extracted values. He states explicitly that this does not evaluate detection from raw text — it evaluates token efficiency as a post-regex filter on already-captured candidates, not as a standalone detector. At an upper token-efficiency cutoff of 2.5 (pass when `<= 2.5`) he reports recall 98.6% and precision 57.3% (F1 0.725); for Shannon entropy at the generic-secret cutoff of 3.5 (pass when `>= 3.5`, the opposite direction) he reports recall 70.4% and precision 21.1% (F1 0.325). Adding his word filter — rejecting a value with more than one occurrence of a word of 4 or more characters — gives token efficiency recall 95.8% / precision 80.4% (F1 0.874) and entropy recall 67.1% / precision 76.6% (F1 0.715). These are the author's own figures from a script he says was machine-written; he could not get CredData's benchmarking script working and wrote his own. Stage 0 reproduces *this* experiment, at these cutoffs and in this direction, before anything is built on it.
+2. **Tuned end-to-end result (the published F1 0.892).** Running the Betterleaks scanner over the CredData dataset with the author's own configuration — new rules added and tweaks made to the existing default config, the token-efficiency filter, and a low entropy cutoff on the generic rule (`generic-api-key` carries `entropy = 2.73` alongside `tokenEfficiency = true` in his `token_efficiency.toml`) — yields precision 0.9128, recall 0.8725, F1 0.8922. The article labels that run "Token Efficiency + (Low) Entropy on Generic Rule + Rule tweaks". Its variants show the parts: just token efficiency plus the rule tweaks gives F1 0.8696 (dropping the low generic entropy cutoff adds roughly 700 false positives: 1722 against 1031), and just entropy plus the rule tweaks gives F1 0.7756. The published end-to-end token-efficiency filter is also adapted from the chart comparison above: it strips newlines from the analysed candidate when its byte length is under 20 and it contains a newline or carriage return, it rejects on a wordlist match, and its upper cutoff **varies for short inputs** — 2.5 generally, but 2.1 when the analysed byte length is under 12 and a wordlist match is present (with no such match it falls back to 2.5). Duplicates were removed before this benchmark, and the author cautions that some CredData labels look wrong, so the F1 could be off by roughly ±0.05.
+3. **Proposed default-rules reference run (stage 0).** This design's stage 0 runs Betterleaks with its **default rules** through the same harness as the other reference tools on C1 and C3 ([section 5.2](#52-reference-tools)), and separately reproduces the extracted-values figures of configuration 1. It does not run the author's tuned configuration of configuration 2, so its Betterleaks numbers are a new measurement on this design's harness — not a reproduction of F1 0.8922, and not expected to match it. The bars in [section 5.3](#53-the-bars) are fixed from the measured reference tools, not from the published tuned figure.
 
 Rarity needs a byte-pair vocabulary of over a megabyte. It sits behind a `wide` feature, off by default.
 
@@ -251,7 +257,9 @@ No Vectorscan: both leading Rust scanners use it to scan gigabytes of repositori
 | C3, clean | text with no secrets, where any mask is damage: the tracked sources and docs of the constellation repositories at pinned commits, less their redaction fixtures | fetched by script |
 | C4, values | generated: random values, in every form, in varied surroundings; streamed, at every chunk split | a property test in the crate |
 
-CredData's secret values are replaced by generated ones of the same character set and length. A checksum cannot hold on a generated value, so C1 is scored with checksum filters off, and checksum rules are proved by their own examples instead. SecretBench is larger (97,479 candidates, 15,084 true); its access terms were not checked for this draft.
+CredData obfuscates the credential values in its files by three documented methods, chosen so that real values are substituted while the detectability of the various tools is damaged as little as possible: replacing the real value with an example value where a fixed pattern is clear (CredData's example is an AWS access key); replacing the entire file containing credential information with an example file (its example is an X.509 key); and random key generation using a regex pattern derived from the character set of the real string and its length. Only the third method is random generation in the character set and length of the real string; the first two substitute example values or files, so the corpus is not one uniform random same-alphabet, same-length replacement. Directory and file names and the directory hierarchy are obfuscated separately.
+
+Checksum policy, stated separately from the obfuscation methods above: because the substitution method varies by credential and need not preserve a value's original checksum, C1 is scored with checksum filters off, and checksum rules are proved by their own examples instead ([section 3.3](#33-filters)). That is this design's scoring policy for C1 — it does not follow from any single obfuscation method, and it is not a claim that every obfuscated value fails its checksum. SecretBench is larger (97,479 candidates, 15,084 true); its access terms were not checked for this draft.
 
 #### C2 named-value eligibility parity cases
 
@@ -291,9 +299,11 @@ Published figures, for orientation only. Each is the tool author's own and none 
 
 | Tool | Precision | Recall | F1 | Whose figure |
 | --- | --- | --- | --- | --- |
-| Betterleaks, end to end | 0.913 | 0.873 | 0.892 | its author, February 2026 |
+| Betterleaks, tuned end-to-end ([section 3.3](#33-filters), configuration 2) | 0.913 | 0.873 | 0.892 | its author, February 2026 |
 | CredSweeper | 0.917 | 0.808 | 0.859 | CredData's README, April 2022 |
 | gitleaks | 0.526 | 0.244 | 0.334 | the same README |
+
+The Betterleaks row above is the author's tuned end-to-end run, not the default-rules reference run listed at the head of this section: stage 0 measures the defaults itself on this harness ([section 3.3](#33-filters), configuration 3), and [section 5.3](#53-the-bars) is fixed from that measurement.
 
 ### 5.3 The bars
 
@@ -316,7 +326,7 @@ B1, B8, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`.
 
 | Stage | Builds | Proved by |
 | --- | --- | --- |
-| 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks and Kingfisher on C1 and C3; reproduces the token-efficiency figures | `references/benchmark.md`; the bars in 5.3 become numbers |
+| 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks (default rules) and Kingfisher on C1 and C3; reproduces the extracted-values token-efficiency figures ([section 3.3](#33-filters), configuration 1) | `references/benchmark.md`; the bars in 5.3 become numbers |
 | 1, core | values and forms, the copies' rules, spans, `text`, `bytes`, `json`, `scan`, markers | B1, B6; scribe and canon switch, each in its own workspace |
 | 2, streams | `Stream` | B8 — B1 at every split |
 | 3, rules | the import script and table, the keyword prefilter, checksums | B2, B3, B4, B7 |
@@ -352,7 +362,7 @@ Read on 2026-12-19. None was re-measured.
 - Token efficiency: Zachary Rice, "Rare Not Random", 20 February 2026, `lookingatcomputer.substack.com/p/rare-not-random`; reproduction code at `github.com/zricethezav/creddata_helpers`.
 - Kingfisher: `github.com/mongodb/kingfisher` (Apache-2.0). Its README states 609 rules from Betterleaks, selected Veles detectors and its own; Vectorscan for candidates and Rust regexes for extraction; offline checksums; a `kingfisher-scanner` crate.
 - Nosey Parker: `github.com/praetorian-inc/noseyparker`, archived on 24 April 2026 and replaced by Titus, which was not read.
-- CredData: `github.com/Samsung/CredData`.
+- CredData: `github.com/Samsung/CredData`; credential-value obfuscation methods in its README's Obfuscation section.
 - SecretBench: Basak, Neil, Reaves and Williams, MSR 2023, arXiv 2303.06729.
 
 ## Task References
