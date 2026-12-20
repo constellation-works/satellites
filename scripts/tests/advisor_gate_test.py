@@ -573,14 +573,41 @@ time.sleep(30)
         self.assertIn("gh pr view polite-check", str(ctx.exception))
         self.assertIn("timed out", str(ctx.exception))
 
-    def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
-        grand_pid_file = self.tmp / "linger-grand.pid"
-        self.register_pid_cleanup(grand_pid_file, str(self.tmp))
-        cmd = self.make_script(
+    def make_linger_fixture(self, grand_pid_file, grand_code):
+        return self.make_script(
             "linger-grandchild",
             f"""
 import os, subprocess, sys, time
-grand_code = '''
+grand_code = {grand_code!r}
+grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
+deadline = time.monotonic() + 5
+while not os.path.exists({str(grand_pid_file)!r}):
+    returncode = grandchild.poll()
+    if returncode is not None:
+        raise RuntimeError(f"grandchild exited with status {{returncode}} before publishing its pid file")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("grandchild did not publish its pid file")
+    time.sleep(0.01)
+sys.stdout.write('{{"ok": true}}')
+sys.stdout.flush()
+""",
+        )
+
+    def test_linger_reports_exit_before_pid_publication(self):
+        grand_pid_file = self.tmp / "linger-grand.pid"
+        cmd = self.make_linger_fixture(grand_pid_file, "raise SystemExit(17)")
+        start = time.monotonic()
+        with self.assertRaisesRegex(gate.GateError, "grandchild exited with status 17 before"):
+            gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertFalse(grand_pid_file.exists())
+
+    def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
+        grand_pid_file = self.tmp / "linger-grand.pid"
+        self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        cmd = self.make_linger_fixture(
+            grand_pid_file,
+            f"""
 import os, time
 def atomic_write(path, data):
     tmp = path + '.tmp.' + str(os.getpid())
@@ -590,15 +617,6 @@ def atomic_write(path, data):
     os.replace(tmp, path)
 atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
 time.sleep(30)
-'''
-subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
-deadline = time.monotonic() + 5
-while not os.path.exists({str(grand_pid_file)!r}):
-    if time.monotonic() >= deadline:
-        raise TimeoutError("grandchild did not publish its pid file")
-    time.sleep(0.01)
-sys.stdout.write('{{"ok": true}}')
-sys.stdout.flush()
 """,
         )
         start = time.monotonic()
