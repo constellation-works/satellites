@@ -1,8 +1,13 @@
 """Offline contract tests. No GitHub credentials or access required."""
 
 import glob
+import os
+import shlex
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -174,14 +179,17 @@ class CoverageEvidenceTest(unittest.TestCase):
             return self.pr
         self.fail(path)
 
-    def gh_view(self, cmd, timeout=60):
+    def gh_view(self, cmd, *, label):
+        self.assertEqual(cmd[:3], ["gh", "pr", "view"])
+        self.assertIn(cmd[3], self.urls)
+        self.assertEqual(label, f"gh pr view {cmd[3]}")
         fields = set(cmd[cmd.index("--json") + 1].split(","))
-        return gate.json.dumps({key: value for key, value in self.result.items() if key in fields})
+        return gate.json.dumps({key: value for key, value in self.result.items() if key in fields}).encode()
 
     def check(self):
         self.pr_reads = {}
         with patch.object(gate, "api", self.request), patch.object(
-                gate.subprocess, "check_output", side_effect=self.gh_view):
+                gate, "run_cli", side_effect=self.gh_view):
             gate.verify_examples(71, {51}, self.urls)
 
     def test_both_distinct_single_file_examples_are_required(self):
@@ -289,6 +297,430 @@ class ApprovalTest(unittest.TestCase):
         self.pr["head"]["sha"] = "b" * 40
         with self.assertRaises(gate.GateError):
             self.check([self.approval])
+
+
+class SubprocessContractTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.bin_dir = self.tmp / "bin"
+        self.bin_dir.mkdir()
+        self.home_dir = self.tmp / "home"
+        self.home_dir.mkdir()
+
+    def make_script(self, name, body):
+        script = self.tmp / f"{name}.py"
+        script.write_text(body, encoding="utf-8")
+        wrapper = self.bin_dir / name
+        wrapper.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I -B {shlex.quote(str(script))} \"$@\"\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        return wrapper
+
+    def isolated_env(self):
+        return {
+            "PATH": str(self.bin_dir),
+            "HOME": str(self.home_dir),
+            "TMPDIR": str(self.tmp),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+
+    def wait_for_file(self, path, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if path.exists():
+                return path.read_text(encoding="utf-8").strip()
+            time.sleep(0.01)
+        self.fail(f"Timed out waiting for {path}")
+
+    def wait_gone(self, pid, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
+            time.sleep(0.02)
+        self.fail(f"Process {pid} still alive after {timeout}s")
+
+    def register_pid_cleanup(self, pid_file, marker):
+        def _cleanup():
+            if not pid_file.exists():
+                return
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+            except ValueError:
+                return
+            cmdline = Path(f"/proc/{pid}/cmdline")
+            if cmdline.exists():
+                try:
+                    raw = cmdline.read_bytes()
+                except OSError:
+                    return
+                if marker.encode() not in raw:
+                    return
+            else:
+                return
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+        self.addCleanup(_cleanup)
+
+    def test_normal_api_and_paginated_response_via_fake_gh(self):
+        args_log = self.tmp / "args.jsonl"
+        self.make_script(
+            "gh",
+            f"""
+import json, sys
+with open({str(args_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+if "--paginate" in sys.argv:
+    sys.stdout.write(json.dumps([[{{"id": 1}}], [{{"id": 2}}]]))
+else:
+    sys.stdout.write(json.dumps({{"id": 42}}))
+""",
+        )
+        with patch.dict(os.environ, self.isolated_env(), clear=True):
+            self.assertEqual(gate.api("user"), {"id": 42})
+            self.assertEqual(
+                gate.api(gate.RULESETS, pages=True), [{"id": 1}, {"id": 2}]
+            )
+        recorded = [gate.json.loads(line) for line in args_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(recorded[0], ["api", "--hostname", "github.com", "user"])
+        self.assertEqual(
+            recorded[1],
+            ["api", "--hostname", "github.com", gate.RULESETS, "--paginate", "--slurp"],
+        )
+
+    def test_stdout_limit_exceeding_pipe_buffer_terminates_group_and_names_check(self):
+        child_pid_file = self.tmp / "child.pid"
+        grand_pid_file = self.tmp / "grand.pid"
+        ready_file = self.tmp / "ready"
+        self.register_pid_cleanup(child_pid_file, str(self.tmp))
+        self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        cmd = self.make_script(
+            "flood-stdout",
+            f"""
+import os, subprocess, sys, time
+with open({str(child_pid_file)!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+grand = subprocess.Popen(
+    [sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)", {str(self.tmp)!r}],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+with open({str(grand_pid_file)!r}, "w") as fh:
+    fh.write(str(grand.pid))
+with open({str(ready_file)!r}, "w") as fh:
+    fh.write("ready")
+chunk = b"x" * 32768
+for _ in range(16):
+    os.write(1, chunk)
+time.sleep(30)
+""",
+        )
+        start = time.monotonic()
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.run_cli(
+                [str(cmd)],
+                label="gh api flood-stdout",
+                timeout=10,
+                grace=2,
+                max_stdout_bytes=16384,
+            )
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 5.0)
+        message = str(ctx.exception)
+        self.assertIn("gh api flood-stdout", message)
+        self.assertIn("stdout", message)
+        self.assertIn("16384", message)
+        self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
+        self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
+
+    def test_stderr_limit_exceeding_pipe_buffer_terminates_group_and_names_check(self):
+        child_pid_file = self.tmp / "child-err.pid"
+        self.register_pid_cleanup(child_pid_file, str(self.tmp))
+        cmd = self.make_script(
+            "flood-stderr",
+            f"""
+import os, time
+with open({str(child_pid_file)!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+chunk = b"e" * 32768
+for _ in range(16):
+    os.write(2, chunk)
+time.sleep(30)
+""",
+        )
+        start = time.monotonic()
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.run_cli(
+                [str(cmd)],
+                label="gh api flood-stderr",
+                timeout=10,
+                grace=2,
+                max_stderr_bytes=8192,
+            )
+        self.assertLess(time.monotonic() - start, 5.0)
+        message = str(ctx.exception)
+        self.assertIn("gh api flood-stderr", message)
+        self.assertIn("stderr", message)
+        self.assertIn("8192", message)
+        self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
+
+    def test_timeout_sigkills_sigterm_ignoring_child_and_grandchild(self):
+        child_pid_file = self.tmp / "timeout-child.pid"
+        grand_pid_file = self.tmp / "timeout-grand.pid"
+        ready_file = self.tmp / "timeout-ready"
+        self.register_pid_cleanup(child_pid_file, str(self.tmp))
+        self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        cmd = self.make_script(
+            "ignore-term",
+            f"""
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open({str(child_pid_file)!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+grand_code = (
+    "import os, signal, time; "
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "open({str(grand_pid_file)!r}, 'w').write(str(os.getpid())); "
+    "open({str(ready_file)!r}, 'w').write('ready'); "
+    "time.sleep(30)"
+)
+subprocess.Popen(
+    [sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+time.sleep(30)
+""",
+        )
+        start = time.monotonic()
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.run_cli(
+                [str(cmd)],
+                label="gh api timeout-check",
+                timeout=0.35,
+                grace=0.25,
+            )
+        elapsed = time.monotonic() - start
+        self.assertGreaterEqual(elapsed, 0.5)
+        self.assertLess(elapsed, 5.0)
+        message = str(ctx.exception)
+        self.assertIn("gh api timeout-check", message)
+        self.assertIn("timed out", message)
+        self.wait_for_file(ready_file)
+        self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
+        self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
+
+    def test_timeout_sends_sigterm_before_sigkill_and_remains_unverified(self):
+        marker = self.tmp / "saw-sigterm"
+        cmd = self.make_script(
+            "polite-child",
+            f"""
+import os, signal, sys, time
+def handle(signum, frame):
+    with open({str(marker)!r}, "w") as fh:
+        fh.write(str(signum))
+    os._exit(0)
+signal.signal(signal.SIGTERM, handle)
+time.sleep(30)
+""",
+        )
+        start = time.monotonic()
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.run_cli(
+                [str(cmd)],
+                label="gh pr view polite-check",
+                timeout=0.25,
+                grace=2.0,
+            )
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertEqual(self.wait_for_file(marker), str(signal.SIGTERM.value))
+        self.assertIn("gh pr view polite-check", str(ctx.exception))
+        self.assertIn("timed out", str(ctx.exception))
+
+    def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
+        grand_pid_file = self.tmp / "linger-grand.pid"
+        self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        cmd = self.make_script(
+            "linger-grandchild",
+            f"""
+import os, subprocess, sys
+grand_code = (
+    "import os, time; "
+    "open({str(grand_pid_file)!r}, 'w').write(str(os.getpid())); "
+    "time.sleep(30)"
+)
+subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
+while not os.path.exists({str(grand_pid_file)!r}):
+    pass
+sys.stdout.write('{{"ok": true}}')
+sys.stdout.flush()
+""",
+        )
+        start = time.monotonic()
+        out = gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        self.assertLess(time.monotonic() - start, 3.0)
+        self.assertEqual(out, b'{"ok": true}')
+        self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
+
+    def test_large_stdin_and_early_stdin_close(self):
+        self.make_script(
+            "gh",
+            """
+import json, sys
+if "echo" in sys.argv:
+    data = sys.stdin.buffer.read()
+    sys.stdout.write(json.dumps({"size": len(data)}))
+else:
+    sys.stderr.write("rejected")
+    sys.exit(1)
+""",
+        )
+        payload = {"blob": "a" * (160 * 1024)}
+        expected_len = len(gate.json.dumps(payload).encode())
+        with patch.dict(os.environ, self.isolated_env(), clear=True):
+            self.assertEqual(gate.api("echo", create=payload), {"size": expected_len})
+            with self.assertRaises(gate.GateError) as ctx:
+                gate.api("reject", create=payload)
+        self.assertIn("gh api POST reject", str(ctx.exception))
+        self.assertIn("exit code 1", str(ctx.exception))
+        self.assertIn("rejected", str(ctx.exception))
+
+    def test_nonzero_exit_reports_check_and_truncates_stderr(self):
+        cmd = self.make_script(
+            "noisy-fail",
+            """
+import sys
+sys.stderr.write("B" * 4096)
+sys.exit(2)
+""",
+        )
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.run_cli([str(cmd)], label="gh api noisy-fail", timeout=5)
+        message = str(ctx.exception)
+        self.assertIn("gh api noisy-fail", message)
+        self.assertIn("exit code 2", message)
+        self.assertIn("[truncated]", message)
+        self.assertLess(len(message), gate.MAX_ERROR_DETAIL_BYTES + 200)
+
+    def test_api_verify_examples_and_main_report_failed_check(self):
+        url_one = "https://github.com/constellation-works/example/pull/1"
+        url_two = "https://github.com/constellation-works/example/pull/2"
+        self.make_script(
+            "gh",
+            """
+import sys, time
+if sys.argv[1:3] == ["pr", "view"]:
+    time.sleep(30)
+sys.stdout.write("Z" * 8192)
+""",
+        )
+        with patch.dict(os.environ, self.isolated_env(), clear=True):
+            with patch.object(gate, "MAX_STDOUT_BYTES", 1024):
+                with self.assertRaises(gate.GateError) as api_ctx:
+                    gate.api(gate.RULESETS, pages=True)
+            self.assertIn(f"gh api {gate.RULESETS}", str(api_ctx.exception))
+            self.assertIn("stdout output limit", str(api_ctx.exception))
+
+            fixture = CoverageEvidenceTest()
+            fixture.setUp()
+            with patch.object(gate, "api", fixture.request), patch.object(
+                gate, "CLI_TIMEOUT_SECONDS", 0.2
+            ), patch.object(gate, "CLI_GRACE_SECONDS", 0.2):
+                with self.assertRaises(gate.GateError) as pr_ctx:
+                    gate.verify_examples(71, {51}, (url_one, url_two))
+            self.assertIn(f"gh pr view {url_one}", str(pr_ctx.exception))
+            self.assertIn("timed out", str(pr_ctx.exception))
+
+            with patch.object(
+                sys,
+                "argv",
+                ["advisor_gate.py", "--team-id", "71", "--advisor-id", "51"],
+            ), patch.object(gate, "MAX_STDOUT_BYTES", 1024):
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    gate.main()
+            self.assertIn("Advisor gate unverified. Keep delivery held.", str(exit_ctx.exception))
+            self.assertIn("gh api", str(exit_ctx.exception))
+
+    def test_parent_sigterm_stops_child_group(self):
+        child_pid_file = self.tmp / "sig-child.pid"
+        grand_pid_file = self.tmp / "sig-grand.pid"
+        ready_file = self.tmp / "sig-ready"
+        self.register_pid_cleanup(child_pid_file, str(self.tmp))
+        self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        cmd = self.make_script(
+            "slow-gh",
+            f"""
+import os, subprocess, sys, time
+with open({str(child_pid_file)!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+grand_code = (
+    "import os, time; "
+    "open({str(grand_pid_file)!r}, 'w').write(str(os.getpid())); "
+    "open({str(ready_file)!r}, 'w').write('ready'); "
+    "time.sleep(30)"
+)
+subprocess.Popen(
+    [sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+time.sleep(30)
+""",
+        )
+        scripts_dir = str(Path(__file__).resolve().parents[1])
+        driver_code = (
+            f"import sys; sys.path.insert(0, {scripts_dir!r}); "
+            f"import advisor_gate as g; "
+            f"g.run_cli([{str(cmd)!r}], label='gh api parent-term', timeout=30, grace=0.5)"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", driver_code],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self.isolated_env(),
+        )
+        try:
+            self.wait_for_file(ready_file)
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=5)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+        self.assertNotEqual(proc.returncode, 0)
+        decoded = stderr.decode("utf-8", errors="replace")
+        self.assertIn("gh api parent-term", decoded)
+        self.assertIn("interrupted by signal", decoded)
+        self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
+        self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
+
+    def test_spawn_failure_names_check(self):
+        missing = str(self.tmp / "does-not-exist")
+        with self.assertRaises(gate.GateError) as ctx:
+            gate.run_cli([missing], label="gh api missing-bin")
+        self.assertIn("gh api missing-bin", str(ctx.exception))
+        self.assertIn("failed to start", str(ctx.exception))
+
+    def test_group_probe_error_counts_as_survival(self):
+        dummy = type("DummyProc", (), {"pid": 123456})()
+        group = gate._ProcessGroup(dummy)
+        with patch.object(gate.os, "killpg", side_effect=PermissionError(1, "EPERM")):
+            self.assertTrue(group.group_alive())
+        with patch.object(gate.os, "killpg", side_effect=ProcessLookupError(3, "ESRCH")):
+            self.assertFalse(group.group_alive())
+        with patch.object(gate.os, "killpg", return_value=None):
+            self.assertTrue(group.group_alive())
 
 
 if __name__ == "__main__":
