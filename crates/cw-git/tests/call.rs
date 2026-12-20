@@ -9,23 +9,463 @@
 use cw_git::test_support::{SEARCH_PATH, TestRepo};
 use cw_git::{Call, Error, Git, Rev};
 use cw_supervise::{End, Run};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process};
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Set only for the re-launched signal-death helper process.
 const CASE: &str = "CW_GIT_SIGNAL_TEST";
 
+/// Path where the nested-live helper publishes its fake Git PID.
+const PID_FILE: &str = "CW_GIT_TEST_PID";
+
 /// How long the outer signal-death test waits for its helper process.
 const HELPER_DEADLINE: Duration = Duration::from_secs(20);
 
+/// How long abort cleanup waits after `SIGTERM` for the helper's own
+/// `cw_supervise::Run` guard to sweep and reap any nested Git process group.
+/// Covers `cw_supervise`'s default 1 s grace, 2 s leader reap wait and 2 s
+/// output drain wait, with margin.
+const HELPER_STOP_GRACE: Duration = Duration::from_secs(8);
+
+/// How long abort cleanup waits after escalating to `SIGKILL` before reporting
+/// the helper unreaped.
+const HELPER_REAP_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a regression test waits for a nested fixture process to appear.
+const READY_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long a regression test waits for a killed process to disappear.
+const CHILD_REAP_WAIT: Duration = Duration::from_secs(5);
+
+/// Poll interval while waiting on a helper process or fixture readiness file.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Default bounded abort policy for isolated helpers.
+const DEFAULT_ABORT: AbortPolicy = AbortPolicy {
+    stop_grace: HELPER_STOP_GRACE,
+    reap_wait: HELPER_REAP_WAIT,
+};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Bounds for aborting a helper process.
+#[derive(Clone, Copy, Debug)]
+struct AbortPolicy {
+    stop_grace: Duration,
+    reap_wait: Duration,
+}
+
+/// Outcome of one nonblocking wait on a helper.
+enum Poll {
+    Exited(ExitStatus),
+    Running,
+    ReapedElsewhere,
+    Failed(io::Error),
+}
+
+/// Outcome of a bounded wait loop on a helper.
+enum WaitResult {
+    Exited(ExitStatus),
+    ReapedElsewhere,
+    TimedOut { last_error: Option<io::Error> },
+}
+
+/// How abort cleanup left the helper process.
+#[derive(Debug)]
+enum StopOutcome {
+    AlreadyExited(ExitStatus),
+    TerminatedPolitely {
+        status: ExitStatus,
+        signal_errors: Vec<String>,
+    },
+    Killed {
+        status: ExitStatus,
+        signal_errors: Vec<String>,
+        poll_error: Option<String>,
+    },
+    ReapedElsewhere,
+    Unreaped {
+        signal_errors: Vec<String>,
+        poll_error: Option<String>,
+    },
+}
+
+impl fmt::Display for StopOutcome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyExited(status) => write!(formatter, "helper already exited ({status})"),
+            Self::TerminatedPolitely {
+                status,
+                signal_errors,
+            } => write_stop(
+                formatter,
+                "helper stopped on SIGTERM",
+                Some(*status),
+                signal_errors,
+                None,
+            ),
+            Self::Killed {
+                status,
+                signal_errors,
+                poll_error,
+            } => write_stop(
+                formatter,
+                "helper escalated to SIGKILL",
+                Some(*status),
+                signal_errors,
+                poll_error.as_deref(),
+            ),
+            Self::ReapedElsewhere => {
+                write!(formatter, "helper was reaped outside the watchdog")
+            }
+            Self::Unreaped {
+                signal_errors,
+                poll_error,
+            } => write_stop(
+                formatter,
+                "helper remained unreaped after bounded abort",
+                None,
+                signal_errors,
+                poll_error.as_deref(),
+            ),
+        }
+    }
+}
+
+/// Isolated helper process guarded by bounded cooperative-then-forced stop.
+struct Helper {
+    child: Child,
+    abort: AbortPolicy,
+    exit: Option<ExitStatus>,
+    reaped_elsewhere: bool,
+}
+
+impl Helper {
+    fn start(case: &str, vars: &[(&str, &OsStr)], tmpdir: &Path) -> io::Result<Self> {
+        let mut command = Command::new(env::current_exe()?);
+        command
+            .args(["--exact", "signal_death_helper", "--ignored", "--nocapture"])
+            .env_clear()
+            .env(CASE, case)
+            .env("TMPDIR", tmpdir)
+            .stdin(Stdio::null())
+            .process_group(0);
+        for &(name, value) in vars {
+            command.env(name, value);
+        }
+        Self::from_command(command, DEFAULT_ABORT)
+    }
+
+    fn from_command(mut command: Command, abort: AbortPolicy) -> io::Result<Self> {
+        let child = command.spawn()?;
+        Ok(Self {
+            child,
+            abort,
+            exit: None,
+            reaped_elsewhere: false,
+        })
+    }
+
+    fn pid(&self) -> Pid {
+        Pid::from_child(&self.child)
+    }
+
+    fn signal_group(&self, signal: Signal, name: &str) -> Vec<String> {
+        if self.reaped_elsewhere {
+            return Vec::new();
+        }
+        let pid = self.pid();
+        let mut errors = Vec::new();
+        if let Err(error) = kill_process_group(pid, signal) {
+            if error != Errno::SRCH {
+                errors.push(format!("kill -{name} group {pid:?}: {error}"));
+            }
+            if let Err(leader_error) = kill_process(pid, signal)
+                && leader_error != Errno::SRCH
+            {
+                errors.push(format!("kill -{name} leader {pid:?}: {leader_error}"));
+            }
+        }
+        errors
+    }
+
+    fn wait(&mut self, deadline: Duration) -> Result<ExitStatus, String> {
+        self.wait_with(deadline, Child::try_wait)
+    }
+
+    fn wait_with(
+        &mut self,
+        deadline: Duration,
+        mut poll: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    ) -> Result<ExitStatus, String> {
+        let until = Instant::now() + deadline;
+        loop {
+            match self.poll_once(&mut poll) {
+                Poll::Exited(status) => return Ok(status),
+                Poll::ReapedElsewhere => {
+                    return Err("signal-death helper was reaped outside the watchdog".into());
+                }
+                Poll::Running => {
+                    let now = Instant::now();
+                    if now >= until {
+                        let stop = self.stop(self.abort);
+                        return Err(format!(
+                            "signal-death helper did not finish within {deadline:?}; abort: {stop}"
+                        ));
+                    }
+                    thread::sleep(POLL_INTERVAL.min(until - now));
+                }
+                Poll::Failed(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    let now = Instant::now();
+                    if now >= until {
+                        let stop = self.stop(self.abort);
+                        return Err(format!(
+                            "signal-death helper did not finish within {deadline:?} after EINTR; \
+                             abort: {stop}"
+                        ));
+                    }
+                }
+                Poll::Failed(error) => {
+                    let stop = self.stop(self.abort);
+                    return Err(format!(
+                        "signal-death helper poll failed: {error}; abort: {stop}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn read_pid_file(&mut self, path: &Path, deadline: Duration) -> Result<Pid, String> {
+        let until = Instant::now() + deadline;
+        loop {
+            match self.poll_once(&mut Child::try_wait) {
+                Poll::Exited(status) => {
+                    return Err(format!("helper exited before publishing PID: {status}"));
+                }
+                Poll::ReapedElsewhere => {
+                    return Err("helper was reaped before publishing PID".into());
+                }
+                Poll::Failed(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Poll::Failed(error) => {
+                    let stop = self.stop(self.abort);
+                    return Err(format!(
+                        "helper poll failed while waiting for PID file: {error}; abort: {stop}"
+                    ));
+                }
+                Poll::Running => {
+                    if let Some(pid) = probe_pid(path).map_err(|error| error.to_string())? {
+                        return Ok(pid);
+                    }
+                }
+            }
+            let now = Instant::now();
+            if now >= until {
+                let stop = self.stop(self.abort);
+                return Err(format!(
+                    "helper did not publish PID within {deadline:?}; abort: {stop}"
+                ));
+            }
+            thread::sleep(POLL_INTERVAL.min(until - now));
+        }
+    }
+
+    fn stop(&mut self, abort: AbortPolicy) -> StopOutcome {
+        self.stop_with(abort, Child::try_wait)
+    }
+
+    fn stop_with(
+        &mut self,
+        abort: AbortPolicy,
+        mut wait: impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    ) -> StopOutcome {
+        if let Some(status) = self.exit {
+            return StopOutcome::AlreadyExited(status);
+        }
+        if self.reaped_elsewhere {
+            return StopOutcome::ReapedElsewhere;
+        }
+        let mut poll_error = None;
+        match self.poll_once(&mut wait) {
+            Poll::Exited(status) => return StopOutcome::AlreadyExited(status),
+            Poll::ReapedElsewhere => return StopOutcome::ReapedElsewhere,
+            Poll::Running => {}
+            Poll::Failed(error) => poll_error = Some(error),
+        }
+
+        // Send SIGTERM then SIGCONT so the helper's cw_supervise::Run guard
+        // sweeps and reaps any nested Git process group before exiting.
+        let mut signal_errors = self.signal_group(Signal::TERM, "SIGTERM");
+        signal_errors.extend(self.signal_group(Signal::CONT, "SIGCONT"));
+        match self.wait_bounded(abort.stop_grace, &mut wait) {
+            WaitResult::Exited(status) => {
+                return StopOutcome::TerminatedPolitely {
+                    status,
+                    signal_errors,
+                };
+            }
+            WaitResult::ReapedElsewhere => return StopOutcome::ReapedElsewhere,
+            WaitResult::TimedOut { last_error } => {
+                if last_error.is_some() {
+                    poll_error = last_error;
+                }
+            }
+        }
+
+        signal_errors.extend(self.signal_group(Signal::KILL, "SIGKILL"));
+        match self.wait_bounded(abort.reap_wait, &mut wait) {
+            WaitResult::Exited(status) => StopOutcome::Killed {
+                status,
+                signal_errors,
+                poll_error: poll_error.map(|error| error.to_string()),
+            },
+            WaitResult::ReapedElsewhere => StopOutcome::ReapedElsewhere,
+            WaitResult::TimedOut { last_error } => StopOutcome::Unreaped {
+                signal_errors,
+                poll_error: last_error.or(poll_error).map(|error| error.to_string()),
+            },
+        }
+    }
+
+    fn wait_bounded(
+        &mut self,
+        bound: Duration,
+        wait: &mut impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    ) -> WaitResult {
+        let until = Instant::now() + bound;
+        let mut last_error = None;
+        loop {
+            match self.poll_once(wait) {
+                Poll::Exited(status) => return WaitResult::Exited(status),
+                Poll::ReapedElsewhere => return WaitResult::ReapedElsewhere,
+                Poll::Running => {}
+                Poll::Failed(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if Instant::now() >= until {
+                        return WaitResult::TimedOut {
+                            last_error: Some(error),
+                        };
+                    }
+                    continue;
+                }
+                Poll::Failed(error) => last_error = Some(error),
+            }
+            let now = Instant::now();
+            if now >= until {
+                return WaitResult::TimedOut { last_error };
+            }
+            thread::sleep(POLL_INTERVAL.min(until - now));
+        }
+    }
+
+    fn poll_once(
+        &mut self,
+        poll: &mut impl FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
+    ) -> Poll {
+        match poll(&mut self.child) {
+            Ok(Some(status)) => {
+                self.exit = Some(status);
+                Poll::Exited(status)
+            }
+            Ok(None) => Poll::Running,
+            Err(error) if is_echild(&error) => {
+                self.reaped_elsewhere = true;
+                Poll::ReapedElsewhere
+            }
+            Err(error) => Poll::Failed(error),
+        }
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        if self.exit.is_none() && !self.reaped_elsewhere {
+            let _ = self.stop(self.abort);
+        }
+    }
+}
+
+/// Kills a known descendant PID on drop unless it was already confirmed gone.
+struct PidGuard {
+    pid: Option<Pid>,
+}
+
+impl PidGuard {
+    fn new(pid: Pid) -> Self {
+        Self { pid: Some(pid) }
+    }
+
+    fn gone_within(&mut self, within: Duration) -> bool {
+        let Some(pid) = self.pid else {
+            return true;
+        };
+        let until = Instant::now() + within;
+        loop {
+            if test_kill_process(pid) == Err(Errno::SRCH) {
+                self.pid = None;
+                return true;
+            }
+            let now = Instant::now();
+            if now >= until {
+                return false;
+            }
+            thread::sleep(POLL_INTERVAL.min(until - now));
+        }
+    }
+}
+
+impl Drop for PidGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
+}
+
+fn write_stop(
+    formatter: &mut fmt::Formatter<'_>,
+    label: &str,
+    status: Option<ExitStatus>,
+    signal_errors: &[String],
+    poll_error: Option<&str>,
+) -> fmt::Result {
+    write!(formatter, "{label}")?;
+    if let Some(status) = status {
+        write!(formatter, " ({status})")?;
+    }
+    if !signal_errors.is_empty() {
+        write!(formatter, "; signal errors: {}", signal_errors.join(", "))?;
+    }
+    if let Some(error) = poll_error {
+        write!(formatter, "; poll error: {error}")?;
+    }
+    Ok(())
+}
+
+fn is_echild(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(Errno::CHILD.raw_os_error())
+}
+
+fn probe_pid(path: &Path) -> io::Result<Option<Pid>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text
+            .strip_suffix('\n')
+            .and_then(|value| value.parse().ok())
+            .and_then(Pid::from_raw)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
 
 fn isolated_vars() -> [(OsString, OsString); 4] {
     [
@@ -368,39 +808,9 @@ fn stderr_is_bounded() -> TestResult {
 /// those tests. The outer test holds no `Run` while the helper runs.
 #[test]
 fn a_signal_death_has_no_exit_code() -> TestResult {
-    let mut command = Command::new(env::current_exe()?);
-    command
-        .args(["--exact", "signal_death_helper", "--ignored", "--nocapture"])
-        .env_clear()
-        .env(CASE, "signal")
-        .stdin(Stdio::null())
-        .process_group(0);
-    if let Some(tmpdir) = env::var_os("TMPDIR") {
-        command.env("TMPDIR", tmpdir);
-    }
-    let mut child = command.spawn()?;
-    let until = Instant::now() + HELPER_DEADLINE;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < until => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "signal-death helper did not finish within {HELPER_DEADLINE:?}"
-                )
-                .into());
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error.into());
-            }
-        }
-    };
+    let temp = tempfile::tempdir()?;
+    let mut helper = Helper::start("signal", &[], temp.path())?;
+    let status = helper.wait(HELPER_DEADLINE)?;
     assert!(
         status.success(),
         "isolated signal-death helper failed: {status}"
@@ -408,14 +818,210 @@ fn a_signal_death_has_no_exit_code() -> TestResult {
     Ok(())
 }
 
-/// Entry point launched by [`a_signal_death_has_no_exit_code`] with its own
-/// process group and no other test's live `Run` beside it.
+#[test]
+fn watchdog_timeout_stops_helper_and_nested_git_process() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let pid_file = temp.path().join("nested.pid");
+    let mut helper = Helper::start(
+        "nested_live",
+        &[(PID_FILE, pid_file.as_os_str())],
+        temp.path(),
+    )?;
+    let nested_pid = helper.read_pid_file(&pid_file, READY_DEADLINE)?;
+    let mut nested_guard = PidGuard::new(nested_pid);
+    assert!(test_kill_process(nested_pid).is_ok());
+    assert_ne!(
+        getpgid(Some(nested_pid))?,
+        getpgid(Some(helper.pid()))?,
+        "nested Git process must run in its own process group"
+    );
+
+    let started = Instant::now();
+    let error = helper
+        .wait_with(Duration::from_millis(100), Child::try_wait)
+        .err()
+        .ok_or("timeout watchdog returned success for a live nested Git helper")?;
+    let elapsed = started.elapsed();
+
+    assert!(
+        error.contains("did not finish within"),
+        "expected timeout diagnostic, got: {error}"
+    );
+    assert!(
+        error.contains("helper stopped on SIGTERM"),
+        "expected cooperative SIGTERM cleanup, got: {error}"
+    );
+    assert_eq!(
+        helper.exit.and_then(|status| status.signal()),
+        Some(Signal::TERM.as_raw())
+    );
+    assert!(
+        elapsed < HELPER_STOP_GRACE + HELPER_REAP_WAIT,
+        "watchdog exceeded its abort bound: {elapsed:?}"
+    );
+    assert!(
+        nested_guard.gone_within(CHILD_REAP_WAIT),
+        "nested Git process {nested_pid:?} survived watchdog timeout abort"
+    );
+    Ok(())
+}
+
+#[test]
+fn watchdog_poll_error_stops_helper_and_nested_git_process() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let pid_file = temp.path().join("nested.pid");
+    let mut helper = Helper::start(
+        "nested_live",
+        &[(PID_FILE, pid_file.as_os_str())],
+        temp.path(),
+    )?;
+    let nested_pid = helper.read_pid_file(&pid_file, READY_DEADLINE)?;
+    let mut nested_guard = PidGuard::new(nested_pid);
+    assert!(test_kill_process(nested_pid).is_ok());
+    assert_ne!(
+        getpgid(Some(nested_pid))?,
+        getpgid(Some(helper.pid()))?,
+        "nested Git process must run in its own process group"
+    );
+
+    let started = Instant::now();
+    let error = helper
+        .wait_with(HELPER_DEADLINE, |_| {
+            Err(io::Error::other("injected poll error"))
+        })
+        .err()
+        .ok_or("poll-error watchdog returned success for a live nested Git helper")?;
+    let elapsed = started.elapsed();
+
+    assert!(
+        error.contains("injected poll error"),
+        "expected poll-error diagnostic, got: {error}"
+    );
+    assert!(
+        error.contains("helper stopped on SIGTERM"),
+        "expected cooperative SIGTERM cleanup, got: {error}"
+    );
+    assert_eq!(
+        helper.exit.and_then(|status| status.signal()),
+        Some(Signal::TERM.as_raw())
+    );
+    assert!(
+        elapsed < HELPER_STOP_GRACE + HELPER_REAP_WAIT,
+        "watchdog exceeded its abort bound: {elapsed:?}"
+    );
+    assert!(
+        nested_guard.gone_within(CHILD_REAP_WAIT),
+        "nested Git process {nested_pid:?} survived watchdog poll-error abort"
+    );
+    Ok(())
+}
+
+#[test]
+fn watchdog_escalates_to_sigkill_within_bound() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let pid_file = temp.path().join("ignored.pid");
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(
+            "trap '' TERM; printf '%s\\n' \"$$\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; \
+             exec /bin/sleep 30",
+        )
+        .arg("sh")
+        .arg(&pid_file)
+        .env_clear()
+        .env("PATH", SEARCH_PATH)
+        .stdin(Stdio::null())
+        .process_group(0);
+    let abort = AbortPolicy {
+        stop_grace: Duration::from_millis(150),
+        reap_wait: Duration::from_secs(2),
+    };
+    let mut helper = Helper::from_command(command, abort)?;
+    let child_pid = helper.read_pid_file(&pid_file, READY_DEADLINE)?;
+    let mut child_guard = PidGuard::new(child_pid);
+
+    let started = Instant::now();
+    let error = helper
+        .wait_with(Duration::from_millis(100), Child::try_wait)
+        .err()
+        .ok_or("watchdog returned success for a SIGTERM-ignoring helper")?;
+    let elapsed = started.elapsed();
+
+    assert!(
+        error.contains("helper escalated to SIGKILL"),
+        "expected SIGKILL escalation diagnostic, got: {error}"
+    );
+    assert_eq!(
+        helper.exit.and_then(|status| status.signal()),
+        Some(Signal::KILL.as_raw())
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "SIGKILL escalation exceeded its bound: {elapsed:?}"
+    );
+    assert!(
+        child_guard.gone_within(CHILD_REAP_WAIT),
+        "helper {child_pid:?} survived SIGKILL escalation"
+    );
+    Ok(())
+}
+
+#[test]
+fn watchdog_abort_is_bounded_when_reaping_fails() -> TestResult {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "exec /bin/sleep 30"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .process_group(0);
+    let abort = AbortPolicy {
+        stop_grace: Duration::from_millis(100),
+        reap_wait: Duration::from_millis(100),
+    };
+    let mut helper = Helper::from_command(command, abort)?;
+    let started = Instant::now();
+    let outcome = helper.stop_with(abort, |_| Err(io::Error::other("injected reap error")));
+    let elapsed = started.elapsed();
+    let StopOutcome::Unreaped { poll_error, .. } = outcome else {
+        return Err(format!("expected Unreaped outcome, got {outcome:?}").into());
+    };
+    assert_eq!(poll_error.as_deref(), Some("injected reap error"));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "abort with persistent poll error exceeded its bound: {elapsed:?}"
+    );
+    // Reap the killed helper with the real try_wait before returning.
+    let cleanup = helper.stop(DEFAULT_ABORT);
+    assert!(
+        matches!(
+            cleanup,
+            StopOutcome::AlreadyExited(_)
+                | StopOutcome::TerminatedPolitely { .. }
+                | StopOutcome::Killed { .. }
+        ),
+        "expected real cleanup to reap helper, got {cleanup:?}"
+    );
+    Ok(())
+}
+
+/// Entry point launched by [`a_signal_death_has_no_exit_code`] and the
+/// watchdog abort tests with its own process group and no other test's live
+/// `Run` beside it.
 #[test]
 #[ignore = "entry point for the isolated signal-death helper"]
 fn signal_death_helper() -> TestResult {
-    if env::var_os(CASE).is_none() {
+    let Some(case) = env::var_os(CASE) else {
         return Ok(());
+    };
+    match case.to_str() {
+        Some("signal") => run_signal_case(),
+        Some("nested_live") => run_nested_live_case(),
+        other => Err(format!("unknown signal helper case: {other:?}").into()),
     }
+}
+
+fn run_signal_case() -> TestResult {
     let repo = TestRepo::new()?;
     let bin = repo.root().join("bin");
     fs::create_dir(&bin)?;
@@ -431,6 +1037,27 @@ fn signal_death_helper() -> TestResult {
         return Err(format!("expected a Git signal failure, got {result:?}").into());
     };
     Ok(())
+}
+
+fn run_nested_live_case() -> TestResult {
+    let pid_file = env::var_os(PID_FILE)
+        .ok_or_else(|| format!("missing {PID_FILE} for nested_live helper"))?;
+    let repo = TestRepo::new()?;
+    let bin = repo.root().join("bin");
+    fs::create_dir(&bin)?;
+    let git = Git::operator(
+        repo.root(),
+        [
+            ("PATH".into(), bin.clone().into_os_string()),
+            (PID_FILE.into(), pid_file),
+        ],
+    );
+    script(
+        &bin.join("git"),
+        r#"printf '%s\n' "$$" > "$CW_GIT_TEST_PID.tmp" && /bin/mv "$CW_GIT_TEST_PID.tmp" "$CW_GIT_TEST_PID"; trap '' TERM; exec /bin/sleep 30"#,
+    )?;
+    let result = git.run(&Call::new("status"));
+    Err(format!("nested Git returned before watchdog abort: {result:?}").into())
 }
 
 #[test]
