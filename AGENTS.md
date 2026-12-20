@@ -17,6 +17,7 @@ crates, published for anyone to use.
   row to the README's Crates table in the same change.
 - Update affected docs in the same change as the code. Edit this file only when a rule, a
   command or a pointer in it changes; describing a feature goes in that feature's docs.
+- Never commit secrets: not in code, docs, records, commit messages or filenames.
 
 ## Branching
 
