@@ -1314,3 +1314,101 @@ fn rules_cover_an_earlier_writable_identity_bind() {
         ]));
     }
 }
+
+/// A deny beneath a narrow re-allow anchors its writable parents after the
+/// re-allow's bind, and before the deny's read-only bind.
+#[test]
+fn a_deny_beneath_a_narrow_reallow_pins_its_writable_parents() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    let state = workspace.join(".state");
+    let scratch = state.join("tmp");
+    let upper = scratch.join("a");
+    let lower = upper.join("b");
+    let key = lower.join("key");
+    fs::create_dir_all(&lower).expect("the directories");
+    fs::write(&key, b"key\n").expect("the denied file");
+    let modify = [
+        subtree(&workspace),
+        deny(&subtree(&state)),
+        subtree(&scratch),
+        deny(&exact(&key)),
+    ];
+
+    let (plan, _) = mounted(&modify, Unmountable::Refuse);
+
+    let (workspace, state, scratch, upper, lower, key) = (
+        exact(&workspace),
+        exact(&state),
+        exact(&scratch),
+        exact(&upper),
+        exact(&lower),
+        exact(&key),
+    );
+    assert_eq!(
+        added(&plan),
+        [
+            "--bind",
+            &workspace,
+            &workspace,
+            "--ro-bind",
+            &state,
+            &state,
+            "--bind",
+            &scratch,
+            &scratch,
+            "--bind",
+            &upper,
+            &upper,
+            "--bind",
+            &lower,
+            &lower,
+            "--ro-bind",
+            &key,
+            &key,
+        ]
+    );
+}
+
+/// A broader positive bind covers an earlier narrower bind of a deny's
+/// parent, so the parent is re-bound on top before the deny is mounted.
+#[test]
+fn a_deny_parent_covered_by_a_broader_bind_is_reanchored() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    let parent = workspace.join("a");
+    let key = parent.join("key");
+    fs::create_dir_all(&parent).expect("the directories");
+    fs::write(&key, b"key\n").expect("the denied file");
+
+    let (from_rules, _) = mounted(
+        &[subtree(&parent), subtree(&workspace), deny(&exact(&key))],
+        Unmountable::Refuse,
+    );
+
+    let mut from_raw = Plan::render_only();
+    from_raw.raw(["--bind".to_owned(), exact(&parent), exact(&parent)]);
+    let modify = [subtree(&workspace), deny(&exact(&key))];
+    let rules = Rules::expand(&modify, None).expect("expand the rules");
+    from_raw
+        .rules(&rules, Unmountable::Refuse)
+        .expect("mount the rules");
+
+    let (workspace, parent, key) = (exact(&workspace), exact(&parent), exact(&key));
+    let expected = [
+        "--bind",
+        &parent,
+        &parent,
+        "--bind",
+        &workspace,
+        &workspace,
+        "--bind",
+        &parent,
+        &parent,
+        "--ro-bind",
+        &key,
+        &key,
+    ];
+    assert_eq!(added(&from_rules), expected);
+    assert_eq!(added(&from_raw), expected);
+}
