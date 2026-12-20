@@ -49,6 +49,9 @@
 
 mod held;
 mod holder;
+mod poll;
+#[cfg(test)]
+mod tests;
 
 use std::fs::{File, TryLockError};
 use std::marker::PhantomData;
@@ -60,12 +63,6 @@ use crate::file::{Access, open_regular};
 use crate::inspect::check_owner_and_mode;
 
 pub use crate::error::holder::Holder;
-
-/// The first pause between attempts while the lock is held elsewhere.
-const FIRST_POLL: Duration = Duration::from_millis(1);
-
-/// The longest pause between attempts.
-const LONGEST_POLL: Duration = Duration::from_millis(20);
 
 /// A held exclusive lock. Released when dropped.
 ///
@@ -180,34 +177,20 @@ impl Drop for Lock {
 /// Poll for the lock until it is taken or `wait` has passed.
 ///
 /// The first attempt is made at once, so a zero `wait` tries exactly once.
-/// Every later attempt is made only while the deadline has not passed: a
-/// sleep can end late, and a lock released while this thread slept must not
-/// be taken after the caller's deadline.
+/// Only a retry started before the deadline can succeed. Its completion
+/// and the subsequent holder record write can fall outside the budget.
 fn take(file: &File, path: &Path, wait: Duration) -> Result<()> {
     let started = Instant::now();
-    let mut pause = FIRST_POLL;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(Error::io("lock", path, error)),
-        }
-        let Some(left) = remaining(started, wait) else {
-            return Err(timed_out(file, path, started));
-        };
-        // An in-process sleep, never a forked `sleep`.
-        std::thread::sleep(pause.min(left));
-        pause = pause.saturating_mul(2).min(LONGEST_POLL);
-        if remaining(started, wait).is_none() {
-            return Err(timed_out(file, path, started));
-        }
+    match poll::acquire(
+        wait,
+        || file.try_lock(),
+        || started.elapsed(),
+        std::thread::sleep,
+    ) {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(timed_out(file, path, started)),
+        Err(TryLockError::Error(error)) => Err(Error::io("lock", path, error)),
     }
-}
-
-/// The time left before the deadline, or `None` once it has passed.
-fn remaining(started: Instant, wait: Duration) -> Option<Duration> {
-    wait.checked_sub(started.elapsed())
-        .filter(|left| !left.is_zero())
 }
 
 fn timed_out(file: &File, path: &Path, started: Instant) -> Error {

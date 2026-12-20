@@ -309,41 +309,6 @@ fn the_same_thread_acquiring_a_held_lock_is_refused_at_once() -> TestResult {
 }
 
 #[test]
-fn a_waiter_never_takes_the_lock_after_its_deadline() -> TestResult {
-    // The holder lets go a little before the waiter's deadline, while the
-    // waiter is in its last sleep, which ends at the deadline or later. A
-    // waiter that tried once more on waking would take the lock late.
-    let wait = Duration::from_millis(30);
-    let release_at = Duration::from_millis(22);
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join(".lock");
-    let (held, holding) = std::sync::mpsc::channel();
-    let holder_path = path.clone();
-    let holder = std::thread::spawn(move || -> Result<(), Error> {
-        let lock = Lock::acquire(&holder_path, "holder", Duration::ZERO)?;
-        let started = Instant::now();
-        let _ = held.send(());
-        std::thread::sleep(release_at.saturating_sub(started.elapsed()));
-        drop(lock);
-        Ok(())
-    });
-    holding.recv_timeout(Duration::from_secs(10))?;
-    let started = Instant::now();
-    let result = Lock::acquire(&path, "waiter", wait);
-    let elapsed = started.elapsed();
-    holder.join().map_err(|_| "the holder panicked")??;
-    match result {
-        Err(Error::Locked { .. }) => {}
-        Ok(_) => assert!(
-            elapsed < wait,
-            "the lock was taken after the deadline ({elapsed:?})"
-        ),
-        Err(other) => return Err(format!("expected Locked, got {other:?}").into()),
-    }
-    Ok(())
-}
-
-#[test]
 fn a_long_label_is_cut_so_a_waiter_can_still_read_the_holder() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(".lock");
