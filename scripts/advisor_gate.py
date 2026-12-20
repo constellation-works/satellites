@@ -1,10 +1,16 @@
 """Install or audit the separate Satellites branch ruleset from a trusted checkout."""
 
 import argparse
+import errno
 import json
+import os
 import re
+import selectors
+import signal
 import subprocess
 import sys
+import threading
+import time
 
 ORG = "constellation-works"
 REPO = f"repos/{ORG}/satellites"
@@ -12,10 +18,473 @@ RULESETS = f"{REPO}/rulesets"
 NAME = "Independent security advisor review"
 BRANCHES = ("agent-main", "main")
 TEAM = "security-advisors"
+CLI_TIMEOUT_SECONDS = 60
+CLI_GRACE_SECONDS = 5
+CLI_REAP_WAIT_SECONDS = 2
+CLI_DRAIN_WAIT_SECONDS = 2
+MAX_STDOUT_BYTES = 16 * 1024 * 1024
+MAX_STDERR_BYTES = 64 * 1024
+MAX_ERROR_DETAIL_BYTES = 1024
+READ_CHUNK_BYTES = 64 * 1024
+WRITE_CHUNK_BYTES = 64 * 1024
+POLL_MIN_SECONDS = 0.001
+POLL_MAX_SECONDS = 0.02
+SELECT_POLL_SECONDS = 0.05
 
 
 class GateError(Exception):
     """Incomplete evidence or a policy mismatch."""
+
+
+class _IncompleteCapture(Exception):
+    """A pipe did not reach EOF, so no captured prefix can be trusted."""
+
+
+def _only_exited_leader(pgid):
+    """Match cw-supervise's Darwin check while the exited leader pins its PID."""
+    import ctypes
+
+    try:
+        list_group = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpgrppids
+        list_group.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        list_group.restype = ctypes.c_int
+        # Two slots distinguish the known zombie from any additional member.
+        members = (ctypes.c_int * 2)()
+        count = list_group(pgid, members, ctypes.sizeof(members))
+    except (AttributeError, OSError):
+        return False
+    return count == 1 and members[0] == pgid
+
+
+class _ProcessGroup:
+    """Supervise a spawned child that leads its own process group (STD-03 §R11–R14)."""
+
+    def __init__(self, proc):
+        self.proc = proc
+        self.pgid = proc.pid
+        self.leader_had_exited = False
+        self.reaped_elsewhere = False
+        self.reaped = False
+
+    def leader_exited(self):
+        if self.reaped or self.reaped_elsewhere or self.leader_had_exited:
+            return True
+        if not hasattr(os, "waitid"):
+            return False
+        try:
+            info = os.waitid(
+                os.P_PID, self.proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+            )
+        except ChildProcessError:
+            self.reaped_elsewhere = True
+            self.leader_had_exited = True
+            return True
+        except InterruptedError:
+            return False
+        except OSError:
+            return False
+        if info is None:
+            return False
+        if getattr(info, "si_code", None) == getattr(os, "CLD_STOPPED", object()):
+            return False
+        self.leader_had_exited = True
+        return True
+
+    def signal_group(self, sig):
+        if self.reaped or self.reaped_elsewhere:
+            return errno.ECHILD
+        try:
+            os.killpg(self.pgid, sig)
+        except OSError as exc:
+            return exc.errno if exc.errno is not None else -1
+        return 0
+
+    def group_alive(self):
+        if self.reaped or self.reaped_elsewhere:
+            return False
+        err = self.signal_group(0)
+        # ESRCH means no member remains; any other error counts as survival (STD-03 §R12).
+        return err != errno.ESRCH
+
+    def polite_stop(self):
+        self.signal_group(signal.SIGTERM)
+        self.signal_group(signal.SIGCONT)
+
+    def wait_for_leader(self, deadline):
+        poll = POLL_MIN_SECONDS
+        while not self.leader_exited():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(poll, remaining))
+            poll = min(poll * 2, POLL_MAX_SECONDS)
+        return True
+
+    def sweep(self):
+        if self.reaped or self.reaped_elsewhere:
+            return False
+        leader_had_exited = self.leader_exited()
+        err = self.signal_group(signal.SIGKILL)
+        if err == 0:
+            swept = True
+        elif err == errno.ESRCH:
+            swept = leader_had_exited
+        elif err == errno.EPERM and sys.platform == "darwin" and leader_had_exited:
+            # Darwin may refuse SIGKILL even for a group containing just a zombie.
+            swept = _only_exited_leader(self.pgid)
+        else:
+            swept = False
+        if not self.reaped and not self.reaped_elsewhere:
+            try:
+                os.kill(self.proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return swept
+
+    def reap(self, reap_wait):
+        if self.reaped:
+            return (self.proc.returncode, False)
+        swept = self.sweep()
+        self.wait_for_leader(time.monotonic() + reap_wait)
+        if self.reaped_elsewhere:
+            self.reaped = True
+            return (None, False)
+        try:
+            status = self.proc.poll()
+        except ChildProcessError:
+            self.reaped_elsewhere = True
+            self.reaped = True
+            return (None, False)
+        if status is not None:
+            self.reaped = True
+            return (status, swept)
+        return (None, False)
+
+
+def _format_stderr(data):
+    if not data:
+        return ""
+    truncated = len(data) > MAX_ERROR_DETAIL_BYTES
+    excerpt = data[:MAX_ERROR_DETAIL_BYTES].decode("utf-8", errors="replace").strip()
+    if not excerpt:
+        return ""
+    if truncated:
+        return f": {excerpt}... [truncated]"
+    return f": {excerpt}"
+
+
+def _close_stream(sel, stream):
+    if stream is None:
+        return
+    try:
+        sel.unregister(stream)
+    except (KeyError, ValueError, OSError):
+        pass
+    try:
+        stream.close()
+    except OSError:
+        pass
+
+
+def _close_quietly(stream):
+    if stream is None:
+        return
+    try:
+        stream.close()
+    except OSError:
+        pass
+
+
+def _drain_stream(sel, stream, buf, limit, discard_overflow=False):
+    """Read one non-blocking chunk. Returns (eof, overflowed)."""
+    read_size = READ_CHUNK_BYTES if discard_overflow else min(READ_CHUNK_BYTES, limit - len(buf) + 1)
+    try:
+        chunk = os.read(stream.fileno(), read_size)
+    except BlockingIOError:
+        return (False, False)
+    except OSError as exc:
+        name = sel.get_key(stream).data
+        _close_stream(sel, stream)
+        raise _IncompleteCapture(f"{name} read failed: {exc}") from exc
+    if not chunk:
+        _close_stream(sel, stream)
+        return (True, False)
+    if len(buf) + len(chunk) > limit:
+        if discard_overflow:
+            remaining = max(0, limit - len(buf))
+            if remaining:
+                buf.extend(chunk[:remaining])
+            return (False, True)
+        return (False, True)
+    buf.extend(chunk)
+    return (False, False)
+
+
+def _wait_grace(group, grace, drain=None):
+    """Give the entire group a bounded grace period, even after leader exit."""
+    deadline = time.monotonic() + grace
+    while group.group_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        delay = min(SELECT_POLL_SECONDS, remaining)
+        if drain is None:
+            time.sleep(delay)
+        else:
+            drain(delay)
+
+
+def _drain_after_reap(sel, streams, stdout_buf, stderr_buf, max_stdout, max_stderr, drain_wait):
+    """Drain remaining pipe data after sweep/reap up to drain_wait. Returns overflow stream."""
+    deadline = time.monotonic() + drain_wait
+    while streams["stdout"] is not None or streams["stderr"] is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not sel.get_map():
+            pending = ", ".join(name for name in ("stdout", "stderr") if streams[name] is not None)
+            raise _IncompleteCapture(f"missing EOF on {pending} after final drain")
+        for key, _ in sel.select(timeout=min(SELECT_POLL_SECONDS, remaining)):
+            name = key.data
+            if name == "stdout":
+                eof, overflowed = _drain_stream(sel, streams["stdout"], stdout_buf, max_stdout)
+                if eof:
+                    streams["stdout"] = None
+                elif overflowed:
+                    return "stdout"
+            elif name == "stderr":
+                eof, overflowed = _drain_stream(sel, streams["stderr"], stderr_buf, max_stderr)
+                if eof:
+                    streams["stderr"] = None
+                elif overflowed:
+                    return "stderr"
+    return None
+
+
+def run_cli(
+    args,
+    *,
+    label,
+    input_bytes=None,
+    timeout=None,
+    grace=None,
+    reap_wait=None,
+    drain_wait=None,
+    max_stdout_bytes=None,
+    max_stderr_bytes=None,
+):
+    """Run a CLI command in its own process group with bounded output capture."""
+    if timeout is None:
+        timeout = CLI_TIMEOUT_SECONDS
+    if grace is None:
+        grace = CLI_GRACE_SECONDS
+    if reap_wait is None:
+        reap_wait = CLI_REAP_WAIT_SECONDS
+    if drain_wait is None:
+        drain_wait = CLI_DRAIN_WAIT_SECONDS
+    if max_stdout_bytes is None:
+        max_stdout_bytes = MAX_STDOUT_BYTES
+    if max_stderr_bytes is None:
+        max_stderr_bytes = MAX_STDERR_BYTES
+    if max_stdout_bytes < 0 or max_stderr_bytes < 0:
+        raise GateError(f"{label} configured with a negative output limit")
+
+    interrupted = {"signal": None}
+    prev_sigterm = None
+    installed_sigterm = False
+    if threading.current_thread() is threading.main_thread():
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        if prev_sigterm == signal.SIG_DFL:
+            def _handle_sigterm(signum, _frame):
+                interrupted["signal"] = signum
+
+            signal.signal(signal.SIGTERM, _handle_sigterm)
+            installed_sigterm = True
+
+    proc = None
+    group = None
+    sel = selectors.DefaultSelector()
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    streams = {"stdin": None, "stdout": None, "stderr": None}
+    reap_done = False
+    try:
+        if interrupted["signal"] is not None:
+            raise GateError(f"{label} interrupted by signal {interrupted['signal']}")
+        try:
+            proc = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError as exc:
+            raise GateError(f"{label} failed to start: {exc}") from exc
+
+        group = _ProcessGroup(proc)
+        streams["stdout"] = proc.stdout
+        streams["stderr"] = proc.stderr
+        os.set_blocking(proc.stdout.fileno(), False)
+        os.set_blocking(proc.stderr.fileno(), False)
+        sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        stdin_view = memoryview(input_bytes) if input_bytes else memoryview(b"")
+        stdin_offset = 0
+        if input_bytes is not None:
+            if not input_bytes:
+                _close_quietly(proc.stdin)
+            else:
+                streams["stdin"] = proc.stdin
+                os.set_blocking(proc.stdin.fileno(), False)
+                sel.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+
+        deadline = time.monotonic() + timeout
+        stop_reason = None
+        overflow_stream = None
+        while True:
+            if interrupted["signal"] is not None:
+                stop_reason = "interrupted"
+                break
+            if group.leader_exited():
+                stop_reason = "exited"
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                stop_reason = "timeout"
+                break
+            if sel.get_map():
+                events = sel.select(timeout=min(SELECT_POLL_SECONDS, remaining))
+            else:
+                time.sleep(min(SELECT_POLL_SECONDS, remaining))
+                events = ()
+            for key, _ in events:
+                name = key.data
+                if name == "stdin":
+                    stream = streams["stdin"]
+                    try:
+                        written = os.write(
+                            stream.fileno(),
+                            stdin_view[stdin_offset:stdin_offset + WRITE_CHUNK_BYTES],
+                        )
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        _close_stream(sel, stream)
+                        streams["stdin"] = None
+                        continue
+                    stdin_offset += written
+                    if stdin_offset >= len(stdin_view):
+                        _close_stream(sel, stream)
+                        streams["stdin"] = None
+                elif name == "stdout":
+                    eof, overflowed = _drain_stream(
+                        sel, streams["stdout"], stdout_buf, max_stdout_bytes
+                    )
+                    if eof:
+                        streams["stdout"] = None
+                    elif overflowed:
+                        stop_reason = "output_limit"
+                        overflow_stream = "stdout"
+                        break
+                elif name == "stderr":
+                    eof, overflowed = _drain_stream(
+                        sel, streams["stderr"], stderr_buf, max_stderr_bytes
+                    )
+                    if eof:
+                        streams["stderr"] = None
+                    elif overflowed:
+                        stop_reason = "output_limit"
+                        overflow_stream = "stderr"
+                        break
+            if stop_reason is not None:
+                break
+
+        if streams["stdin"] is not None:
+            _close_stream(sel, streams["stdin"])
+            streams["stdin"] = None
+
+        if stop_reason in ("timeout", "interrupted"):
+            group.polite_stop()
+
+            def drain_during_grace(delay):
+                if not sel.get_map():
+                    time.sleep(delay)
+                    return
+                for key, _ in sel.select(timeout=delay):
+                    name = key.data
+                    buf, limit = (
+                        (stdout_buf, max_stdout_bytes) if name == "stdout"
+                        else (stderr_buf, max_stderr_bytes)
+                    )
+                    eof, _ = _drain_stream(sel, streams[name], buf, limit, discard_overflow=True)
+                    if eof:
+                        streams[name] = None
+
+            _wait_grace(group, grace, drain_during_grace)
+
+        returncode, swept = group.reap(reap_wait)
+        reap_done = True
+        if stop_reason == "exited":
+            drain_overflow = _drain_after_reap(
+                sel,
+                streams,
+                stdout_buf,
+                stderr_buf,
+                max_stdout_bytes,
+                max_stderr_bytes,
+                drain_wait,
+            )
+            if drain_overflow is not None:
+                stop_reason = "output_limit"
+                overflow_stream = drain_overflow
+
+        if interrupted["signal"] is not None:
+            raise GateError(f"{label} interrupted by signal {interrupted['signal']}")
+        if stop_reason == "timeout":
+            detail = _format_stderr(stderr_buf)
+            raise GateError(f"{label} timed out after {timeout}s{detail}")
+        if stop_reason == "output_limit":
+            limit = max_stdout_bytes if overflow_stream == "stdout" else max_stderr_bytes
+            raise GateError(
+                f"{label} exceeded {overflow_stream} output limit of {limit} bytes"
+            )
+        if returncode is None:
+            detail = _format_stderr(stderr_buf)
+            raise GateError(f"{label} did not exit cleanly (exit status unavailable){detail}")
+        if returncode < 0:
+            detail = _format_stderr(stderr_buf)
+            raise GateError(f"{label} was terminated by signal {-returncode}{detail}")
+        if returncode != 0:
+            detail = _format_stderr(stderr_buf)
+            raise GateError(f"{label} failed with exit code {returncode}{detail}")
+        if not swept:
+            raise GateError(
+                f"{label} exited cleanly, but its process group could not be confirmed swept"
+            )
+        return bytes(stdout_buf)
+    except BaseException as exc:
+        if group is not None and not reap_done and not group.reaped:
+            group.polite_stop()
+            # The selector or a pipe may itself have caused this exception.
+            try:
+                _wait_grace(group, grace)
+            finally:
+                group.reap(reap_wait)
+        if isinstance(exc, _IncompleteCapture):
+            raise GateError(f"{label} incomplete output capture: {exc}") from exc
+        raise
+    finally:
+        for name in ("stdin", "stdout", "stderr"):
+            if streams[name] is not None:
+                _close_stream(sel, streams[name])
+                streams[name] = None
+        if proc is not None:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                _close_quietly(stream)
+        sel.close()
+        if installed_sigterm:
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def api(path, *, create=None, pages=False):
@@ -25,8 +494,11 @@ def api(path, *, create=None, pages=False):
         args.extend(["--paginate", "--slurp"])
     if create is not None:
         args.extend(["--method", "POST", "--input", "-"])
-    data = subprocess.check_output(
-        args, input=json.dumps(create).encode() if create is not None else b"", timeout=60
+    label = f"gh api POST {path}" if create is not None else f"gh api {path}"
+    data = run_cli(
+        args,
+        label=label,
+        input_bytes=json.dumps(create).encode() if create is not None else None,
     )
     result = json.loads(data)
     if pages:
@@ -169,12 +641,12 @@ def verify_examples(team_id, advisor_ids, examples):
         if not any(r["state"] == "APPROVED" and r["commit_id"] == head
                    for r in latest.values()):
             raise GateError("Need a current ordinary approval on the example head first")
-        decision = json.loads(subprocess.check_output(
+        decision = json.loads(run_cli(
             [
                 "gh", "pr", "view", url, "--json",
                 "state,isDraft,labels,changedFiles,baseRefName,headRefOid,reviewDecision",
             ],
-            timeout=60,
+            label=f"gh pr view {url}",
         ))
         if (not isinstance(decision, dict)
                 or decision["state"] != "OPEN"
