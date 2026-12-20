@@ -135,10 +135,32 @@ pub struct Limits {
     /// How long a connection that arrives before [`Server::anchor`] waits
     /// for it.
     pub anchor_wait: Duration,
-    /// The calls that run at once: the number of worker threads.
+    /// The calls that run at once: the number of worker threads. Must be at
+    /// least 1.
     pub in_flight: usize,
     /// The connections held while every worker is busy.
+    /// `in_flight + queued` must not overflow `usize`.
     pub queued: usize,
+}
+
+impl Limits {
+    /// Validate worker and queue capacities and return their sum.
+    fn bound(self) -> Result<usize> {
+        if self.in_flight == 0 {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "in_flight must be at least 1",
+            });
+        }
+        self.in_flight
+            .checked_add(self.queued)
+            .ok_or(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "in_flight + queued overflows usize",
+            })
+    }
 }
 
 impl Default for Limits {
@@ -188,9 +210,12 @@ impl Server {
     ///
     /// # Errors
     ///
+    /// [`Error::Limits`] when `limits.in_flight` is zero or
+    /// `limits.in_flight + limits.queued` overflows `usize`,
     /// [`Error::Io`] when the socket cannot be bound, and [`Error::Kernel`]
     /// when the listener cannot be set up or a thread cannot be started.
     pub fn bind(mut socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self> {
+        let bound = limits.bound()?;
         let listener = UnixListener::bind(socket.path())
             .map_err(|error| Error::io("bind broker socket", socket.path(), error))?;
         socket.bound();
@@ -204,7 +229,7 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let admitted = Arc::new(AtomicUsize::new(0));
         let anchor = Arc::new(AnchorSlot::default());
-        let (queue, pending) = mpsc::sync_channel::<Admitted>(limits.in_flight + limits.queued);
+        let (queue, pending) = mpsc::sync_channel::<Admitted>(bound);
         let pending = Arc::new(Mutex::new(pending));
 
         // A failure below returns before `Self` exists. The queue's sender
@@ -228,6 +253,7 @@ impl Server {
         }
         let acceptor = Acceptor {
             limits,
+            bound,
             listener,
             wakeup,
             anchor: Arc::clone(&anchor),
@@ -387,6 +413,7 @@ struct Admitted {
 
 struct Acceptor {
     limits: Limits,
+    bound: usize,
     listener: UnixListener,
     wakeup: UnixStream,
     anchor: Arc<AnchorSlot>,
@@ -446,8 +473,7 @@ impl Acceptor {
                 return;
             }
         };
-        let bound = self.limits.in_flight + self.limits.queued;
-        if self.admitted.fetch_add(1, Ordering::SeqCst) >= bound {
+        if self.admitted.fetch_add(1, Ordering::SeqCst) >= self.bound {
             self.admitted.fetch_sub(1, Ordering::SeqCst);
             let busy = Refusal::Busy {
                 in_flight: self.limits.in_flight,
