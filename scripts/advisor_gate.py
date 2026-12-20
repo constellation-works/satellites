@@ -103,6 +103,25 @@ def verify(actual, expected):
         raise GateError("Advisor identity, coverage or approval count differs")
 
 
+def _example_pr_identity(pr, target_repo, team_id):
+    """Validate an example PR snapshot and return its immutable target and revision fields."""
+    head = pr["head"]["sha"]
+    base = pr["base"]
+    base_ref = base["ref"]
+    base_sha = base["sha"]
+    repo_name = base["repo"]["full_name"]
+    if (pr["state"] != "open" or pr["draft"] is not False or pr["labels"] != []
+            or type(pr["changed_files"]) is not int or pr["changed_files"] != 1
+            or base_ref != "agent-main"
+            or not isinstance(repo_name, str) or repo_name.lower() != target_repo
+            or not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha)
+            or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)):
+        raise GateError("Expected one modified file in an open unlabelled example")
+    if team_id not in {t["id"] for t in pr["requested_teams"]}:
+        raise GateError("Advisor team was not requested on the example")
+    return (base_ref, base_sha, repo_name.lower(), head, pr["user"]["id"])
+
+
 def verify_examples(team_id, advisor_ids, examples):
     """Read two isolated GitHub PRs before creating the production rule."""
     if len(examples) != 2:
@@ -114,38 +133,60 @@ def verify_examples(team_id, advisor_ids, examples):
         if not match or match[1].lower() == "satellites":
             raise GateError("Use an isolated repository in the same organization")
         repo = f"repos/{ORG}/{match[1]}"
+        target_repo = f"{ORG}/{match[1]}".lower()
         path = f"{repo}/pulls/{match[2]}"
-        pr = api(path)
+        expected = _example_pr_identity(api(path), target_repo, team_id)
+        base_ref, _, _, head, author = expected
         files = api(f"{path}/files", pages=True)
-        if (pr["state"] != "open" or pr["draft"] or pr["labels"]
-                or pr["base"]["ref"] != "agent-main" or pr["changed_files"] != 1
-                or len(files) != 1 or files[0]["status"] != "modified"):
+        if len(files) != 1 or files[0]["status"] != "modified":
             raise GateError("Expected one modified file in an open unlabelled example")
         filename = files[0]["filename"]
         if index == 0 and filename != ".github/workflows/ci.yml":
             raise GateError("First example must change only .github/workflows/ci.yml")
         if index == 1 and not re.fullmatch(r"[^./][^/]*/(?:[^./][^/]*/)*[.][^/]+/.+", filename):
             raise GateError("Second example must change only a file under a nested dot directory")
-        active = api(f"{repo}/rules/branches/agent-main", pages=True)
+        active = api(f"{repo}/rules/branches/{base_ref}", pages=True)
         rules = [r for r in active if r["type"] == "pull_request"]
         if len(rules) != 1:
             raise GateError("Expected a single isolated pull request rule")
         verify(api(f"{repo}/rulesets/{rules[0]['ruleset_id']}"), policy(team_id))
-        if team_id not in {t["id"] for t in pr["requested_teams"]}:
-            raise GateError("Advisor team was not requested on the example")
         reviews = api(f"{path}/reviews", pages=True)
         writers = {u["id"] for u in api(f"{repo}/collaborators", pages=True)
                    if u["permissions"]["push"] and not u["permissions"]["admin"]}
-        eligible = writers - advisor_ids - {pr["user"]["id"]}
-        if not any(r["state"] == "APPROVED" and r["commit_id"] == pr["head"]["sha"]
-                   and r["user"]["id"] in eligible for r in reviews):
-            raise GateError("Need an ordinary review on the example head first")
+        eligible = writers - advisor_ids - {author}
+        latest = {}
+        for review in reviews:
+            actor = review["user"]["id"]
+            if actor not in eligible:
+                continue
+            state = review["state"]
+            if state in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest[actor] = review
+            elif state not in ("COMMENTED", "PENDING"):
+                raise GateError("Unknown ordinary review state on the example")
+        if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
+            raise GateError("Unresolved ordinary review objection on the example")
+        if not any(r["state"] == "APPROVED" and r["commit_id"] == head
+                   for r in latest.values()):
+            raise GateError("Need a current ordinary approval on the example head first")
         decision = json.loads(subprocess.check_output(
-            ["gh", "pr", "view", url, "--json", "headRefOid,reviewDecision"], timeout=60
+            [
+                "gh", "pr", "view", url, "--json",
+                "state,isDraft,labels,changedFiles,baseRefName,headRefOid,reviewDecision",
+            ],
+            timeout=60,
         ))
-        if (decision["headRefOid"] != pr["head"]["sha"]
+        if (not isinstance(decision, dict)
+                or decision["state"] != "OPEN"
+                or decision["isDraft"] is not False
+                or decision["labels"] != []
+                or type(decision["changedFiles"]) is not int or decision["changedFiles"] != 1
+                or decision["baseRefName"] != base_ref
+                or decision["headRefOid"] != head
                 or decision["reviewDecision"] != "REVIEW_REQUIRED"):
             raise GateError("The same example must still require review after ordinary approval")
+        if _example_pr_identity(api(path), target_repo, team_id) != expected:
+            raise GateError("Example PR target or revision changed during verification")
 
 
 def reconcile(team_id, advisor_ids, install=False, examples=()):
