@@ -224,7 +224,9 @@ pub(super) fn carve_out_grants(
 ///
 /// `reallowed` holds the read roots the boundary names strictly inside an
 /// `unlistable` path. A write root at or beneath one of them is already
-/// readable through that read root, so it is granted read-write whole.
+/// readable through that read root, unless a restriction lies between them or
+/// beneath the write root, so only an unrestricted one is granted read-write
+/// whole.
 pub(super) fn carve_out_write(
     root: &Path,
     unlistable: &BTreeSet<PathBuf>,
@@ -242,8 +244,8 @@ pub(super) fn carve_out_write(
 }
 
 /// Whether compiling `path` has to withhold read because it meets a
-/// restriction. A write root inside a read root the boundary re-allows does
-/// not.
+/// restriction. A write root inside an unrestricted part of a read root the
+/// boundary re-allows does not.
 pub(super) fn write_read_is_carved(
     path: &Path,
     unlistable: &BTreeSet<PathBuf>,
@@ -254,17 +256,33 @@ pub(super) fn write_read_is_carved(
         && !reallowed_write_island(path, unlistable, listable, reallowed)
 }
 
-/// `path` is at or beneath a `reallowed` read root and is not itself at or
-/// above a restriction.
+/// `path` is at or beneath a `reallowed` read root with no restriction
+/// covering `path`, beneath `path`, or lying between that read root and
+/// `path`.
+///
+/// A `listable` exclusion suppresses any read root at or beneath it (see
+/// `Boundary::grants`), so a `listable` path containing `path` rules out
+/// every re-allowed root too. An `unlistable` deny blocks a candidate `root`
+/// only when it sits at or beneath `root` and at or above `path`, so a
+/// narrower re-allowed root inside a nested deny still qualifies.
 fn reallowed_write_island(
     path: &Path,
     unlistable: &BTreeSet<PathBuf>,
     listable: &BTreeSet<PathBuf>,
     reallowed: &BTreeSet<PathBuf>,
 ) -> bool {
-    let inside = reallowed.iter().any(|root| path.starts_with(root));
-    let covers = covers_restriction(path, unlistable) || covers_restriction(path, listable);
-    inside && !covers
+    if covers_restriction(path, unlistable) || covers_restriction(path, listable) {
+        return false;
+    }
+    if restriction_contains(path, listable) {
+        return false;
+    }
+    reallowed.iter().any(|root| {
+        path.starts_with(root)
+            && !unlistable
+                .iter()
+                .any(|deny| deny.starts_with(root) && path.starts_with(deny))
+    })
 }
 
 fn covers_restriction(path: &Path, restrictions: &BTreeSet<PathBuf>) -> bool {
