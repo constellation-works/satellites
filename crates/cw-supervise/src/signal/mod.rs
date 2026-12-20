@@ -2,6 +2,8 @@
 
 mod action;
 mod mask;
+#[cfg(test)]
+mod tests;
 
 use rustix::process::{Signal, getpid, kill_process};
 use std::io;
