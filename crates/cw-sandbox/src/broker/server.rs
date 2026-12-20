@@ -135,22 +135,68 @@ pub struct Limits {
     /// How long a connection that arrives before [`Server::anchor`] waits
     /// for it.
     pub anchor_wait: Duration,
-    /// The calls that run at once: the number of worker threads. Must be at
-    /// least 1.
+    /// The calls that run at once: the number of worker threads. Must be from
+    /// 1 through [`Self::MAX_IN_FLIGHT`].
     pub in_flight: usize,
-    /// The connections held while every worker is busy.
-    /// `in_flight + queued` must not overflow `usize`.
+    /// The connections held while every worker is busy. Must be at most
+    /// [`Self::MAX_QUEUED`]. The admission channel allocates one slot for
+    /// each running and waiting connection before the socket is bound.
     pub queued: usize,
 }
 
 impl Limits {
+    /// Most worker threads [`Server::bind`] will start.
+    ///
+    /// [`Self::in_flight`] must be from 1 through this. Each call in flight
+    /// is one thread, and the worker list is allocated for that many handles
+    /// before the socket is bound. 256 is well above the default of four, and
+    /// a larger count is [`Error::Limits`] rather than a longer list.
+    pub const MAX_IN_FLIGHT: usize = 256;
+
+    /// Most connections that may wait while every worker is busy.
+    ///
+    /// [`Self::queued`] must be at most this. [`Server::bind`] allocates the
+    /// admission channel for `in_flight + queued` slots before it binds the
+    /// socket. 16_384 waiting connections, with [`Self::MAX_IN_FLIGHT`]
+    /// workers, stays inside an 8 MiB budget even if a slot is 256 bytes; the
+    /// standard library's slot is a few dozen bytes. A longer queue is
+    /// [`Error::Limits`] rather than a panic or an abort from that allocation.
+    pub const MAX_QUEUED: usize = 16_384;
+
+    /// Bytes assumed for one admission-channel slot when checking the caps.
+    /// Larger than the slot the standard library allocates today.
+    const SLOT_BUDGET: usize = 256;
+
+    /// Most bytes the admission channel may allocate up front.
+    const CHANNEL_BUDGET: usize = 8 * 1024 * 1024;
+
     /// Validate worker and queue capacities and return their sum.
     fn bound(self) -> Result<usize> {
+        const {
+            assert!(
+                (Self::MAX_IN_FLIGHT + Self::MAX_QUEUED) * Self::SLOT_BUDGET
+                    <= Self::CHANNEL_BUDGET
+            );
+        }
         if self.in_flight == 0 {
             return Err(Error::Limits {
                 in_flight: self.in_flight,
                 queued: self.queued,
                 reason: "in_flight must be at least 1",
+            });
+        }
+        if self.in_flight > Self::MAX_IN_FLIGHT {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "in_flight exceeds Limits::MAX_IN_FLIGHT",
+            });
+        }
+        if self.queued > Self::MAX_QUEUED {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "queued exceeds Limits::MAX_QUEUED",
             });
         }
         self.in_flight
@@ -210,10 +256,11 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Limits`] when `limits.in_flight` is zero or
-    /// `limits.in_flight + limits.queued` overflows `usize`,
-    /// [`Error::Io`] when the socket cannot be bound, and [`Error::Kernel`]
-    /// when the listener cannot be set up or a thread cannot be started.
+    /// [`Error::Limits`] when `limits.in_flight` is zero or above
+    /// [`Limits::MAX_IN_FLIGHT`], or when `limits.queued` is above
+    /// [`Limits::MAX_QUEUED`]. [`Error::Io`] when the socket cannot be bound,
+    /// and [`Error::Kernel`] when the listener cannot be set up or a thread
+    /// cannot be started.
     pub fn bind(mut socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self> {
         let bound = limits.bound()?;
         let listener = UnixListener::bind(socket.path())

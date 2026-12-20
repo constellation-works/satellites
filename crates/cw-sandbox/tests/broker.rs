@@ -1034,7 +1034,20 @@ fn a_socket_name_that_is_taken_is_reported_and_left_in_place() {
 fn unusable_worker_limits_are_refused_before_binding() {
     let root = short_root();
     let handler: Arc<dyn Handler> = Arc::new(Recording::default());
-    for (in_flight, queued) in [(0, 1), (0, 0), (usize::MAX, 1), (1, usize::MAX)] {
+    // `usize::MAX - 1` sums with one worker to `usize::MAX` without overflowing,
+    // and `1 << 40` is far below that. Both used to panic or abort inside the
+    // admission-channel allocation after the socket was bound. The two caps
+    // are the first values the documented range refuses.
+    for (in_flight, queued) in [
+        (0, 1),
+        (0, 0),
+        (usize::MAX, 1),
+        (1, usize::MAX),
+        (1, usize::MAX - 1),
+        (1, 1usize << 40),
+        (Limits::MAX_IN_FLIGHT + 1, 0),
+        (1, Limits::MAX_QUEUED + 1),
+    ] {
         let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
         let dir = socket.dir().to_path_buf();
         let path = socket.path().to_path_buf();
@@ -1096,6 +1109,17 @@ fn unusable_worker_limits_are_refused_before_binding() {
         !dir.join("owner").exists(),
         "the owner record this attempt wrote is removed"
     );
+}
+
+/// The documented ceiling is a capacity the channel and the worker list hold.
+#[test]
+fn the_largest_accepted_worker_limits_bind() {
+    let running = Running::start(Limits {
+        in_flight: Limits::MAX_IN_FLIGHT,
+        queued: Limits::MAX_QUEUED,
+        ..Limits::default()
+    });
+    drop(running);
 }
 
 #[test]
