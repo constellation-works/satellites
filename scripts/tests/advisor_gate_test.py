@@ -431,6 +431,25 @@ class SubprocessContractTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"Process {pid} still alive after {timeout}s")
 
+    def run_in_escaped_tmp_roots(self, run_fixture):
+        # Literal backslash+n and both quote styles must survive every
+        # level of generated-program interpolation to reach the files.
+        roots = (
+            "weird\\nroot",
+            "weird'both\"quotes",
+            "weird\\n'both\"quotes",
+        )
+        original_tmp = self.tmp
+        for root_name in roots:
+            escaped_root = original_tmp / root_name
+            escaped_root.mkdir()
+            self.tmp = escaped_root
+            try:
+                with self.subTest(tmp_root=root_name):
+                    run_fixture()
+            finally:
+                self.tmp = original_tmp
+
     def register_pid_cleanup(self, pid_file, marker):
         def _cleanup():
             if not pid_file.exists():
@@ -569,13 +588,25 @@ time.sleep(30)
         self.assertIn("8192", message)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
 
-    @_requires_waitid
-    def test_timeout_sigkills_sigterm_ignoring_child_and_grandchild(self):
+    def run_timeout_sigterm_ignoring_fixture(self):
         child_pid_file = self.tmp / "timeout-child.pid"
         grand_pid_file = self.tmp / "timeout-grand.pid"
         ready_file = self.tmp / "timeout-ready"
         self.register_pid_cleanup(child_pid_file, str(self.tmp))
         self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        grand_code = f"""
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
+atomic_write({str(ready_file)!r}, 'ready')
+time.sleep(30)
+"""
         cmd = self.make_script(
             "ignore-term",
             f"""
@@ -588,19 +619,7 @@ def atomic_write(path, data):
         fh.flush()
     os.replace(tmp, path)
 atomic_write({str(child_pid_file)!r}, str(os.getpid()))
-grand_code = '''
-import os, signal, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-def atomic_write(path, data):
-    tmp = path + '.tmp.' + str(os.getpid())
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        fh.write(data)
-        fh.flush()
-    os.replace(tmp, path)
-atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
-atomic_write({str(ready_file)!r}, 'ready')
-time.sleep(30)
-'''
+grand_code = {grand_code!r}
 subprocess.Popen(
     [sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}],
     stdout=subprocess.DEVNULL,
@@ -626,6 +645,14 @@ time.sleep(30)
         self.wait_for_file(ready_file)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
+
+    @_requires_waitid
+    def test_timeout_sigkills_sigterm_ignoring_child_and_grandchild(self):
+        self.run_timeout_sigterm_ignoring_fixture()
+
+    @_requires_waitid
+    def test_timeout_fixture_preserves_escaped_tmp_paths(self):
+        self.run_in_escaped_tmp_roots(self.run_timeout_sigterm_ignoring_fixture)
 
     @_requires_waitid
     def test_timeout_sends_sigterm_before_sigkill_and_remains_unverified(self):
@@ -847,13 +874,24 @@ sys.stdout.write("Z" * 8192)
             self.assertIn("Advisor gate unverified. Keep delivery held.", str(exit_ctx.exception))
             self.assertIn("gh api", str(exit_ctx.exception))
 
-    @_requires_waitid
-    def test_parent_sigterm_stops_child_group(self):
+    def run_parent_sigterm_fixture(self):
         child_pid_file = self.tmp / "sig-child.pid"
         grand_pid_file = self.tmp / "sig-grand.pid"
         ready_file = self.tmp / "sig-ready"
         self.register_pid_cleanup(child_pid_file, str(self.tmp))
         self.register_pid_cleanup(grand_pid_file, str(self.tmp))
+        grand_code = f"""
+import os, time
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
+atomic_write({str(ready_file)!r}, 'ready')
+time.sleep(30)
+"""
         cmd = self.make_script(
             "slow-gh",
             f"""
@@ -865,18 +903,7 @@ def atomic_write(path, data):
         fh.flush()
     os.replace(tmp, path)
 atomic_write({str(child_pid_file)!r}, str(os.getpid()))
-grand_code = '''
-import os, time
-def atomic_write(path, data):
-    tmp = path + '.tmp.' + str(os.getpid())
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        fh.write(data)
-        fh.flush()
-    os.replace(tmp, path)
-atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
-atomic_write({str(ready_file)!r}, 'ready')
-time.sleep(30)
-'''
+grand_code = {grand_code!r}
 subprocess.Popen(
     [sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}],
     stdout=subprocess.DEVNULL,
@@ -911,6 +938,14 @@ time.sleep(30)
         self.assertIn("interrupted by signal", decoded)
         self.wait_gone(int(child_pid_file.read_text(encoding="utf-8").strip()))
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
+
+    @_requires_waitid
+    def test_parent_sigterm_stops_child_group(self):
+        self.run_parent_sigterm_fixture()
+
+    @_requires_waitid
+    def test_parent_sigterm_fixture_preserves_escaped_tmp_paths(self):
+        self.run_in_escaped_tmp_roots(self.run_parent_sigterm_fixture)
 
     def test_missing_waitid_fails_fast_before_spawning(self):
         cmd = self.make_script("quick", "print(123)")
@@ -1089,12 +1124,14 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
         "test_linger_reports_exit_before_pid_publication",
         "test_nonzero_exit_reports_check_and_truncates_stderr",
         "test_normal_api_and_paginated_response_via_fake_gh",
+        "test_parent_sigterm_fixture_preserves_escaped_tmp_paths",
         "test_parent_sigterm_stops_child_group",
         "test_read_error_is_not_eof",
         "test_spawn_failure_names_check",
         "test_stderr_limit_exceeding_pipe_buffer_terminates_group_and_names_check",
         "test_stdout_limit_exceeding_pipe_buffer_terminates_group_and_names_check",
         "test_timeout_allows_member_cleanup_after_leader_exits",
+        "test_timeout_fixture_preserves_escaped_tmp_paths",
         "test_timeout_sends_sigterm_before_sigkill_and_remains_unverified",
         "test_timeout_sigkills_sigterm_ignoring_child_and_grandchild",
     )
@@ -1137,7 +1174,7 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
             ]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Ran 34 tests in ", result.stderr)
+        self.assertIn("Ran 36 tests in ", result.stderr)
         self.assertIn(f"OK (skipped={len(self.EXPECTED_SKIPPED)})", result.stderr)
         skip_lines = [line for line in result.stderr.splitlines() if line.startswith("SKIP: ")]
         self.assertEqual(len(skip_lines), len(self.EXPECTED_SKIPPED), result.stderr)
