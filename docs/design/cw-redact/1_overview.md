@@ -2,18 +2,18 @@
 title: cw-redact — Overview
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-19
+updated_date: 2026-12-20
 status: Draft
 feature: cw-redact
 doc_role: overview
 stage: designing
-next: The operator reads this draft and answers the five open decisions; stage 0, the baseline measurement, is the first task to file after that.
+next: The operator reads this draft and answers the five open decisions; stage 0, the baseline measurement, is measured in references/benchmark.md.
 summary: A kit crate that masks secrets in text before it is stored or shown - the one redactor Orbit, scribe and canon each wrote separately - built on Orbit's engine, with detection measured against the leading open secret scanners on a public labelled corpus.
 ---
 
 # cw-redact — Overview
 
-This is a draft. Nothing in it is approved, no task is filed and no code exists. The [design](2_design.md) holds the crate's surface, the detection pipeline, the quality bar and the stages; the [decisions](4_decisions.md) hold the choices, five of them open for the operator.
+This is a draft. Nothing in it is approved and no crate exists yet; the stage 0 baseline is measured in [references/benchmark.md](references/benchmark.md). The [design](2_design.md) holds the crate's surface, the detection pipeline, the quality bar and the stages; the [decisions](4_decisions.md) hold the choices, five of them open for the operator.
 
 Facts about the three existing redactors were read on 2026-12-19 from each repository's `agent-main`: orbit at `bfd9364f64`, scribe at `7b528fd1e0`, canon at `5b9291cb19`.
 
@@ -103,4 +103,4 @@ scribe and canon already depend on the kit and take the crate at stage 1, each d
 
 ## Task References
 
-None yet. This draft was written at the operator's request without a task; the first task to file is stage 0.
+Stage 0 was measured under ORB-39124 and reconciled under ORB-39384; the record is [references/benchmark.md](references/benchmark.md).

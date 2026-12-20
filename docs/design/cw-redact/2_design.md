@@ -446,4 +446,4 @@ Read on 2026-12-19. None was re-measured.
 
 ## Task References
 
-None yet.
+Stage 0 was measured under ORB-39124 and reconciled under ORB-39384; the record is [references/benchmark.md](references/benchmark.md).
