@@ -129,29 +129,81 @@ fn carve_out_boundary_in(
 }
 
 /// Narrow grants compiled without the boundary's restrictions, so none of
-/// them reaches a path in `unlistable` or `listable`.
+/// them reaches a path in `unlistable` or `listable` for reading.
 ///
 /// Landlock grants are a union, so an extra grant on a tree above a read deny
 /// would hand back what [`carve_out_boundary`] withheld from the boundary's
-/// own roots. A grant at or inside a restriction is dropped and a read tree
-/// above one is carved like a boundary root. A list-only grant above an
-/// `unlistable` path is dropped as well, because listing reaches the whole
+/// own roots. A read grant at or inside a restriction is dropped, a read tree
+/// above one is carved like a boundary root, and a list-only grant above an
+/// `unlistable` path is dropped as well because listing reaches the whole
 /// hierarchy beneath it; its allowed children already carry their own grants.
+///
+/// Write-only grants carry no read right and stay as given. Read-write grants
+/// keep their write rights and are carved like a boundary write root (see
+/// [`carve_out_write`]): inside a restriction they downgrade to write-only
+/// unless inside a `reallowed` island, and a read-write directory above a
+/// restriction is walked so only unrestricted children keep read rights.
 pub(super) fn carve_out_grants(
     grants: Vec<PathGrant>,
     unlistable: &BTreeSet<PathBuf>,
     listable: &BTreeSet<PathBuf>,
+    reallowed: &BTreeSet<PathBuf>,
 ) -> Result<Vec<PathGrant>> {
     let mut carved = Vec::new();
     for grant in grants {
         if !overlaps_read_restriction(&grant.path, unlistable, listable) {
             carved.push(grant);
-        } else if contained_in_read_restriction(&grant.path, unlistable, listable) {
             continue;
-        } else if grant.grant == Grant::ReadTree {
-            carved.extend(carve_out_boundary(&grant.path, unlistable, listable)?);
-        } else if grant.grant == Grant::ListOnly && !covers_restriction(&grant.path, unlistable) {
-            carved.push(grant);
+        }
+        match grant.grant {
+            Grant::WriteOnlyTree | Grant::WriteOnlyFile => carved.push(grant),
+            Grant::WriteTree => {
+                if reallowed_write_island(&grant.path, unlistable, listable, reallowed) {
+                    carved.push(grant);
+                } else if contained_in_read_restriction(&grant.path, unlistable, listable)
+                    || !grant.path.is_dir()
+                {
+                    carved.push(PathGrant {
+                        grant: Grant::WriteOnlyTree,
+                        ..grant
+                    });
+                } else {
+                    let allow_vanished = grant.allow_vanished;
+                    let narrowed = carve_out_write(&grant.path, unlistable, listable, reallowed)?;
+                    carved.extend(narrowed.into_iter().map(|narrow| {
+                        if allow_vanished {
+                            narrow.enumerated()
+                        } else {
+                            narrow
+                        }
+                    }));
+                }
+            }
+            Grant::WriteFile => {
+                let narrowed_grant =
+                    if reallowed_write_island(&grant.path, unlistable, listable, reallowed) {
+                        Grant::WriteFile
+                    } else {
+                        Grant::WriteOnlyFile
+                    };
+                carved.push(PathGrant {
+                    grant: narrowed_grant,
+                    ..grant
+                });
+            }
+            Grant::ReadTree => {
+                if !contained_in_read_restriction(&grant.path, unlistable, listable) {
+                    carved.extend(carve_out_boundary(&grant.path, unlistable, listable)?);
+                }
+            }
+            Grant::ListOnly => {
+                if !contained_in_read_restriction(&grant.path, unlistable, listable)
+                    && !covers_restriction(&grant.path, unlistable)
+                {
+                    carved.push(grant);
+                }
+            }
+            Grant::ReadFile => {}
         }
     }
     Ok(carved)

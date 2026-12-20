@@ -137,7 +137,8 @@ impl Boundary {
                     .any(|deny| root != deny && root.starts_with(deny))
             })
             .collect();
-        let mut grants = carve::carve_out_grants(extra.carved.to_vec(), &denied, &excluded)?;
+        let mut grants =
+            carve::carve_out_grants(extra.carved.to_vec(), &denied, &excluded, &reallowed)?;
         grants.extend(extra.uncarved.iter().cloned());
         for root in &self.read {
             let Some(path) = existing_canonical(root) else {
