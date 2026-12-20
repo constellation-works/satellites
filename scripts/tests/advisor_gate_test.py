@@ -1017,9 +1017,20 @@ time.sleep(30)
             )
             for name, kwargs, expected, expects_cleanup in cases:
                 with self.subTest(case=name):
-                    cmd = self.make_linger_fixture(**kwargs)
-                    with self.assertRaises(gate.GateError) as ctx:
-                        gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+                    leader_env_file = self.tmp / f"linger-{name}-leader-env.json"
+                    grandchild_env_file = self.tmp / f"linger-{name}-grandchild-env.json"
+                    case_kwargs = {
+                        **kwargs,
+                        "leader_env_file": leader_env_file,
+                        "grandchild_env_file": grandchild_env_file,
+                    }
+                    cmd = self.make_linger_fixture(**case_kwargs)
+                    with patch.dict(os.environ, self.caller_env_sentinels()):
+                        with patch.dict(os.environ, self.isolated_env(), clear=True):
+                            with self.assertRaises(gate.GateError) as ctx:
+                                gate.run_cli(
+                                    [str(cmd)], label="gh api linger", timeout=10, grace=1
+                                )
                     message = str(ctx.exception)
                     self.assertIn(expected, message)
                     self.assertNotIn("[truncated]", message)
@@ -1028,6 +1039,7 @@ time.sleep(30)
                     if expects_cleanup:
                         self.assertTrue(cleanup_pid_file.exists())
                         self.wait_gone(int(cleanup_pid_file.read_text(encoding="utf-8").strip()))
+                    self.assert_linger_env_reports(leader_env_file, grandchild_env_file)
         finally:
             self.tmp, self.bin_dir, self.home_dir = original
 
