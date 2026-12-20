@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::path::keeps_place;
+use crate::path::{keeps_place, physical};
 use crate::rule::{
     Glob, List, Matches, WriteScope, canonical_existing, expand_each, static_prefix,
 };
@@ -26,8 +26,9 @@ pub struct Rules<'a> {
     pub(super) list: List<'a>,
     pub(super) expanded: Matches<'a>,
     pub(super) writable_roots: Vec<PathBuf>,
-    /// The writable entries above a mounted deny.
-    pub(super) anchors: BTreeSet<PathBuf>,
+    /// Parents of mounted denies. The plan also knows which earlier binds
+    /// make these writable, so it selects the anchors when applying rules.
+    pub(super) deny_parents: BTreeSet<PathBuf>,
     /// The entries above a mounted deny that are under the private `/tmp`
     /// and under no writable root.
     pub(super) scratch_anchors: BTreeSet<PathBuf>,
@@ -69,7 +70,7 @@ impl<'a> Rules<'a> {
             list,
             expanded,
             writable_roots: Vec::new(),
-            anchors: BTreeSet::new(),
+            deny_parents: BTreeSet::new(),
             scratch_anchors: BTreeSet::new(),
         };
         let mut roots = BTreeSet::new();
@@ -80,13 +81,14 @@ impl<'a> Rules<'a> {
         for denied in modify.iter().filter_map(|rule| rule.strip_prefix('!')) {
             for path in rules.mount_paths(denied, false, false)? {
                 for ancestor in path.ancestors().skip(1) {
-                    if rules
-                        .writable_roots
-                        .iter()
-                        .any(|root| ancestor.starts_with(root))
+                    rules.deny_parents.insert(ancestor.to_path_buf());
+                    if ancestor.starts_with("/tmp")
+                        && ancestor != Path::new("/tmp")
+                        && !rules
+                            .writable_roots
+                            .iter()
+                            .any(|root| ancestor.starts_with(root))
                     {
-                        rules.anchors.insert(ancestor.to_path_buf());
-                    } else if ancestor.starts_with("/tmp") && ancestor != Path::new("/tmp") {
                         rules.scratch_anchors.insert(ancestor.to_path_buf());
                     }
                 }
@@ -205,7 +207,8 @@ pub(super) fn is_exact_or_subtree(rule: &str) -> bool {
 /// Whether the deny `rule` can name a path under one of the writable
 /// `roots`.
 pub(super) fn overlaps_writable_root(rule: &str, roots: &[PathBuf]) -> bool {
-    let prefix = static_prefix(rule);
+    let literal = static_prefix(rule);
+    let prefix = physical(&literal);
     roots.iter().any(|root| {
         if !(root.starts_with(&prefix) || prefix.starts_with(root)) {
             return false;
@@ -226,7 +229,15 @@ pub(super) fn overlaps_writable_root(rule: &str, roots: &[PathBuf]) -> bool {
             if metadata.nlink() != 1 {
                 return true;
             }
-            return Glob::new(rule).map_or(true, |glob| glob.matches(root));
+            // Like expand_each, match the physical path and the spelling
+            // of the same entry beneath the caller's literal prefix.
+            return Glob::new(rule).map_or(true, |glob| {
+                glob.matches(root)
+                    || (prefix != literal
+                        && root
+                            .strip_prefix(&prefix)
+                            .is_ok_and(|suffix| glob.matches(&literal.join(suffix))))
+            });
         }
         true
     })

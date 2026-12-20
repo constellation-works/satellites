@@ -15,6 +15,7 @@ use super::rule::{Rules, exact_or_subtree_root, is_exact_or_subtree, overlaps_wr
 use super::wrapper::Wrapper;
 use super::{git, mask, root, text};
 use crate::error::{Error, Result};
+use crate::path::physical;
 use crate::rule::canonical_existing;
 
 /// What the rule clause does with a deny that no mount can hold: one with
@@ -76,7 +77,7 @@ impl Plan {
     /// Start from an empty root with `/proc` and `/dev` and nothing of the
     /// host. Every path the child may see is added by a later clause. With
     /// `share_net` the network is the host's; without it the child has
-    /// none.
+    /// none. To seal the root itself, append `--remount-ro /` after the binds.
     #[must_use]
     pub fn empty_root(wrapper: Wrapper, share_net: bool) -> Self {
         Self::start(wrapper, root::empty_root(share_net), true)
@@ -122,8 +123,9 @@ impl Plan {
     /// The wrapper's command for `program` and its arguments: the options,
     /// `--`, then the program, with an empty environment.
     ///
-    /// The wrapper is checked now, so a candidate replaced since the probe
-    /// is refused before it runs. The command keeps every mount source of
+    /// A candidate must pass the trust check again here. The command
+    /// uses its path at spawn time. No binary identity is pinned between
+    /// the probe, this check and spawn. The command keeps every mount source of
     /// the plan open and passes each to the child at the number its
     /// argument names. The caller adds the environment, the working
     /// directory, the streams and any other inherited descriptor.
@@ -160,9 +162,12 @@ impl Plan {
         Ok(command)
     }
 
-    /// Append the caller's own options as they are. They are not read or
-    /// checked, except that the clauses which look for binds see them
-    /// like any other. `--` must not be among them.
+    /// Append trusted options verbatim. Omit `--`. The plan scans adjacent
+    /// triples beginning with literal `--bind` or `--ro-bind`, including
+    /// option values that look like those flags. It does not parse other
+    /// forms such as `--dev-bind`, optional binds or descriptor binds.
+    /// Use physical paths for raw sources and destinations. Later options
+    /// can cover a deny. Prefer [`Self::rules`] for write access.
     pub fn raw<I, S>(&mut self, args: I)
     where
         I: IntoIterator<Item = S>,
@@ -235,7 +240,9 @@ impl Plan {
     /// A positive rule that is not a narrow re-allow must match a path
     /// that exists. A narrow re-allow with no path on disk is returned,
     /// not dropped in silence. A deny mounts only what exists:
-    /// `unmountable` says what happens to the rest.
+    /// `unmountable` says what happens to the rest. Earlier writable
+    /// `--bind PATH PATH` mounts also count when checking overlap and
+    /// anchoring the directories above a deny.
     ///
     /// # Errors
     ///
@@ -249,6 +256,14 @@ impl Plan {
         unmountable: Unmountable,
     ) -> Result<Vec<Unsatisfied>> {
         self.transact(|plan| {
+            let earlier = identity_mounts(&plan.args);
+            let mut writable = rules.writable_roots.clone();
+            writable.extend(
+                earlier
+                    .iter()
+                    .filter(|(option, _)| *option == "--bind")
+                    .map(|(_, source)| source.clone()),
+            );
             for (index, rule) in rules.modify.iter().enumerate() {
                 if rule.starts_with('!') || rules.is_narrow_reallow(index) {
                     continue;
@@ -257,7 +272,15 @@ impl Plan {
                     push_mount(&mut plan.args, "--bind", &path)?;
                 }
             }
-            for anchor in &rules.anchors {
+            for anchor in &rules.deny_parents {
+                if !rules
+                    .writable_roots
+                    .iter()
+                    .any(|root| anchor.starts_with(root))
+                    && covering_bind(&earlier, anchor) != "--bind"
+                {
+                    continue;
+                }
                 let rendered = text("sandbox mount", anchor)?;
                 let mounted = plan
                     .args
@@ -272,7 +295,7 @@ impl Plan {
                 if let Some(denied) = rule.strip_prefix('!') {
                     let paths = rules.mount_paths(denied, false, false)?;
                     if unmountable == Unmountable::Refuse {
-                        refuse_unmountable(rules, denied, &paths)?;
+                        refuse_unmountable(rules, denied, &paths, &writable)?;
                     }
                     for path in paths {
                         push_mount(&mut plan.args, "--ro-bind", &path)?;
@@ -368,44 +391,43 @@ impl Plan {
     /// path onto itself that the plan holds so far is written again
     /// beneath each `inside` path, in order; one that contains the host
     /// directory is cut down to the `inside` path itself. All the pairs
-    /// are bound before any mount is repeated.
+    /// are bound before any mount is repeated. The source is resolved
+    /// before matching. Each alias starts read-only unless the last
+    /// covering bind onto the same path granted write access.
     ///
     /// # Errors
     ///
     /// [`Error::NotText`] for a path that is not UTF-8.
     pub fn alias(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
         self.transact(|plan| {
-            let mounts: Vec<(String, PathBuf)> = plan
-                .args
-                .windows(3)
-                .filter(|args| matches!(args[0].as_str(), "--bind" | "--ro-bind"))
-                .filter(|args| args[1] == args[2] && args[1] != "/")
-                .map(|args| (args[0].clone(), PathBuf::from(&args[1])))
+            let mounts = identity_mounts(&plan.args);
+            let pairs: Vec<_> = pairs
+                .iter()
+                .map(|(host, inside)| (physical(host), inside))
                 .collect();
-            for (host, inside) in pairs {
+            for (host, inside) in &pairs {
                 let inside = text("alias", inside)?;
                 plan.args.extend([
                     "--dir".to_owned(),
                     inside.to_owned(),
-                    "--bind".to_owned(),
+                    covering_bind(&mounts, host).to_owned(),
                     text("aliased directory", host)?.to_owned(),
                     inside.to_owned(),
                 ]);
             }
             for (host, inside) in pairs {
                 for (option, source) in &mounts {
-                    // The directory itself, or a parent of it, first: joining
-                    // an empty remainder would write the path with a trailing
-                    // slash.
-                    let (source, destination) = if host.starts_with(source) {
-                        (host.as_path(), inside.clone())
-                    } else if let Ok(relative) = source.strip_prefix(host) {
+                    // Preserve the trailing slash of an exact replay in the
+                    // caller's argument goldens.
+                    let (source, destination) = if let Ok(relative) = source.strip_prefix(&host) {
                         (source.as_path(), inside.join(relative))
+                    } else if host.starts_with(source) {
+                        (host.as_path(), inside.clone())
                     } else {
                         continue;
                     };
                     plan.args.extend([
-                        option.clone(),
+                        (*option).to_owned(),
                         text("sandbox mount", source)?.to_owned(),
                         text("alias", &destination)?.to_owned(),
                     ]);
@@ -496,7 +518,9 @@ impl Plan {
     /// path is replaced afterwards. Every destination must have such a
     /// bind in the plan: an authority that nothing would use is refused.
     /// [`Self::evidence`] then lists the descriptor and the object's
-    /// device and inode for each.
+    /// device and inode for each. Supply a distinct descriptor for each
+    /// mount and only one writable bind per destination. Bubblewrap
+    /// consumes each descriptor once and refuses a repeated use.
     ///
     /// # Errors
     ///
@@ -564,6 +588,7 @@ impl Plan {
     pub fn pin(&mut self, root: &Path) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
+            let resolved = physical(root);
             let mut args = self.args.clone();
             let mut sources = Vec::new();
             for index in 0..args.len().saturating_sub(2) {
@@ -571,7 +596,7 @@ impl Plan {
                     continue;
                 };
                 let path = Path::new(&args[index + 1]);
-                if !path.starts_with(root) {
+                if !path.starts_with(root) && !path.starts_with(&resolved) {
                     continue;
                 }
                 let source = super::descriptor::open_pinned(path)?;
@@ -626,6 +651,31 @@ impl PartialEq for Plan {
 
 impl Eq for Plan {}
 
+/// Pathname binds onto the same location, in application order. Store the
+/// physical path so an alias and the rules below it use the same spelling.
+fn identity_mounts(args: &[String]) -> Vec<(&'static str, PathBuf)> {
+    args.windows(3)
+        .filter(|args| args[1] == args[2] && (args[1] != "/" || args[0] == "--bind"))
+        .filter_map(|args| {
+            let option = match args[0].as_str() {
+                "--bind" => "--bind",
+                "--ro-bind" => "--ro-bind",
+                _ => return None,
+            };
+            Some((option, physical(Path::new(&args[1]))))
+        })
+        .collect()
+}
+
+/// An alias may inherit write access only from a covering writable bind.
+fn covering_bind(mounts: &[(&'static str, PathBuf)], path: &Path) -> &'static str {
+    mounts
+        .iter()
+        .rev()
+        .find(|(_, source)| path.starts_with(source))
+        .map_or("--ro-bind", |(option, _)| *option)
+}
+
 /// The descriptor form of a pathname bind option.
 fn descriptor_option(option: &str) -> Option<&'static str> {
     match option {
@@ -636,11 +686,33 @@ fn descriptor_option(option: &str) -> Option<&'static str> {
 }
 
 /// Refuse a deny that no mount holds and that nobody checks afterwards.
-fn refuse_unmountable(rules: &Rules<'_>, denied: &str, paths: &[PathBuf]) -> Result<()> {
+fn refuse_unmountable(
+    rules: &Rules<'_>,
+    denied: &str,
+    paths: &[PathBuf],
+    writable: &[PathBuf],
+) -> Result<()> {
+    // Exact and subtree rules bypass wildcard expansion. A dangling link
+    // still has a directory entry even though it has no mount source.
+    if paths.is_empty()
+        && let Some(root) = exact_or_subtree_root(denied)
+    {
+        match root.symlink_metadata() {
+            Ok(metadata) if metadata.is_symlink() => {
+                return Err(Error::Deny {
+                    rule: denied.to_owned(),
+                    reason: format!("it matches dangling link `{}`", root.display()),
+                });
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::io("inspect denied path", root, error)),
+        }
+    }
     // A missing path cannot receive a read-only mount, and a wildcard
     // names paths that do not exist yet.
-    if overlaps_writable_root(denied, &rules.writable_roots)
-        && (!is_exact_or_subtree(denied) || paths.is_empty())
+    if (!is_exact_or_subtree(denied) || paths.is_empty())
+        && overlaps_writable_root(denied, writable)
     {
         let reason = if paths.is_empty() && is_exact_or_subtree(denied) {
             "its path does not exist, so nothing can be mounted read-only there, and a \

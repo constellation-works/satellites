@@ -41,7 +41,8 @@ impl Wrapper {
     /// setuid or setgid, owned by root and not writable by group or
     /// others, and every directory above it must be a real directory with
     /// the same owner and no such write bit. A symbolic link at any level
-    /// is refused, not followed, so what was checked is what runs.
+    /// or a `..` component is refused. This checks trust at this instant.
+    /// The command still names the candidate by path.
     ///
     /// # Errors
     ///
@@ -74,6 +75,12 @@ pub(super) fn verify_root_owned(path: &Path) -> Result<(), String> {
 
     if !path.is_absolute() {
         return Err(format!("{} is not an absolute path", path.display()));
+    }
+    if path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(format!("{} contains a parent component", path.display()));
     }
     let inspect = |candidate: &Path| {
         candidate

@@ -120,8 +120,7 @@ let rules = Rules::expand(modify, None)?;
 let mut plan = Plan::host_readonly(Wrapper::Host)?;
 plan.git_metadata(workspace)?;
 plan.restore_scratch(&rules)?;
-// 3. The caller's own binds go where it wants them. A deny below still
-//    covers this one.
+// 3. The next clause counts this earlier writable bind when applying denies.
 plan.raw(["--bind", cache, cache]);
 // 4. The writable binds, then each deny and narrow re-allow in rule order.
 let unsatisfied = plan.rules(&rules, Unmountable::Refuse)?;
@@ -402,8 +401,13 @@ The broker's:
 - `deny_rule_reaches` answers for the whole directory above a glob's first wildcard:
   it can say yes where the clause does not reach.
 
-- `Plan::raw` is not read. A caller's option can bind anything writable, and one
-  placed after a deny covers it.
+- `Plan::raw` accepts trusted options verbatim. The plan recognizes literal
+  `--bind` and `--ro-bind` triples. Use physical paths. The rule clause accounts
+  for earlier writable `--bind PATH PATH` mounts. Other forms and later mounts
+  remain the caller's responsibility.
+- An alias resolves its source and repeats existing binds in order. It starts
+  read-only unless a covering bind grants writes. A candidate wrapper is
+  checked again at command construction, but its path can change before spawn.
 - Bubblewrap over the host restricts writes, not reads. The child reads what the
   user can, except what `mask` or `hide` covers. `Plan::empty_root` shows only
   what the caller binds.

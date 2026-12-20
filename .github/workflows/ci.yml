@@ -102,14 +102,11 @@ jobs:
       # by default.
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # Bubblewrap comes from the image's own distribution archive, like
-      # every other program on the image; the tests print its version. The
-      # probe then decides whether it is usable: it must list the
-      # descriptor binds and run a child.
+      # Use the runner's installed Bubblewrap without upgrading packages.
+      # The probe also requires descriptor binds and a working child.
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
+          test -x /usr/bin/bwrap
           /usr/bin/bwrap --version
       - run: make ci
   macos:

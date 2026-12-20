@@ -321,7 +321,11 @@ fn a_directory_above_a_deny_cannot_be_renamed_aside() {
     let key = workspace.join("a/b/key");
     fs::create_dir_all(workspace.join("a/b")).expect("the directories");
     fs::write(&key, b"before").expect("the denied file");
-    let plan = host_with_rules(wrapper, &[subtree(&workspace), deny(&exact(&key))]);
+    let mut plan = Plan::host_readonly(wrapper).expect("the host view");
+    plan.raw(["--bind".to_owned(), exact(&workspace), exact(&workspace)]);
+    let modify = [deny(&exact(&key))];
+    let rules = Rules::expand(&modify, None).expect("expand");
+    plan.rules(&rules, Unmountable::Refuse).expect("mount");
 
     let ran = run(
         &plan,
@@ -539,7 +543,9 @@ fn a_pinned_mount_is_what_was_checked_and_a_link_is_refused() {
     let text = exact(&workspace);
     let mut plan = Plan::host_readonly(wrapper).expect("the host view");
     plan.raw(["--bind", text.as_str(), text.as_str()]);
-    plan.pin(&root).expect("pin");
+    let linked_root = root.join("linked-root");
+    symlink(&root, &linked_root).expect("a link to the pin root");
+    plan.pin(&linked_root).expect("pin");
     assert!(!has(&plan, &["--bind", &text, &text]), "{plan:?}");
 
     fs::rename(&workspace, &original).expect("move the workspace aside");
@@ -685,13 +691,25 @@ fn an_alias_carries_the_denies_of_the_directory_it_shows() {
     let workspace = root.join("workspace");
     let state = workspace.join(".state");
     fs::create_dir_all(&state).expect("the denied directory");
-    let mut plan = host_with_rules(wrapper, &[subtree(&workspace), deny(&subtree(&state))]);
-    plan.alias(&[(workspace.clone(), PathBuf::from("/tmp/build"))])
-        .expect("alias");
+    let link = root.join("linked");
+    symlink(&workspace, &link).expect("workspace link");
+    let mut plan = host_with_rules(
+        wrapper,
+        &[subtree(&workspace), deny(&subtree(&link.join(".state")))],
+    );
+    let (_scratch, readonly) = scratch_root();
+    fs::write(readonly.join("marker"), b"present").expect("readable marker");
+    plan.alias(&[
+        (link, PathBuf::from("/tmp/build")),
+        (readonly, PathBuf::from("/tmp/readonly")),
+    ])
+    .expect("aliases");
 
     let ran = run(
         &plan,
         r#"
+try visible test -f /tmp/readonly/marker
+try readonly put /tmp/readonly/new
 try allowed put /tmp/build/allowed
 try denied put /tmp/build/.state/new
 try direct put "$WORKSPACE/.state/new"
@@ -701,7 +719,13 @@ try direct put "$WORKSPACE/.state/new"
 
     assert_eq!(
         results(&ran),
-        ["allowed=0", "denied=1", "direct=1"],
+        [
+            "visible=0",
+            "readonly=1",
+            "allowed=0",
+            "denied=1",
+            "direct=1"
+        ],
         "{}",
         ran.stderr
     );

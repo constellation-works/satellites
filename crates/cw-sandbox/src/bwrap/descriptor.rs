@@ -79,13 +79,17 @@ pub(super) fn inherit(command: &mut Command, sources: &[Source]) {
     if sources.is_empty() {
         return;
     }
-    let held: Vec<Source> = sources.to_vec();
+    // Resolve caller-provided AsFd implementations before fork. Keep
+    // each owner in the hook alongside the number used in the child.
+    let held: Vec<_> = sources
+        .iter()
+        .map(|source| (Arc::clone(source), source.as_fd().as_raw_fd()))
+        .collect();
     // SAFETY: the hook calls only `fcntl`, which is async-signal-safe, on
     // descriptors the closure keeps open, and it allocates nothing.
     unsafe {
         command.pre_exec(move || {
-            for source in &held {
-                let fd = source.as_fd().as_raw_fd();
+            for &(_, fd) in &held {
                 let flags = libc::fcntl(fd, libc::F_GETFD);
                 if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
                     return Err(io::Error::last_os_error());

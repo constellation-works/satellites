@@ -13,8 +13,8 @@
 //! 1. [`Plan::host_readonly`], then [`Plan::git_metadata`] for a linked
 //!    worktree under `/tmp`.
 //! 2. [`Plan::restore_scratch`], before any writable bind.
-//! 3. Its own writable binds, with [`Plan::raw`]. A deny written by the
-//!    next clause still covers them.
+//! 3. Its own `--bind PATH PATH` entries, with [`Plan::raw`]. The next
+//!    clause accounts for these writable roots when applying denies.
 //! 4. [`Plan::rules`]: the writable binds, then the denies and the narrow
 //!    re-allows in rule order.
 //! 5. [`Plan::alias`], for a directory shown a second time.

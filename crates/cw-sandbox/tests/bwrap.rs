@@ -224,6 +224,29 @@ fn a_candidate_wrapper_this_user_could_replace_is_refused() {
     fs::write(&candidate, b"#!/bin/sh\n").expect("a candidate");
     fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).expect("executable");
 
+    let link = root.join("linked-wrapper");
+    let ancestor = root.join("linked-dir");
+    symlink(&candidate, &link).expect("link to candidate");
+    symlink(&root, &ancestor).expect("link to parent");
+    for path in [
+        PathBuf::from("bwrap"),
+        link,
+        ancestor.join("bwrap"),
+        root.join("../bwrap"),
+    ] {
+        let untrusted = Wrapper::Candidate(path);
+        let check = untrusted.verified();
+        assert!(matches!(check, Err(Error::Untrusted { .. })), "{check:?}");
+        #[cfg(target_os = "linux")]
+        {
+            let plan = Plan::empty_root(untrusted, false);
+            let command = plan.confine("/bin/true", std::iter::empty::<&str>());
+            assert!(
+                matches!(command, Err(Error::Untrusted { .. })),
+                "{command:?}"
+            );
+        }
+    }
     let wrapper = Wrapper::Candidate(candidate.clone());
     let verified = wrapper.verified();
 
@@ -405,7 +428,7 @@ fn preparing_grants_creates_what_is_absent_inside_the_root_and_nothing_outside()
     let again = prepare_write_grants(&modify, &workspace).expect("prepare them again");
 
     assert_eq!(prepared.created, std::slice::from_ref(&cache));
-    let mode = |path: &Path| fs::metadata(path).expect("inspect").permissions().mode() & 0o777;
+    let mode = |path: &Path| fs::metadata(path).expect("inspect").permissions().mode() & 0o7777;
     assert_eq!(mode(&cache), 0o700);
     assert_eq!(mode(&workspace.join(".state/deep")), 0o700);
     assert_eq!(prepared.unsatisfied.len(), 1);
@@ -469,6 +492,8 @@ fn refuse_mode_refuses_a_deny_no_mount_can_hold() {
         (subtree(&workspace.join("secrets")), "does not exist"),
         (format!("{}/**/.env", workspace.display()), "wildcard"),
         (format!("{}/*.env", outside.display()), "dangling link"),
+        (exact(&outside.join("dangling.env")), "dangling link"),
+        (subtree(&outside.join("dangling.env")), "dangling link"),
     ] {
         let modify = [subtree(&workspace), deny(&denied)];
         let (error, plan) = refused(&modify, Unmountable::Refuse);
@@ -845,14 +870,14 @@ fn an_alias_repeats_the_plans_mounts_beneath_it() {
     let mut plan = Plan::render_only();
     plan.raw([
         "--bind",
-        "/home/user",
-        "/home/user",
+        "/cw-golden/user",
+        "/cw-golden/user",
         "--bind",
-        "/home/user/workspace",
-        "/home/user/workspace",
+        "/cw-golden/user/workspace",
+        "/cw-golden/user/workspace",
         "--ro-bind",
-        "/home/user/workspace/.state",
-        "/home/user/workspace/.state",
+        "/cw-golden/user/workspace/.state",
+        "/cw-golden/user/workspace/.state",
         "--ro-bind",
         "/opt/tools",
         "/opt/tools",
@@ -863,7 +888,7 @@ fn an_alias_repeats_the_plans_mounts_beneath_it() {
     let before = plan.args().len();
 
     plan.alias(&[(
-        PathBuf::from("/home/user/workspace"),
+        PathBuf::from("/cw-golden/user/workspace"),
         PathBuf::from("/build"),
     )])
     .expect("alias");
@@ -874,17 +899,17 @@ fn an_alias_repeats_the_plans_mounts_beneath_it() {
             "--dir",
             "/build",
             "--bind",
-            "/home/user/workspace",
+            "/cw-golden/user/workspace",
             "/build",
             // The bind of a parent, cut down to the aliased directory.
             "--bind",
-            "/home/user/workspace",
+            "/cw-golden/user/workspace",
             "/build",
             "--bind",
-            "/home/user/workspace",
-            "/build",
+            "/cw-golden/user/workspace",
+            "/build/",
             "--ro-bind",
-            "/home/user/workspace/.state",
+            "/cw-golden/user/workspace/.state",
             "/build/.state",
         ]
     );
@@ -1153,4 +1178,139 @@ fn a_mount_table_shows_where_else_a_path_is_reachable() {
     assert_eq!(unseen.expect("no table, nothing to inspect"), None);
     let absent = table(&[holder]).alias(&root.join("absent"));
     assert!(matches!(absent, Err(Error::Mask { .. })), "{absent:?}");
+}
+
+#[test]
+fn deny_overlap_uses_the_same_physical_path_as_the_grant() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    let link = root.join("linked");
+    let secret = workspace.join("app/.env");
+    let sibling = workspace.join("app/log");
+    fs::create_dir_all(workspace.join("app")).expect("workspace");
+    fs::write(&secret, b"").expect("protected file");
+    fs::write(&sibling, b"").expect("other file");
+    symlink(&workspace, &link).expect("workspace link");
+    let wildcard = format!("{}/**/.env", link.display());
+    for (allow, denied) in [
+        (subtree(&workspace), exact(&link.join("absent"))),
+        (subtree(&link), subtree(&link.join("missing"))),
+        (subtree(&workspace), wildcard.clone()),
+        (exact(&secret), wildcard.clone()),
+    ] {
+        let modify = [allow, deny(&denied)];
+        let (error, plan) = refused(&modify, Unmountable::Refuse);
+        assert!(matches!(error, Error::Deny { .. }), "{error:?}");
+        assert_eq!(plan.args(), START);
+        let (guarded, _) = mounted(&modify, Unmountable::Defer);
+        let name = exact(&secret);
+        assert_eq!(
+            guarded
+                .args()
+                .windows(3)
+                .any(|args| args == ["--ro-bind", &name, &name]),
+            denied == wildcard,
+        );
+    }
+    let (plan, _) = mounted(&[exact(&sibling), deny(&wildcard)], Unmountable::Refuse);
+    assert_eq!(added(&plan)[1], exact(&sibling));
+}
+
+#[test]
+fn aliases_use_physical_sources_and_never_grant_extra_writes() {
+    let (_dir, root) = root();
+    let host = root.join("host");
+    let link = root.join("link");
+    let state = host.join("state");
+    fs::create_dir_all(&state).expect("state");
+    symlink(&host, &link).expect("host link");
+    let pairs = [(link, PathBuf::from("/view"))];
+    let mut readonly = Plan::empty_root(Wrapper::Host, false);
+    let before = readonly.args().len();
+    readonly.alias(&pairs).expect("alias");
+    assert_eq!(
+        readonly.args()[before..],
+        ["--dir", "/view", "--ro-bind", &exact(&host), "/view"]
+    );
+    let sentinel = root.join("sentinel");
+    fs::create_dir(&sentinel).expect("mask stand-in");
+    let mask = Mask {
+        sentinel,
+        targets: vec![state.clone()],
+        files: vec![],
+    };
+    let masked = readonly.mask(&mask, &Mounts::parse(b""));
+    assert!(matches!(masked, Err(Error::Mask { .. })), "{masked:?}");
+    let hidden = readonly.hide(std::slice::from_ref(&state), &[], &Mounts::parse(b""));
+    assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
+
+    let (mut plan, _) = mounted(
+        &[subtree(&host), deny(&subtree(&state))],
+        Unmountable::Refuse,
+    );
+    let before = plan.args().len();
+    plan.alias(&pairs).expect("alias");
+    assert_eq!(
+        plan.args()[before..],
+        [
+            "--dir",
+            "/view",
+            "--bind",
+            &exact(&host),
+            "/view",
+            "--bind",
+            &exact(&host),
+            "/view/",
+            "--ro-bind",
+            &exact(&state),
+            "/view/state",
+        ]
+    );
+    plan.alias(&[(state, PathBuf::from("/readonly"))])
+        .expect("nested alias");
+    assert!(plan.args().ends_with(&[
+        "--ro-bind".into(),
+        exact(&host.join("state")),
+        "/readonly/".into()
+    ]));
+}
+
+#[test]
+fn rules_cover_an_earlier_writable_identity_bind() {
+    let (_dir, root) = root();
+    let cache = root.join("cache");
+    let link = root.join("link");
+    let parent = cache.join("nested");
+    let key = parent.join("key");
+    fs::create_dir_all(&parent).expect("cache");
+    fs::write(&key, b"").expect("key");
+    symlink(&cache, &link).expect("cache link");
+    for grant in [&cache, &link] {
+        let mut plan = Plan::render_only();
+        plan.raw(["--bind".to_owned(), exact(grant), exact(grant)]);
+        let before = plan.args().to_vec();
+        for denied in [
+            exact(&parent.join("absent")),
+            format!("{}/*.env", parent.display()),
+        ] {
+            let modify = [deny(&denied)];
+            let rules = Rules::expand(&modify, None).expect("rules");
+            let refusal = plan.rules(&rules, Unmountable::Refuse);
+            assert!(matches!(refusal, Err(Error::Deny { .. })), "{refusal:?}");
+            assert_eq!(plan.args(), before);
+            plan.rules(&rules, Unmountable::Defer).expect("guarded");
+            assert_eq!(plan.args(), before);
+        }
+        let modify = [deny(&exact(&key))];
+        let rules = Rules::expand(&modify, None).expect("rules");
+        plan.rules(&rules, Unmountable::Refuse).expect("mounted");
+        assert!(plan.args().ends_with(&[
+            "--bind".into(),
+            exact(&parent),
+            exact(&parent),
+            "--ro-bind".into(),
+            exact(&key),
+            exact(&key),
+        ]));
+    }
 }

@@ -7,7 +7,6 @@
 //! disagree, and creating a granted path grants nothing the list did not.
 
 use std::fmt;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use super::descriptor::open;
@@ -186,20 +185,7 @@ fn ensure_anchor(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> Re
     }
 
     if let Some(parent) = grant.anchor.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|error| Error::io("create the parent of write grant anchor", parent, error))?;
-        let canonical = parent.canonicalize().map_err(|error| {
-            refused(
-                grant,
-                format!(
-                    "has a parent that must resolve inside `{}`: {error}",
-                    root.display()
-                ),
-            )
-        })?;
+        let canonical = crate::path::create_write_root(parent)?;
         if !canonical.starts_with(root) {
             return Err(refused(
                 grant,

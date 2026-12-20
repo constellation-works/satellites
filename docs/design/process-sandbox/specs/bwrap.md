@@ -66,7 +66,7 @@ impl Plan {
     pub fn evidence(&self) -> &[Evidence];
     /// `<wrapper> <options> -- <program> <args>`, with an empty environment.
     pub fn confine(&self, program, args) -> Result<Command, Error>;
-    /// The caller's own options, unread.
+    /// The caller's trusted options, appended verbatim.
     pub fn raw(&mut self, args);
     pub fn chdir(&mut self, cwd: &Path) -> Result<(), Error>;
     pub fn git_metadata(&mut self, cwd: &Path) -> Result<(), Error>;
@@ -107,11 +107,11 @@ The module's own documentation gives the order a caller writes the clauses in.
 
 ## 4. Guarantees
 
-1. **A trusted wrapper.** `/usr/bin/bwrap` is run by its path. A candidate the caller adds must be a regular executable file, not setuid or setgid, owned by root and not writable by group or others, and so must every directory above it; a symbolic link at any level is refused, not followed. The check runs when the command is built, so a candidate replaced since the probe is refused (`wrapper.rs:88–115`, `spawn.rs:63–66`). `PATH` is never read.
-2. **A read-only host with its own `/tmp`, `/dev` and `/proc`.** `host_readonly` binds each top-level entry of `/` read-only, keeps a symbolic link in `/` as a link, and seals the root. `/` must be owned by root and not writable by group or others, and so must each link in it. Every namespace but the network's is new, the child has a new session, and it dies with its parent (`root.rs`).
-3. **The caller's order.** Each clause appends where the plan ends. A clause that returns an error appends nothing.
+1. **A trusted wrapper.** `/usr/bin/bwrap` is run by its path. A candidate the caller adds must be a regular executable file, not setuid or setgid, owned by root and not writable by group or others, and so must every directory above it; a symbolic link at any level is refused, not followed. The probe checks a candidate before executing it. Command construction checks the same trust predicate again (`wrapper.rs:88–115`, `spawn.rs:63–66`). `PATH` is never read.
+2. **A read-only host with its own `/tmp`, `/dev` and `/proc`.** `host_readonly` binds each top-level entry of `/` read-only, keeps a symbolic link in `/` as a link, and seals the root. `/` must be owned by root and not writable by group or others, and each link in it must be root-owned. Link mode bits are ignored. Every namespace but the network's is new, the child has a new session, and it dies with its parent (`root.rs`).
+3. **The caller's order.** Each clause appends where the plan ends. A clause that returns an error appends nothing. An alias resolves its host path, inherits the last covering bind or defaults to read-only, then repeats the applicable mounts in order.
 4. **A deny inside an allow holds.** The rule clause writes the writable binds first, then, in rule order, a read-only bind for each deny and a writable bind for each narrow re-allow beneath one. A positive rule above a deny, or equal to it, cannot undo it, and a re-allow that a later deny covers is not bound (`argv.rs:202–260`).
-5. **What holds a deny is a mount point.** Each writable directory above a path a deny mounts is bound onto itself, so it cannot be renamed aside with the deny in it (`argv.rs:189`). `restore_scratch` does the same, read-only, for the directories under `/tmp` that Bubblewrap would otherwise create writable on the private `/tmp` (`argv.rs:167`).
+5. **What holds a deny is a mount point.** Each writable directory above a path a deny mounts, including one under an earlier `--bind PATH PATH`, is bound onto itself, so it cannot be renamed aside with the deny in it (`argv.rs:189`). `restore_scratch` does the same, read-only, for the directories under `/tmp` that Bubblewrap would otherwise create writable on the private `/tmp` (`argv.rs:167`).
 6. **A deny no mount can hold is refused, or handed to the caller.** Under `Unmountable::Refuse` the clause refuses a deny that can name a path under a writable mount and has no path to mount, or is a wildcard other than a trailing `/**`; and a deny that matches a dangling link, wherever it is. A deny that names nothing under a writable mount needs no mount, and an absent one is not an error. Under `Unmountable::Defer` nothing is refused: what exists is mounted, and `Rules::expansion` is the list of matches the mounts were made from, for a caller that expands again after the child ends and compares (`argv.rs:207–233`, `:309–323`).
 7. **A scoped rule keeps its place.** A rule the caller lists in a `WriteScope` must have its literal part at its own physical path under the scope's root, and so must each path it mounts. A link that redirects either refuses the plan. A rule outside the scope, and every deny, is mounted where it resolves (`rules.rs`).
 8. **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when the child would still reach the path: through a bind the plan makes from it to another place, or through another mount of its filesystem in the mount table, confirmed by device and inode. `hide` also refuses when the plan binds a path onto itself inside the hidden one, which hiding would take away (`mask.rs`, `credentials.rs:126–142`).
@@ -122,7 +122,9 @@ The module's own documentation gives the order a caller writes the clauses in.
 
 ## 5. What it does not promise
 
-- **`raw` is unread.** A caller's option can bind anything writable, and one placed after a deny covers it.
+- **Raw options require trust.** The plan scans triples beginning with literal `--bind` or `--ro-bind`. Values spelled like flags can match. The scan does not interpret `--dev-bind`, optional binds or descriptor binds. Use physical paths for raw mounts, especially when masking or hiding. A later mount can cover a deny.
+- **The wrapper is checked by path.** Neither the probe nor `confine` pins the binary. Keep its path trusted through spawn. A replacement satisfying the same predicate passes.
+- **An empty root starts writable.** To seal it, append `--remount-ro /` after adding the mounts.
 - **Reads are not restricted.** Over `host_readonly` the child reads everything the user can, except what `mask` or `hide` covers. `empty_root` shows only what the caller binds.
 - **The host's wrapper is trusted by its path.** `/usr/bin/bwrap` gets no ownership check: a host whose `/usr/bin` an attacker can write is not one this module defends.
 - **The network is the host's** unless the plan starts from `empty_root` without `share_net`.
@@ -142,12 +144,12 @@ Tests named here are in `crates/cw-sandbox/tests/`: `bwrap.rs` holds the argumen
 - **Descriptors.** With the path replaced after the plan was written, the child writes the object that was opened, for `bind_by_descriptor` and for `pin`; a path that has become a link, or lies behind one, is refused by `pin` (`a_descriptor_mount_is_the_object_that_was_opened`, `a_pinned_mount_is_what_was_checked_and_a_link_is_refused`).
 - **Hiding.** A masked directory shows the stand-in and a masked file reads empty; a hidden directory is empty and what the child writes there never reaches the host (`a_mask_shows_the_stand_in_and_an_empty_file`, `a_hidden_directory_is_empty_and_what_is_written_there_stays_inside`). The refusals are in `bwrap.rs`, `a_mask_the_child_could_get_around_is_refused`.
 
-**How the tests are held.** The enforcement tests skip, with a `SKIP:` line, on a host where the probe does not answer `Applied`. The Linux CI job installs Bubblewrap and sets `CW_SANDBOX_REQUIRE_BWRAP=1`, which makes that skip a failure. The argument tests start from `render_only`, so the expected options are the same on Linux and macOS.
+**How the tests are held.** The enforcement tests skip, with a `SKIP:` line, on a host where the probe does not answer `Applied`. The Linux CI job verifies the runner’s preinstalled Bubblewrap and sets `CW_SANDBOX_REQUIRE_BWRAP=1`, which makes that skip a failure. The argument tests start from `render_only`, so the expected options are the same on Linux and macOS.
 
 **Differences from the design's sketch.**
 
 - **The rules are expanded first, then mounted.** The sketch gave `plan.rules` the rule list. `Rules::expand` walks the filesystem once and `restore_scratch` and `rules` both read its result, so the two clauses and what the caller compares afterwards cannot come from different walks. The mode the sketch called `Report` is `Defer`.
-- **The caller's own binds are `raw`.** The sketch had `bind_writable`. A bind is three words and the module has nothing to check in them.
+- **The caller's own binds are `raw`.** The sketch had `bind_writable`. The rule clause counts earlier writable identity binds when selecting anchors and checking overlap.
 - **Two clauses hide.** The sketch had one `mask`. Orbit has two shapes, a stand-in directory over a home location and an empty filesystem over a credential path, with different refusals, and both moved.
 - **`confine` builds the command**, as in the Seatbelt module and for the same reason. The command owns the open mount sources, so there is no guard to hold.
 
@@ -160,4 +162,4 @@ Tests named here are in `crates/cw-sandbox/tests/`: `bwrap.rs` holds the argumen
 - **Nothing is cached.** Orbit remembers a settled probe for the process. The crate holds no global state; a caller keeps the answer.
 - **A mount source is any open descriptor.** Orbit's authority is an `Arc<File>`. The crate takes `Arc<dyn AsFd + Send + Sync>`, so a caller that opened the directory with another library passes what it holds.
 - **`Unmountable` replaces a flag.** Orbit's compiler takes `managed_worktree: bool` and builds the post-run guard itself. The crate takes the mode and returns the expansion; the guard stays in Orbit.
-- **An alias of the bound directory itself has no trailing slash.** Orbit joins an empty remainder onto the alias path, which writes `/alias/`. Bubblewrap reads both the same.
+- **An exact alias replay retains the trailing slash.** Joining an empty remainder writes `/alias/`, preserving the original argument spelling.
