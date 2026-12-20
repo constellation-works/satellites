@@ -42,7 +42,7 @@ pub(super) fn probe(candidate: Option<&Path>, identity: Option<(u32, u32)>) -> P
         detail,
     };
     let args = match root::host_readonly() {
-        Ok(args) => args,
+        Ok((args, _)) => args,
         Err(error) => return failed(format!("the trial could not be written: {error}")),
     };
     let mut trial = command(wrapper.path(), identity);
