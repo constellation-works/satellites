@@ -200,6 +200,16 @@ pub enum Error {
         /// What could not be established.
         reason: &'static str,
     },
+    /// A broker's worker limits cannot serve connections.
+    #[error("invalid broker limits (in_flight {in_flight}, queued {queued}): {reason}")]
+    Limits {
+        /// The calls requested to run at once.
+        in_flight: usize,
+        /// The connections requested to wait while all workers are busy.
+        queued: usize,
+        /// Why the limits were refused.
+        reason: &'static str,
+    },
     /// A write rule listed in a scope does not keep its physical path: a
     /// link redirects it, it is not spelled as the filesystem resolves it,
     /// or it lies outside the scope's root.
@@ -362,6 +372,7 @@ impl Error {
             | Self::Parent { .. }
             | Self::SocketPath { .. }
             | Self::Anchor { .. }
+            | Self::Limits { .. }
             | Self::Scope { .. }
             | Self::NotText { .. }
             | Self::Wrapper { .. }

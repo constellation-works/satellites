@@ -320,9 +320,9 @@ The broker's:
   carries one exchange.
 - **Waiting is bounded.** Every socket read and write has a timeout. The request
   deadline starts when a worker takes the connection, not when it was queued. At
-  most `Limits::in_flight` calls run and `Limits::queued` wait; the next
-  authenticated peer is answered with the handler's bytes for `Refusal::Busy`
-  without its request being read.
+  most `Limits::in_flight` calls run (at least 1) and `Limits::queued` wait
+  (their sum must not overflow `usize`); the next authenticated peer is answered
+  with the handler's bytes for `Refusal::Busy` without its request being read.
 - **A handler that panics costs one connection.** A panic that unwinds out of
   `Handler::call`, `Handler::refusal` or `Handler::closed` stays on the connection
   it happened on, on a worker and on the accept thread alike. That peer sees a
@@ -462,9 +462,9 @@ The broker's:
 
 `Error::kind()` classifies every failure with `cw_base::Kind`: `Io` for a failed
 filesystem or kernel call, `Refused` for a right the kernel cannot hold, a rule that
-does not translate and a path that cannot be used as asked, and `Internal` for a
-state the crate should not reach. `Display` is this crate's sentence; the
-operating-system cause is on `source()`.
+does not translate, a path that cannot be used as asked and broker limits that
+cannot serve, and `Internal` for a state the crate should not reach. `Display` is
+this crate's sentence; the operating-system cause is on `source()`.
 
 ## Platforms
 
