@@ -1,5 +1,6 @@
 """Offline regression tests for redact-bench cache validation and CredData retry."""
 
+import json
 import os
 import subprocess
 import sys
@@ -15,15 +16,37 @@ if str(HERE) not in sys.path:
 
 import bench
 
-GIT_ENV = {
-    **os.environ,
-    "GIT_AUTHOR_NAME": "Fixture",
-    "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-    "GIT_COMMITTER_NAME": "Fixture",
-    "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
-    "GIT_CONFIG_GLOBAL": "/dev/null",
-    "GIT_CONFIG_NOSYSTEM": "1",
-}
+def fixture_env(home, gitconfig, tmpdir, ceiling):
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_")
+        and not key.startswith("XDG_")
+        and key not in {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "TMPDIR", "TEMP", "TMP"}
+    }
+    env.update(
+        {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "XDG_STATE_HOME": str(home / ".local" / "state"),
+            "TMPDIR": str(tmpdir),
+            "TEMP": str(tmpdir),
+            "TMP": str(tmpdir),
+            "GIT_AUTHOR_NAME": "Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_NAME": "Fixture",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            "GIT_CONFIG_GLOBAL": str(gitconfig),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ATTR_NOSYSTEM": "1",
+            "GIT_TEMPLATE_DIR": "",
+            "GIT_CEILING_DIRECTORIES": str(ceiling),
+        }
+    )
+    return env
 
 DOWNLOADER = textwrap.dedent(
     """\
@@ -63,25 +86,36 @@ DOWNLOADER = textwrap.dedent(
 )
 
 
-def init_fixture_repo(root, files):
+def init_fixture_repo(root, files, env):
     root.mkdir(parents=True)
-    subprocess.run(["git", "init", "--quiet", root], check=True, env=GIT_ENV)
+    subprocess.run(["git", "init", "--quiet", root], check=True, env=env)
     for rel, content in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=root, check=True, env=GIT_ENV)
-    subprocess.run(["git", "commit", "--quiet", "-m", "fixture"], cwd=root, check=True, env=GIT_ENV)
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=GIT_ENV).decode().strip()
+    subprocess.run(["git", "add", "."], cwd=root, check=True, env=env)
+    subprocess.run(["git", "commit", "--quiet", "-m", "fixture"], cwd=root, check=True, env=env)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env).decode().strip()
 
 
 class CredDataRetryTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
-        self.repo = Path(self.tempdir.name)
+        self.temp_root = Path(self.tempdir.name).resolve()
+        self.repo = self.temp_root / "repo"
         self.cache = self.repo / ".orbit" / "tmp" / "redact-bench"
         self.cache.mkdir(parents=True)
+        self.home = self.temp_root / "home"
+        self.home.mkdir()
+        self.tmp = self.temp_root / "tmp"
+        self.tmp.mkdir()
+        self.gitconfig = self.home / ".gitconfig"
+        self.gitconfig.write_text("", encoding="utf-8")
+        self.env = fixture_env(self.home, self.gitconfig, self.tmp, self.temp_root)
+        env_patch = mock.patch.dict(os.environ, self.env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         for attr, value in (("REPO", self.repo), ("CACHE", self.cache)):
             patch = mock.patch.object(bench, attr, value)
             patch.start()
@@ -96,6 +130,7 @@ class CredDataRetryTests(unittest.TestCase):
                 "README.md": "pinned readme\n",
                 "meta/repo-bad.csv": "Id,FilePath\n1,data/repo-bad.txt\n",
             },
+            self.env,
         )
         root = self.cache / f"creddata-{commit}"
         staging.rename(root)
@@ -137,7 +172,7 @@ class CredDataRetryTests(unittest.TestCase):
         )
         self.assertEqual(
             subprocess.check_output(
-                ["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, env=GIT_ENV
+                ["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, env=self.env
             ),
             b"",
         )
@@ -220,7 +255,12 @@ class CredDataRetryTests(unittest.TestCase):
     def test_retry_rejects_staged_metadata_deletion(self):
         root, _ = self.make_creddata()
         (root / "meta" / "repo-bad.csv").rename(root / "meta" / "repo-bad.csv.bak")
-        subprocess.run(["git", "rm", "--cached", "--quiet", "meta/repo-bad.csv"], cwd=root, check=True, env=GIT_ENV)
+        subprocess.run(
+            ["git", "rm", "--cached", "--quiet", "meta/repo-bad.csv"],
+            cwd=root,
+            check=True,
+            env=self.env,
+        )
 
         with self.assertRaisesRegex(ValueError, "tracked files changed"):
             bench.creddata()
@@ -252,7 +292,7 @@ class CredDataRetryTests(unittest.TestCase):
 
     def test_retry_rejects_modified_other_checkout(self):
         other = self.cache / "orbit-staging"
-        commit = init_fixture_repo(other, {"meta/repo-bad.csv": "a,b\n"})
+        commit = init_fixture_repo(other, {"meta/repo-bad.csv": "a,b\n"}, self.env)
         target = self.cache / f"orbit-{commit}"
         other.rename(target)
         (target / "meta" / "repo-bad.csv").rename(target / "meta" / "repo-bad.csv.bak")
@@ -288,6 +328,7 @@ class CredDataRetryTests(unittest.TestCase):
                 "download_data.py": downloader,
                 "meta/nested dir/repo bad.csv": "Id,FilePath\n1,data/a.txt\n",
             },
+            self.env,
         )
         root = self.cache / f"creddata-{commit}"
         staging.rename(root)
@@ -343,6 +384,132 @@ class CredDataRetryTests(unittest.TestCase):
 
         self.assertTrue((root / "meta").is_symlink())
         self.assertEqual(list(self.cache.glob("creddata-incomplete-*")), [])
+
+    def test_retry_downloader_receives_fixture_git_and_home_env(self):
+        downloader = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            root = Path.cwd()
+            first = not (root / "seen-env-1.json").exists()
+            record = root / ("seen-env-1.json" if first else "seen-env-2.json")
+            record.write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+            if first:
+                meta = root / "meta" / "repo-bad.csv"
+                os.rename(meta, meta.with_name(f"{meta.name}.bak"))
+                sys.exit(17)
+            """
+        )
+        root, _ = self.make_creddata(downloader=downloader)
+
+        with self.assertRaisesRegex(RuntimeError, "exited 17"):
+            bench.creddata()
+        self.assertEqual(bench.creddata(), root)
+
+        expected = {
+            "HOME": str(self.home),
+            "USERPROFILE": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "TMPDIR": str(self.tmp),
+            "GIT_CONFIG_GLOBAL": str(self.gitconfig),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ATTR_NOSYSTEM": "1",
+            "GIT_TEMPLATE_DIR": "",
+            "GIT_CEILING_DIRECTORIES": str(self.temp_root),
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": "url.https://github.com/hidaxia/JApiDocs.git.insteadOf",
+            "GIT_CONFIG_VALUE_1": "https://github.com/YeDaxia/JApiDocs",
+        }
+        forbidden = (
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_ATTR_SOURCE",
+            "GIT_CONFIG_KEY_2",
+            "GIT_CONFIG_VALUE_2",
+        )
+        for name in ("seen-env-1.json", "seen-env-2.json"):
+            seen = json.loads((root / name).read_text(encoding="utf-8"))
+            for key, value in expected.items():
+                self.assertEqual(seen.get(key), value, f"{name}: {key}")
+            for key in forbidden:
+                self.assertNotIn(key, seen, f"{name}: {key}")
+
+    def test_retry_ignores_caller_git_and_home_config(self):
+        caller_dir = self.tmp / "caller"
+        caller_home = caller_dir / "home"
+        caller_xdg = caller_dir / "xdg"
+        (caller_xdg / "git").mkdir(parents=True)
+        caller_home.mkdir(parents=True)
+        attrs = caller_home / "gitattributes"
+        attrs.write_text("*.csv working-tree-encoding=UTF-16LE\n", encoding="utf-8")
+        caller_gitconfig = caller_home / ".gitconfig"
+        caller_gitconfig.write_text(f"[core]\n\tattributesFile = {attrs.as_posix()}\n", encoding="utf-8")
+        caller_system = caller_dir / "system-gitconfig"
+        caller_system.write_text("[broken\n", encoding="utf-8")
+        (caller_xdg / "git" / "config").write_text("[broken\n", encoding="utf-8")
+        (caller_xdg / "git" / "attributes").write_text("*.csv working-tree-encoding=UTF-16LE\n", encoding="utf-8")
+
+        def snapshot():
+            return {
+                path.relative_to(caller_dir).as_posix(): path.read_bytes()
+                for path in caller_dir.rglob("*")
+                if path.is_file()
+            }
+
+        before = snapshot()
+        base_env = {
+            key: value
+            for key, value in self.env.items()
+            if not key.startswith("GIT_") and not key.startswith("XDG_") and key != "HOME"
+        }
+        base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        cases = (
+            ("home_gitconfig_attributes", {"HOME": str(caller_home)}),
+            (
+                "explicit_env_and_poison_configs",
+                {
+                    "HOME": str(caller_home),
+                    "XDG_CONFIG_HOME": str(caller_xdg),
+                    "GIT_CONFIG_GLOBAL": str(caller_gitconfig),
+                    "GIT_CONFIG_SYSTEM": str(caller_system),
+                    "GIT_CONFIG_NOSYSTEM": "0",
+                    "GIT_ATTR_NOSYSTEM": "0",
+                    "GIT_ATTR_SOURCE": str(attrs),
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "core.attributesFile",
+                    "GIT_CONFIG_VALUE_0": str(attrs),
+                    "GIT_CONFIG_KEY_2": "core.attributesFile",
+                    "GIT_CONFIG_VALUE_2": str(attrs),
+                    "GIT_CONFIG_PARAMETERS": f"'core.attributesFile={attrs.as_posix()}'",
+                },
+            ),
+        )
+        targets = (
+            "test_bench.CredDataRetryTests.test_retry_recovers_metadata_rename_and_preserves_diagnostics",
+            "test_bench.CredDataRetryTests.test_retry_downloader_receives_fixture_git_and_home_env",
+        )
+        for label, overrides in cases:
+            with self.subTest(case=label):
+                result = subprocess.run(
+                    [sys.executable, "-m", "unittest", *targets],
+                    cwd=HERE,
+                    env={**base_env, **overrides},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    f"{label} failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+                )
+                self.assertNotIn("UTF-16LE", result.stderr)
+                self.assertNotIn("bad config line", result.stderr)
+                self.assertEqual(snapshot(), before)
 
 
 if __name__ == "__main__":
