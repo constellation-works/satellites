@@ -37,8 +37,9 @@ pub struct Boundary {
     /// and each of their allowed children is granted in its own right: the
     /// ancestors themselves therefore stop being listable. Naming a file in
     /// [`Self::read`] that sits inside a denied directory grants that one
-    /// file and nothing else beside it; naming a directory there re-allows
-    /// that tree, and a [`Self::write`] root beneath it is read-write.
+    /// file and nothing else beside it. Naming a directory there re-allows
+    /// that tree subject to nested denies and [`Self::read_exclusions`].
+    /// See [`Self::write`] for when a write root keeps read access.
     pub read_denies: Vec<PathBuf>,
     /// Absolute glob rules, in the [`rule`] grammar, naming paths beneath
     /// [`Self::read`], [`Self::write`], [`Self::write_files`] or a carved
@@ -70,10 +71,13 @@ pub struct Boundary {
     /// rights: it stays writable, and neither it nor a name created inside
     /// it afterwards is readable. A root inside one of them is granted write
     /// rights only, so the write never reopens what the read restriction
-    /// withholds. The one exception is a root at or beneath a [`Self::read`]
-    /// entry that itself sits strictly inside a read deny: the boundary
-    /// already re-allowed reading that tree, so the root is read-write. A
-    /// root with no overlap is granted whole.
+    /// withholds. A [`Self::read`] entry strictly inside a deny can restore
+    /// read access to a write root at or beneath that entry. The write root
+    /// stays write-only if a deny intervenes between the entry and the root,
+    /// a deny or exclusion lies at or below the root, or an exclusion covers
+    /// the root. A read entry inside a nested deny can itself restore access
+    /// under the same conditions. [`Notice::WriteReadCarved`] reports when
+    /// read rights are withheld. A root with no overlap is granted whole.
     pub write: Vec<PathBuf>,
     /// Single files the child may modify, named one by one so the grant
     /// never reaches their parent directory. Unlike [`Self::write`], an
@@ -83,8 +87,9 @@ pub struct Boundary {
     /// otherwise hand the child a writable grant on whatever it points at.
     ///
     /// A file at or inside a read deny or read exclusion is still writable
-    /// and is not readable, unless a [`Self::read`] entry re-allows it as
-    /// described under [`Self::write`].
+    /// but remains write-only unless a [`Self::read`] entry re-allows it
+    /// under the conditions in [`Self::write`]. An intervening deny or a
+    /// covering exclusion prevents that entry from restoring read access.
     pub write_files: Vec<PathBuf>,
 }
 
@@ -125,8 +130,9 @@ impl Boundary {
             &mut notices,
         )?;
         // A read root strictly inside a read deny is the boundary re-allowing
-        // that one tree or file. A write root beneath one keeps its read;
-        // every other write root inside a restriction is write-only.
+        // that one tree or file. Keep these candidates for the carve step.
+        // An intervening deny, a covering exclusion or a restriction at or
+        // below the write root prevents a candidate from restoring read.
         let reallowed: BTreeSet<PathBuf> = self
             .read
             .iter()
