@@ -383,12 +383,15 @@ class LingerWaitTest(unittest.TestCase):
         ):
             self.wait([False, False], [None], [10.0])
 
-    def run_generated_leader(self, script_path, *, popen, monotonic, sleep, stdout=None):
+    def run_generated_leader(
+        self, script_path, *, popen, monotonic, sleep, stdout=None, stderr=None
+    ):
         fake_subprocess = SimpleNamespace(Popen=popen)
         fake_time = SimpleNamespace(monotonic=monotonic, sleep=sleep)
         fake_sys = SimpleNamespace(
             executable=sys.executable,
             stdout=stdout if stdout is not None else io.StringIO(),
+            stderr=stderr if stderr is not None else io.StringIO(),
         )
         with patch.dict(
             sys.modules,
@@ -436,6 +439,7 @@ class LingerWaitTest(unittest.TestCase):
         def fake_run_cli(cmd, *, label, timeout, grace):
             self.assertEqual(cmd, [str(fixture.bin_dir / "linger-grandchild")])
             self.assertEqual(label, "gh api linger")
+            stderr = io.StringIO()
             try:
                 self.run_generated_leader(
                     leader_path,
@@ -443,9 +447,12 @@ class LingerWaitTest(unittest.TestCase):
                     monotonic=fake_monotonic,
                     sleep=fake_sleep,
                     stdout=stdout,
+                    stderr=stderr,
                 )
-            except TimeoutError as exc:
-                raise gate.GateError(f"{label} failed: {exc}") from exc
+            except SystemExit as exc:
+                self.assertEqual(exc.code, 1)
+                detail = gate._format_stderr(stderr.getvalue().encode("utf-8"))
+                raise gate.GateError(f"{label} failed with exit code {exc.code}{detail}") from exc
             self.fail("generated leader unexpectedly returned before deadline")
 
         # Exercise the test method itself even on platforms without os.waitid.
@@ -482,15 +489,20 @@ class LingerWaitTest(unittest.TestCase):
         monotonic = Mock(side_effect=AssertionError("deadline must not arm before ready pid"))
         sleep = Mock(side_effect=AssertionError("should fail immediately on exited grandchild"))
 
-        with self.assertRaisesRegex(
-            RuntimeError, "grandchild exited with status 17 before publishing its ready pid file"
-        ):
+        stderr = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx:
             self.run_generated_leader(
                 fixture.tmp / "linger-grandchild.py",
                 popen=Mock(return_value=grandchild),
                 monotonic=monotonic,
                 sleep=sleep,
+                stderr=stderr,
             )
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(
+            stderr.getvalue(),
+            "RuntimeError: grandchild exited with status 17 before publishing its ready pid file\n",
+        )
         monotonic.assert_not_called()
         sleep.assert_not_called()
 
@@ -858,29 +870,108 @@ import os, subprocess, sys, time
 {inspect.getsource(_wait_for_linger_pid_file)}
 {leader_env_block}grand_code = {grand_code!r}
 ready_pid_file = {ready_path!r}
+grand_pid_file = {str(grand_pid_file)!r}
 grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
-if ready_pid_file is not None:
-    while not os.path.exists(ready_pid_file):
-        returncode = grandchild.poll()
-        if returncode is not None:
-            if os.path.exists(ready_pid_file):
-                break
-            raise RuntimeError(
-                f"grandchild exited with status {{returncode}} before publishing its ready pid file"
-            )
-        time.sleep(0.01)
-deadline = time.monotonic() + {deadline_seconds!r}
-_wait_for_linger_pid_file(
-    lambda: os.path.exists({str(grand_pid_file)!r}),
-    grandchild.poll,
-    time.monotonic,
-    time.sleep,
-    deadline,
-)
+try:
+    if ready_pid_file is not None:
+        while not os.path.exists(ready_pid_file):
+            returncode = grandchild.poll()
+            if returncode is not None:
+                if os.path.exists(ready_pid_file):
+                    break
+                raise RuntimeError(
+                    f"grandchild exited with status {{returncode}} before publishing its ready pid file"
+                )
+            time.sleep(0.01)
+    deadline = time.monotonic() + {deadline_seconds!r}
+    _wait_for_linger_pid_file(
+        lambda: os.path.exists(grand_pid_file),
+        grandchild.poll,
+        time.monotonic,
+        time.sleep,
+        deadline,
+    )
+except (RuntimeError, TimeoutError) as exc:
+    sys.stderr.write(f"{{type(exc).__name__}}: {{exc}}\\n")
+    sys.stderr.flush()
+    raise SystemExit(1)
 sys.stdout.write('{{"ok": true}}')
 sys.stdout.flush()
 """,
         )
+
+    @_requires_waitid
+    def test_linger_failure_diagnostics_survive_long_tmp_root(self):
+        original = (self.tmp, self.bin_dir, self.home_dir)
+        long_root = self.tmp
+        while len(str(long_root)) < 200:
+            long_root = long_root / ("long-tmp-" + "x" * 40)
+        long_bin = long_root / "bin"
+        long_home = long_root / "home"
+        long_bin.mkdir(parents=True, exist_ok=True)
+        long_home.mkdir(parents=True, exist_ok=True)
+        self.tmp, self.bin_dir, self.home_dir = long_root, long_bin, long_home
+        try:
+            self.assertGreaterEqual(len(str(self.tmp)), 200)
+            grand_pid_file = self.tmp / "linger-grand.pid"
+            ready_pid_file = self.tmp / "linger-ready.pid"
+            cleanup_pid_file = self.tmp / "linger-timeout-grand.pid"
+            self.register_pid_cleanup(cleanup_pid_file, str(self.tmp))
+            deadline_grand_code = f"""
+import os, time
+def atomic_write(path, data):
+    tmp = path + '.tmp.' + str(os.getpid())
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        fh.write(data)
+        fh.flush()
+    os.replace(tmp, path)
+atomic_write({str(cleanup_pid_file)!r}, str(os.getpid()))
+time.sleep(30)
+"""
+            cases = (
+                (
+                    "exit-before-pid",
+                    dict(grand_pid_file=grand_pid_file, grand_code="raise SystemExit(17)"),
+                    "RuntimeError: grandchild exited with status 17 before publishing its pid file",
+                    False,
+                ),
+                (
+                    "exit-before-ready-pid",
+                    dict(
+                        grand_pid_file=grand_pid_file,
+                        grand_code="raise SystemExit(17)",
+                        ready_pid_file=ready_pid_file,
+                    ),
+                    "RuntimeError: grandchild exited with status 17 before publishing its ready pid file",
+                    False,
+                ),
+                (
+                    "deadline-without-pid",
+                    dict(
+                        grand_pid_file=grand_pid_file,
+                        grand_code=deadline_grand_code,
+                        deadline_seconds=0.1,
+                        ready_pid_file=cleanup_pid_file,
+                    ),
+                    "TimeoutError: grandchild did not publish its pid file",
+                    True,
+                ),
+            )
+            for name, kwargs, expected, expects_cleanup in cases:
+                with self.subTest(case=name):
+                    cmd = self.make_linger_fixture(**kwargs)
+                    with self.assertRaises(gate.GateError) as ctx:
+                        gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+                    message = str(ctx.exception)
+                    self.assertIn(expected, message)
+                    self.assertNotIn("[truncated]", message)
+                    self.assertNotIn("Traceback", message)
+                    self.assertFalse(grand_pid_file.exists())
+                    if expects_cleanup:
+                        self.assertTrue(cleanup_pid_file.exists())
+                        self.wait_gone(int(cleanup_pid_file.read_text(encoding="utf-8").strip()))
+        finally:
+            self.tmp, self.bin_dir, self.home_dir = original
 
     @_requires_waitid
     def test_linger_reports_exit_before_pid_publication(self):
@@ -1309,6 +1400,7 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
         "test_group_grace_precedes_sweep_on_exception",
         "test_large_stdin_and_early_stdin_close",
         "test_linger_accepts_pid_published_immediately_before_exit",
+        "test_linger_failure_diagnostics_survive_long_tmp_root",
         "test_linger_reports_deadline_without_pid_publication",
         "test_linger_reports_exit_before_pid_publication",
         "test_nonzero_exit_reports_check_and_truncates_stderr",
@@ -1363,7 +1455,7 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
             ]
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Ran 36 tests in ", result.stderr)
+        self.assertIn("Ran 37 tests in ", result.stderr)
         self.assertIn(f"OK (skipped={len(self.EXPECTED_SKIPPED)})", result.stderr)
         skip_lines = [line for line in result.stderr.splitlines() if line.startswith("SKIP: ")]
         self.assertEqual(len(skip_lines), len(self.EXPECTED_SKIPPED), result.stderr)
