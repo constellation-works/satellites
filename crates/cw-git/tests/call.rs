@@ -459,11 +459,21 @@ enum GuardState {
 ///
 /// A pid alone names the fixture only until its supervising owner reaps it;
 /// after that the number can name a replacement process. The guard therefore
-/// records the original process's kernel start token beside the pid and
-/// treats the fixture as present only while the pid still carries that
-/// token. A caller holding a watchdog reap proof disarms it outright.
-/// Uncaptured or unreadable identity stays indeterminate and is neither
-/// treated as disappearance nor signaled (STD-03 R17, R20, R29).
+/// records the original process's kernel start token beside the pid, and
+/// cleanup re-probes that token immediately before each numeric signal --
+/// the group signal and the leader signal separately -- so a replacement
+/// seen at either probe is not signaled by a later signal. A caller holding
+/// a watchdog reap proof disarms it outright. Uncaptured or unreadable
+/// identity stays indeterminate and is neither treated as disappearance nor
+/// signaled (STD-03 R17, R20, R29).
+///
+/// The recheck is not atomic with its signal: the probe and the following
+/// numeric signal are separate operations, POSIX provides no way to join
+/// them, and macOS has no pidfd equivalent. A replacement that takes the
+/// number between the final matching probe and its signal can therefore
+/// still receive that signal. The guarantee is a fresh identity check
+/// immediately before every signal, not that a stale number is never
+/// signaled.
 struct PidGuard {
     state: GuardState,
     probe: Box<dyn FnMut(Pid) -> ProcessState>,
@@ -507,6 +517,18 @@ impl PidGuard {
     /// fixture, so the number must never be probed or signaled again.
     fn disarm(&mut self) {
         self.state = GuardState::Disarmed;
+    }
+
+    /// Probe the pid's start token and signal only when it still matches
+    /// the captured original. Drop calls this separately for the group and
+    /// leader signals, so a replacement that takes the number between
+    /// them is rechecked before the leader signal.
+    fn signal_if_owned(&mut self, pid: Pid, start: u64, signal: Signal, group: bool) -> bool {
+        if (self.probe)(pid) != ProcessState::Running(start) {
+            return false;
+        }
+        (self.signal)(pid, signal, group);
+        true
     }
 
     fn gone_within(&mut self, within: Duration) -> GoneOutcome {
@@ -557,9 +579,11 @@ impl Drop for PidGuard {
         let GuardState::Armed { pid, start } = self.state else {
             return;
         };
-        if (self.probe)(pid) == ProcessState::Running(start) {
-            (self.signal)(pid, Signal::KILL, true);
-            (self.signal)(pid, Signal::KILL, false);
+        // Probe again before the leader signal: the fixture can exit and
+        // be reaped by its separate supervisor between the group signal
+        // and the leader signal, leaving a replacement at this number.
+        if self.signal_if_owned(pid, start, Signal::KILL, true) {
+            self.signal_if_owned(pid, start, Signal::KILL, false);
         }
     }
 }
@@ -688,8 +712,10 @@ fn read_process_start(pid: Pid) -> Result<u64, String> {
     Ok((info.pbi_start_tvsec << MICROSECOND_BITS) | microseconds)
 }
 
-/// Send one signal to a process or its group. Callers gate this on a start
-/// token match, so it never reaches a replacement process by number alone.
+/// Send one signal to a process or its group by number. Callers gate each
+/// call on an immediately preceding start-token match; the probe and this
+/// call are still separate operations, so a replacement that takes the
+/// number between them can receive the signal.
 fn kernel_signal(pid: Pid, signal: Signal, group: bool) {
     if group {
         let _ = kill_process_group(pid, signal);
@@ -1371,6 +1397,68 @@ fn stale_pid_guard_never_probes_or_signals_a_replacement() -> TestResult {
             "leader must be signaled second: {entries:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn pid_guard_rechecks_identity_between_group_and_leader_signals() -> TestResult {
+    let pid = Pid::from_raw(424_242).ok_or("fake pid must be valid")?;
+    let original_start = 1_111_u64;
+    let replacement_start = 2_222_u64;
+
+    // The group-signal callback models the fixture exiting, its separate
+    // supervisor reaping it, and a replacement taking the pid: the first
+    // probe still sees the original identity, every later probe sees the
+    // replacement. No real process is probed or signaled.
+    let current = Rc::new(RefCell::new(ProcessState::Running(original_start)));
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let probe_current = Rc::clone(&current);
+        let probe_log = Rc::clone(&log);
+        let signal_current = Rc::clone(&current);
+        let signal_log = Rc::clone(&log);
+        drop(PidGuard::with_ops(
+            pid,
+            Ok(original_start),
+            Box::new(move |probed_pid| {
+                let seen = probe_current.borrow().clone();
+                probe_log
+                    .borrow_mut()
+                    .push(format!("probe {probed_pid:?} -> {seen:?}"));
+                seen
+            }),
+            Box::new(move |signaled_pid, signal, group| {
+                signal_log
+                    .borrow_mut()
+                    .push(format!("signal {signaled_pid:?} {signal:?} group={group}"));
+                if group {
+                    *signal_current.borrow_mut() = ProcessState::Running(replacement_start);
+                }
+            }),
+        ));
+    }
+    let entries = log.borrow();
+    let signals: Vec<&String> = entries
+        .iter()
+        .filter(|entry| entry.starts_with("signal"))
+        .collect();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.starts_with("probe"))
+            .count(),
+        2,
+        "cleanup must re-probe identity before the leader signal: {entries:?}"
+    );
+    assert_eq!(
+        signals.len(),
+        1,
+        "cleanup signaled the replacement leader after identity changed: {entries:?}"
+    );
+    assert!(
+        signals[0].contains("group=true"),
+        "the owned fixture must still receive the group signal first: {entries:?}"
+    );
     Ok(())
 }
 
