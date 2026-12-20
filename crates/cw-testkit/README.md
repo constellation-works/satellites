@@ -77,13 +77,15 @@ against a golden: `cargo run -p cw-testkit --example isolated_child`.
 leave a marker), and a `TMPDIR` (owner-only, `0700`, whatever the umask) whose path has a
 space and a non-ASCII letter. It also runs the command in a subshell with `umask 0002`,
 independently of the caller's umask, so a fixture that relies on the caller's mask to keep
-newly created paths private gets no such stripping here beyond the group-write bit: `0002`
-clears only that bit, so every other bit in the requested mode survives — the created mode
-is the requested mode with group-write cleared. A file requested as `0644` is therefore
-`0644` here, exposed for reading by group and other but not group-writable, where a caller
-mask of `0077` would have made it `0600`; only a path whose requested or default mode
-includes group-write, such as `0664` or a directory created with `0777` (`0775` here), comes
-out group-writable. That happens here rather than only on a developer host whose umask
+newly created paths private gets no such stripping here beyond the other-write bit: `0002`
+clears only that bit (`0002`, not the group-write bit `0020`), so every other bit in the
+requested mode survives — the created mode is the requested mode with other-write cleared.
+Requested group-write therefore survives whenever the requested or default mode includes
+it: a file requested as `0644` is `0644` here (exposed for reading by group and other but
+not group-writable, as requested, where a caller mask of `0077` would have made it
+`0600`), a file requested as `0664` stays `0664` and comes out group-writable, and a
+directory created with `0777` is `0775` here — other-write cleared, group-write kept. That
+group-writable outcome happens here rather than only on a developer host whose umask
 is `0002`. The runner itself does not inspect the modes of
 anything created under `TMPDIR`: it checks only that the suite passed, no hook ran, the
 home is unchanged and `TMPDIR` is empty afterwards. Detecting unsafe permissions within
