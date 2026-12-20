@@ -322,8 +322,10 @@ The broker's:
   carries one exchange.
 - **Waiting is bounded.** Every socket read and write has a timeout. The request
   deadline starts when a worker takes the connection, not when it was queued. At
-  most `Limits::in_flight` calls run (at least 1) and `Limits::queued` wait
-  (their sum must not overflow `usize`); the next authenticated peer is answered
+  most `Limits::in_flight` calls run (from 1 through `Limits::MAX_IN_FLIGHT`) and
+  `Limits::queued` wait (at most `Limits::MAX_QUEUED`). The admission channel and
+  the worker list are allocated for that capacity before the socket is bound, and
+  anything larger is `Error::Limits`. The next authenticated peer is answered
   with the handler's bytes for `Refusal::Busy` without its request being read.
 - **A handler that panics costs one connection.** A panic that unwinds out of
   `Handler::call`, `Handler::refusal` or `Handler::closed` stays on the connection
