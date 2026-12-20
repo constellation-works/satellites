@@ -449,8 +449,11 @@ class LingerWaitTest(unittest.TestCase):
             self.fail("generated leader unexpectedly returned before deadline")
 
         # Exercise the test method itself even on platforms without os.waitid.
+        # The mocked grandchild cannot write an env report; the direct
+        # linger test asserts leader and grandchild isolation.
         with patch.object(gate, "run_cli", side_effect=fake_run_cli), \
-                patch.object(fixture, "wait_gone") as wait_gone:
+                patch.object(fixture, "wait_gone") as wait_gone, \
+                patch.object(fixture, "assert_linger_env_reports"):
             SubprocessContractTest.test_linger_reports_deadline_without_pid_publication.__wrapped__(
                 fixture
             )
@@ -520,6 +523,32 @@ class SubprocessContractTest(unittest.TestCase):
             "TMPDIR": str(self.tmp),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+
+    def caller_env_sentinels(self):
+        return {
+            "HOME": "/caller-home-sentinel",
+            "GH_CONFIG_DIR": "/caller-gh-config-sentinel",
+            "GH_TOKEN": "caller-gh-token-sentinel",
+            "GITHUB_TOKEN": "caller-github-token-sentinel",
+            "GH_HOST": "caller-gh-host-sentinel",
+            "GH_ENTERPRISE_TOKEN": "caller-gh-enterprise-token-sentinel",
+            "XDG_CONFIG_HOME": "/caller-xdg-config-sentinel",
+        }
+
+    def assert_isolated_env_report(self, report_file):
+        report = gate.json.loads(report_file.read_text(encoding="utf-8"))
+        self.assertEqual(report.get("HOME"), str(self.home_dir))
+        self.assertEqual(report.get("PATH"), str(self.bin_dir))
+        self.assertEqual(report.get("TMPDIR"), str(self.tmp))
+        for name in self.caller_env_sentinels():
+            if name != "HOME":
+                self.assertNotIn(name, report)
+        for sentinel in self.caller_env_sentinels().values():
+            self.assertNotIn(sentinel, report.values())
+
+    def assert_linger_env_reports(self, leader_env_file, grandchild_env_file):
+        self.assert_isolated_env_report(leader_env_file)
+        self.assert_isolated_env_report(grandchild_env_file)
 
     def wait_for_file(self, path, timeout=3.0):
         deadline = time.monotonic() + timeout
@@ -799,15 +828,35 @@ time.sleep(30)
         self.assertIn("timed out", str(ctx.exception))
 
     def make_linger_fixture(
-        self, grand_pid_file, grand_code, deadline_seconds=5, ready_pid_file=None
+        self,
+        grand_pid_file,
+        grand_code,
+        deadline_seconds=5,
+        ready_pid_file=None,
+        leader_env_file=None,
+        grandchild_env_file=None,
     ):
         ready_path = str(ready_pid_file) if ready_pid_file is not None else None
+        leader_env_block = ""
+        if leader_env_file is not None:
+            leader_env_block = (
+                "import json as _env_json\n"
+                f"with open({str(leader_env_file)!r}, 'w', encoding='utf-8') as _fh:\n"
+                "    _env_json.dump(dict(os.environ), _fh)\n"
+            )
+        if grandchild_env_file is not None:
+            grand_code = (
+                "import json as _env_json, os as _env_os\n"
+                f"with open({str(grandchild_env_file)!r}, 'w', encoding='utf-8') as _fh:\n"
+                "    _env_json.dump(dict(_env_os.environ), _fh)\n"
+                + grand_code
+            )
         return self.make_script(
             "linger-grandchild",
             f"""
 import os, subprocess, sys, time
 {inspect.getsource(_wait_for_linger_pid_file)}
-grand_code = {grand_code!r}
+{leader_env_block}grand_code = {grand_code!r}
 ready_pid_file = {ready_path!r}
 grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
 if ready_pid_file is not None:
@@ -846,6 +895,8 @@ sys.stdout.flush()
     @_requires_waitid
     def test_linger_accepts_pid_published_immediately_before_exit(self):
         grand_pid_file = self.tmp / "linger-grand.pid"
+        leader_env_file = self.tmp / "linger-leader-env.json"
+        grandchild_env_file = self.tmp / "linger-grandchild-env.json"
         cmd = self.make_linger_fixture(
             grand_pid_file,
             f"""
@@ -858,17 +909,24 @@ def atomic_write(path, data):
     os.replace(tmp, path)
 atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
 """,
+            leader_env_file=leader_env_file,
+            grandchild_env_file=grandchild_env_file,
         )
         start = time.monotonic()
-        out = gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        with patch.dict(os.environ, self.caller_env_sentinels()):
+            with patch.dict(os.environ, self.isolated_env(), clear=True):
+                out = gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertEqual(out, b'{"ok": true}')
         self.assertGreater(int(grand_pid_file.read_text(encoding="utf-8").strip()), 0)
+        self.assert_linger_env_reports(leader_env_file, grandchild_env_file)
 
     @_requires_waitid
     def test_linger_reports_deadline_without_pid_publication(self):
         grand_pid_file = self.tmp / "linger-grand.pid"
         cleanup_pid_file = self.tmp / "linger-timeout-grand.pid"
+        leader_env_file = self.tmp / "linger-leader-env.json"
+        grandchild_env_file = self.tmp / "linger-grandchild-env.json"
         self.register_pid_cleanup(cleanup_pid_file, str(self.tmp))
         cmd = self.make_linger_fixture(
             grand_pid_file,
@@ -885,14 +943,19 @@ time.sleep(30)
 """,
             deadline_seconds=1.0,
             ready_pid_file=cleanup_pid_file,
+            leader_env_file=leader_env_file,
+            grandchild_env_file=grandchild_env_file,
         )
         start = time.monotonic()
-        with self.assertRaisesRegex(gate.GateError, "grandchild did not publish its pid file"):
-            gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        with patch.dict(os.environ, self.caller_env_sentinels()):
+            with patch.dict(os.environ, self.isolated_env(), clear=True):
+                with self.assertRaisesRegex(gate.GateError, "grandchild did not publish its pid file"):
+                    gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertFalse(grand_pid_file.exists())
         self.assertTrue(cleanup_pid_file.exists())
         self.wait_gone(int(cleanup_pid_file.read_text(encoding="utf-8").strip()))
+        self.assert_linger_env_reports(leader_env_file, grandchild_env_file)
 
     @_requires_waitid
     def test_clean_exit_sweeps_lingering_grandchild_holding_pipes(self):
