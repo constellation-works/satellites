@@ -11,15 +11,19 @@ use cw_git::{Call, Error, Git, Rev};
 use cw_supervise::{End, Run};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process};
+use std::cell::RefCell;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io;
+#[cfg(target_os = "macos")]
+use std::mem::{MaybeUninit, size_of};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +54,10 @@ const CHILD_REAP_WAIT: Duration = Duration::from_secs(5);
 
 /// Poll interval while waiting on a helper process or fixture readiness file.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The low bits of a macOS process start time that hold its microseconds.
+#[cfg(target_os = "macos")]
+const MICROSECOND_BITS: u32 = 20;
 
 /// Default bounded abort policy for isolated helpers.
 const DEFAULT_ABORT: AbortPolicy = AbortPolicy {
@@ -179,6 +187,14 @@ impl Helper {
 
     fn pid(&self) -> Pid {
         Pid::from_child(&self.child)
+    }
+
+    /// Whether the watchdog already recorded consuming this helper's exit
+    /// status (or that it was reaped elsewhere): proof that the helper, and
+    /// anything it supervised and reaped with it, is no longer ours to
+    /// probe or signal by number.
+    fn reap_proved(&self) -> bool {
+        self.exit.is_some() || self.reaped_elsewhere
     }
 
     fn signal_group(&self, signal: Signal, name: &str) -> Vec<String> {
@@ -394,24 +410,69 @@ impl Drop for Helper {
     }
 }
 
-/// Kills a known descendant PID on drop unless it was already confirmed gone.
+/// Kills a known descendant process on drop unless it was already confirmed
+/// gone.
+///
+/// A pid alone names the fixture only until its supervising owner reaps it;
+/// after that the number can name a replacement process. The guard therefore
+/// records the original process's kernel start token beside the pid and
+/// treats the fixture as present only while the pid still carries that
+/// token. A caller holding a watchdog reap proof disarms it outright.
+/// Either way, a
+/// stale number is never probed or signaled as if it were the fixture
+/// (STD-03 R20, R29).
 struct PidGuard {
     pid: Option<Pid>,
+    start: Option<u64>,
+    probe: Box<dyn FnMut(Pid) -> Option<u64>>,
+    signal: Box<dyn FnMut(Pid, Signal, bool)>,
 }
 
 impl PidGuard {
     fn new(pid: Pid) -> Self {
-        Self { pid: Some(pid) }
+        Self {
+            pid: Some(pid),
+            start: process_start(pid),
+            probe: Box::new(process_start),
+            signal: Box::new(kernel_signal),
+        }
+    }
+
+    fn with_ops(
+        pid: Pid,
+        start: Option<u64>,
+        probe: Box<dyn FnMut(Pid) -> Option<u64>>,
+        signal: Box<dyn FnMut(Pid, Signal, bool)>,
+    ) -> Self {
+        Self {
+            pid: Some(pid),
+            start,
+            probe,
+            signal,
+        }
+    }
+
+    /// Stop owning the pid outright: an owner recorded reaping the
+    /// fixture, so the number must never be probed or signaled again.
+    fn disarm(&mut self) {
+        self.pid = None;
+        self.start = None;
     }
 
     fn gone_within(&mut self, within: Duration) -> bool {
-        let Some(pid) = self.pid else {
+        let (Some(pid), Some(start)) = (self.pid, self.start) else {
+            // Disarmed, already confirmed gone, or the original identity
+            // was never captured: nothing owned remains to probe.
+            self.disarm();
             return true;
         };
         let until = Instant::now() + within;
         loop {
-            if test_kill_process(pid) == Err(Errno::SRCH) {
-                self.pid = None;
+            if (self.probe)(pid) != Some(start) {
+                // Absent, unreadable, or a replacement carrying another
+                // start token: the original fixture is gone either way,
+                // and the replacement is not ours to wait on.
+                self.disarm();
                 return true;
             }
             let now = Instant::now();
@@ -425,9 +486,12 @@ impl PidGuard {
 
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            let _ = kill_process_group(pid, Signal::KILL);
-            let _ = kill_process(pid, Signal::KILL);
+        let (Some(pid), Some(start)) = (self.pid, self.start) else {
+            return;
+        };
+        if (self.probe)(pid) == Some(start) {
+            (self.signal)(pid, Signal::KILL, true);
+            (self.signal)(pid, Signal::KILL, false);
         }
     }
 }
@@ -465,6 +529,83 @@ fn probe_pid(path: &Path) -> io::Result<Option<Pid>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The kernel start token of `pid` while a process carries it: Linux field
+/// 22 of `/proc/<pid>/stat`, clock ticks since boot. `None` when no process
+/// carries the pid or the record cannot be read.
+#[cfg(target_os = "linux")]
+fn process_start(pid: Pid) -> Option<u64> {
+    let raw = pid.as_raw_nonzero().get();
+    let text = fs::read_to_string(format!("/proc/{raw}/stat")).ok()?;
+    // The command name, field 2, may hold spaces and `)`, so the line is cut
+    // at its last `)`. What follows starts at field 3, making the start
+    // time, field 22, the twentieth field of the tail.
+    let (_, tail) = text.rsplit_once(')')?;
+    tail.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The kernel start token of `pid` while a process carries it: the macOS
+/// start time from `proc_pidinfo`, seconds shifted left by the microsecond
+/// bits. `None` when no process carries the pid or it cannot be described.
+#[cfg(target_os = "macos")]
+fn process_start(pid: Pid) -> Option<u64> {
+    let raw = libc::pid_t::try_from(pid.as_raw_nonzero().get()).ok()?;
+    let expected = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    // SAFETY: `info` has `expected` writable bytes, and the trailing
+    // argument asks for zombie records too.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            raw,
+            libc::PROC_PIDTBSDINFO,
+            1,
+            info.as_mut_ptr().cast(),
+            expected,
+        )
+    };
+    if written != expected {
+        return None;
+    }
+    // SAFETY: libproc reported that it wrote the whole structure.
+    let info = unsafe { info.assume_init() };
+    let microseconds = info.pbi_start_tvusec.min((1 << MICROSECOND_BITS) - 1);
+    Some((info.pbi_start_tvsec << MICROSECOND_BITS) | microseconds)
+}
+
+/// Send one signal to a process or its group. Callers gate this on a start
+/// token match, so it never reaches a replacement process by number alone.
+fn kernel_signal(pid: Pid, signal: Signal, group: bool) {
+    if group {
+        let _ = kill_process_group(pid, signal);
+    } else {
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// A guard over recording probe and signal closures that append each call
+/// to `log` and always report `seen_start` as the token at the pid.
+fn recording_guard(
+    pid: Pid,
+    captured_start: u64,
+    seen_start: u64,
+    log: &Rc<RefCell<Vec<String>>>,
+) -> PidGuard {
+    let probe_log = Rc::clone(log);
+    let signal_log = Rc::clone(log);
+    PidGuard::with_ops(
+        pid,
+        Some(captured_start),
+        Box::new(move |probed_pid| {
+            probe_log.borrow_mut().push(format!("probe {probed_pid:?}"));
+            Some(seen_start)
+        }),
+        Box::new(move |signaled_pid, signal, group| {
+            signal_log
+                .borrow_mut()
+                .push(format!("signal {signaled_pid:?} {signal:?} group={group}"));
+        }),
+    )
 }
 
 fn isolated_vars() -> [(OsString, OsString); 4] {
@@ -837,11 +978,15 @@ fn watchdog_timeout_stops_helper_and_nested_git_process() -> TestResult {
     );
 
     let started = Instant::now();
-    let error = helper
-        .wait_with(Duration::from_millis(100), Child::try_wait)
+    let outcome = helper.wait_with(Duration::from_millis(100), Child::try_wait);
+    let elapsed = started.elapsed();
+    // Confirm the nested fixture before any assertion can unwind past the
+    // guard: the wait let the helper reap it, so only the captured start
+    // token still tells the original from any replacement at that number.
+    let nested_gone = nested_guard.gone_within(CHILD_REAP_WAIT);
+    let error = outcome
         .err()
         .ok_or("timeout watchdog returned success for a live nested Git helper")?;
-    let elapsed = started.elapsed();
 
     assert!(
         error.contains("did not finish within"),
@@ -856,11 +1001,15 @@ fn watchdog_timeout_stops_helper_and_nested_git_process() -> TestResult {
         Some(Signal::TERM.as_raw())
     );
     assert!(
+        helper.reap_proved(),
+        "watchdog did not record reaping the helper"
+    );
+    assert!(
         elapsed < HELPER_STOP_GRACE + HELPER_REAP_WAIT,
         "watchdog exceeded its abort bound: {elapsed:?}"
     );
     assert!(
-        nested_guard.gone_within(CHILD_REAP_WAIT),
+        nested_gone,
         "nested Git process {nested_pid:?} survived watchdog timeout abort"
     );
     Ok(())
@@ -885,13 +1034,17 @@ fn watchdog_poll_error_stops_helper_and_nested_git_process() -> TestResult {
     );
 
     let started = Instant::now();
-    let error = helper
-        .wait_with(HELPER_DEADLINE, |_| {
-            Err(io::Error::other("injected poll error"))
-        })
+    let outcome = helper.wait_with(HELPER_DEADLINE, |_| {
+        Err(io::Error::other("injected poll error"))
+    });
+    let elapsed = started.elapsed();
+    // Confirm the nested fixture before any assertion can unwind past the
+    // guard: the wait let the helper reap it, so only the captured start
+    // token still tells the original from any replacement at that number.
+    let nested_gone = nested_guard.gone_within(CHILD_REAP_WAIT);
+    let error = outcome
         .err()
         .ok_or("poll-error watchdog returned success for a live nested Git helper")?;
-    let elapsed = started.elapsed();
 
     assert!(
         error.contains("injected poll error"),
@@ -906,11 +1059,15 @@ fn watchdog_poll_error_stops_helper_and_nested_git_process() -> TestResult {
         Some(Signal::TERM.as_raw())
     );
     assert!(
+        helper.reap_proved(),
+        "watchdog did not record reaping the helper"
+    );
+    assert!(
         elapsed < HELPER_STOP_GRACE + HELPER_REAP_WAIT,
         "watchdog exceeded its abort bound: {elapsed:?}"
     );
     assert!(
-        nested_guard.gone_within(CHILD_REAP_WAIT),
+        nested_gone,
         "nested Git process {nested_pid:?} survived watchdog poll-error abort"
     );
     Ok(())
@@ -942,11 +1099,15 @@ fn watchdog_escalates_to_sigkill_within_bound() -> TestResult {
     let mut child_guard = PidGuard::new(child_pid);
 
     let started = Instant::now();
-    let error = helper
-        .wait_with(Duration::from_millis(100), Child::try_wait)
+    let outcome = helper.wait_with(Duration::from_millis(100), Child::try_wait);
+    let elapsed = started.elapsed();
+    // Confirm the fixture before any assertion can unwind past the guard:
+    // the wait consumed the child's exit status, so only the captured
+    // start token still tells the original from any replacement.
+    let child_gone = child_guard.gone_within(CHILD_REAP_WAIT);
+    let error = outcome
         .err()
         .ok_or("watchdog returned success for a SIGTERM-ignoring helper")?;
-    let elapsed = started.elapsed();
 
     assert!(
         error.contains("helper escalated to SIGKILL"),
@@ -957,13 +1118,91 @@ fn watchdog_escalates_to_sigkill_within_bound() -> TestResult {
         Some(Signal::KILL.as_raw())
     );
     assert!(
+        helper.reap_proved(),
+        "watchdog did not record reaping the helper"
+    );
+    assert!(
         elapsed < Duration::from_secs(3),
         "SIGKILL escalation exceeded its bound: {elapsed:?}"
     );
     assert!(
-        child_guard.gone_within(CHILD_REAP_WAIT),
+        child_gone,
         "helper {child_pid:?} survived SIGKILL escalation"
     );
+    Ok(())
+}
+
+#[test]
+fn stale_pid_guard_never_probes_or_signals_a_replacement() -> TestResult {
+    let pid = Pid::from_raw(424_242).ok_or("fake pid must be valid")?;
+    let original_start = 1_111_u64;
+    let replacement_start = 2_222_u64;
+
+    // Modeled reap proof: the watchdog recorded reaping the fixture and
+    // disarmed the guard, so the number now naming a replacement must
+    // never be probed or signaled through the guard again.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(pid, original_start, replacement_start, &log);
+        guard.disarm();
+        assert!(guard.gone_within(Duration::ZERO));
+    }
+    assert!(
+        log.borrow().is_empty(),
+        "disarmed guard touched the stale pid: {log:?}"
+    );
+
+    // Modeled reassignment without a disarm: the pid carries a replacement
+    // start token, so the guard reads the original as gone after one
+    // identity probe and stays silent on drop.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(pid, original_start, replacement_start, &log);
+        assert!(guard.gone_within(Duration::ZERO));
+    }
+    {
+        let entries = log.borrow();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.starts_with("probe"))
+                .count(),
+            1,
+            "reassigned guard should probe identity once: {entries:?}"
+        );
+        assert!(
+            entries.iter().all(|entry| !entry.starts_with("signal")),
+            "reassigned guard signaled a replacement: {entries:?}"
+        );
+    }
+
+    // Matching token: the guard still terminates its owned fixture on
+    // drop, group first, then the leader.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(pid, original_start, original_start, &log);
+        assert!(!guard.gone_within(Duration::ZERO));
+    }
+    {
+        let entries = log.borrow();
+        let signals: Vec<&String> = entries
+            .iter()
+            .filter(|entry| entry.starts_with("signal"))
+            .collect();
+        assert_eq!(
+            signals.len(),
+            2,
+            "owned fixture was not terminated: {entries:?}"
+        );
+        assert!(
+            signals[0].contains("group=true"),
+            "group must be signaled first: {entries:?}"
+        );
+        assert!(
+            signals[1].contains("group=false"),
+            "leader must be signaled second: {entries:?}"
+        );
+    }
     Ok(())
 }
 
