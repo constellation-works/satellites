@@ -57,6 +57,9 @@ An administrator must verify the following prerequisites.
 6. Pass the two verified URLs in that order. The installer checks the paths,
    rule, requested team, writer approval, head and pending review decision
    on GitHub before creation. Repeat `--advisor-id` for each additional member.
+   Run the script with a Python build that provides `os.waitid` (Python 3.13 or
+   later on macOS; Apple's `/usr/bin/python3` and macOS Python 3.12 or earlier
+   lack it).
 
 ```sh
 python3 -I -B scripts/advisor_gate.py --team-id "$TEAM_ID" --advisor-id "$ADVISOR_ID" \
@@ -76,7 +79,8 @@ a bypass or a production merge.
 GitHub's stale-review setting concerns reviewable changes. Independently
 check the exact SHA, including after a rebase or an empty commit. Before
 landing, run the read-only check with the same trusted IDs and the expected
-revision from the task.
+revision from the task, using the same Python prerequisite (`os.waitid`,
+Python 3.13+ on macOS).
 
 ```sh
 python3 -I -B scripts/advisor_gate.py --team-id "$TEAM_ID" --advisor-id "$ADVISOR_ID" \
