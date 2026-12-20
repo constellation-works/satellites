@@ -19,18 +19,21 @@
   or `CompletionCandidate` would put unstable types in cw-cli's signatures, so a
   `clap_complete` patch release could break adopters. A hook with cw-cli's own types would
   still need the unstable engine behind it, and the shell script a program prints would
-  depend on that engine's private protocol. The proposed constellation install path
-  (ORB-38090) would write each tool's script once per install and upgrade; the crate's advice to
-  regenerate on shell start does not fit it. `CompleteEnv::complete` also reads `COMPLETE`
+  depend on that engine's private protocol. The ORB-38090 epic (now rejected)
+  proposed writing each tool's script once per install and upgrade; the crate's
+  advice to regenerate on shell start does not fit that historical path.
+  `CompleteEnv::complete` also reads `COMPLETE`
   and the process arguments itself and exits the process, which cuts across cw-cli's rule
   that it reads no environment variable (`cw_app::Env` captures them once).
 - **Not adopted, and why this is cheap to defer:** the static scripts already offer
   subcommands, flags and enum values. Dynamic values (task IDs, rooms, seats, group IDs) are
   a convenience on top. Per-tool providers need only the kit hook, which is small once the
   engine is stable.
-- **Revisit:** ORB-38111 re-checks on each `clap_complete` minor release. Adopt when
+- **Revisit:** the proposed ORB-38111 follow-up would re-check on each
+  `clap_complete` minor release. Adopt when
   `engine`/`env` build without an `unstable-` feature and the shell-to-binary protocol is
   documented as stable. The hook is then: read-only and fast (no writes, no locks, no
   network), returning no candidates on any error, with `COMPLETE` read through `cw_app::Env`.
-  The per-tool providers (Formation ORB-38112, Scribe ORB-38113, Orbit ORB-38114) are blocked
-  on ORB-38111.
+  The provider tasks currently stand as Formation ORB-38112 (rejected), Scribe
+  ORB-38113 (archived), and Orbit ORB-38114 (proposed); each task description
+  names ORB-38111 as a prerequisite.
