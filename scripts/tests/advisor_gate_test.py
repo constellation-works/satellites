@@ -563,6 +563,70 @@ class LingerWaitTest(unittest.TestCase):
         self.assertGreaterEqual(clock[0], 1.0)
         self.assertLess(clock[0], 1.02)
 
+    def test_silent_grandchild_reports_ready_timeout_when_unscheduled(self):
+        fixture = SubprocessContractTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        clock = [0.0]
+        sleeps = []
+        cleanup_pid_file = fixture.tmp / "linger-silent-grand.pid"
+        leader_path = fixture.tmp / "linger-grandchild.py"
+        grandchild = Mock(pid=424242)
+        # Alive and unscheduled: the grandchild never runs Python or creates a file.
+        grandchild.poll.return_value = None
+
+        def fake_popen(*args, **kwargs):
+            self.assertFalse(cleanup_pid_file.exists())
+            return grandchild
+
+        popen = Mock(side_effect=fake_popen)
+        stdout = io.StringIO()
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+            if len(sleeps) > 1000:
+                self.fail(f"ready wait never reached its deadline by t={clock[0]:.2f}")
+
+        def fake_run_cli(cmd, *, label, timeout, grace):
+            self.assertEqual(cmd, [str(fixture.bin_dir / "linger-grandchild")])
+            self.assertEqual(label, "gh api linger")
+            stderr = io.StringIO()
+            try:
+                self.run_generated_leader(
+                    leader_path,
+                    popen=popen,
+                    monotonic=fake_monotonic,
+                    sleep=fake_sleep,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            except SystemExit as exc:
+                self.assertEqual(exc.code, 1)
+                detail = gate._format_stderr(stderr.getvalue().encode("utf-8"))
+                raise gate.GateError(f"{label} failed with exit code {exc.code}{detail}") from exc
+            self.fail("generated leader unexpectedly returned before ready deadline")
+
+        # Mock register_pid_cleanup so the fake pid is never probed under /proc
+        # (STD-03 section R20); the real subprocess test exercises live cleanup.
+        with patch.object(gate, "run_cli", side_effect=fake_run_cli), \
+                patch.object(fixture, "wait_gone") as wait_gone, \
+                patch.object(fixture, "register_pid_cleanup") as register_pid_cleanup:
+            SubprocessContractTest.test_linger_reports_ready_pid_deadline_for_silent_grandchild.__wrapped__(
+                fixture
+            )
+
+        register_pid_cleanup.assert_called_once_with(cleanup_pid_file, str(fixture.tmp))
+        popen.assert_called_once()
+        self.assertEqual(cleanup_pid_file.read_text(encoding="utf-8").strip(), "424242")
+        self.assertGreaterEqual(clock[0], 1.0)
+        self.assertLess(clock[0], 1.02)
+        self.assertEqual(stdout.getvalue(), "")
+        wait_gone.assert_called_once_with(424242)
+
 
 class SubprocessContractTest(unittest.TestCase):
     def setUp(self):
@@ -903,10 +967,21 @@ time.sleep(30)
         deadline_seconds=5,
         ready_deadline_seconds=5,
         ready_pid_file=None,
+        spawned_pid_file=None,
         leader_env_file=None,
         grandchild_env_file=None,
     ):
         ready_path = str(ready_pid_file) if ready_pid_file is not None else None
+        spawned_block = ""
+        if spawned_pid_file is not None:
+            spawned_block = (
+                f"_spawned_pid_file = {str(spawned_pid_file)!r}\n"
+                "_spawned_tmp = _spawned_pid_file + '.tmp.' + str(os.getpid())\n"
+                "with open(_spawned_tmp, 'w', encoding='utf-8') as _fh:\n"
+                "    _fh.write(str(grandchild.pid))\n"
+                "    _fh.flush()\n"
+                "os.replace(_spawned_tmp, _spawned_pid_file)\n"
+            )
         leader_env_block = ""
         if leader_env_file is not None:
             leader_env_block = (
@@ -930,7 +1005,7 @@ import os, subprocess, sys, time
 ready_pid_file = {ready_path!r}
 grand_pid_file = {str(grand_pid_file)!r}
 grandchild = subprocess.Popen([sys.executable, "-I", "-B", "-c", grand_code, {str(self.tmp)!r}])
-try:
+{spawned_block}try:
     if ready_pid_file is not None:
         ready_deadline = time.monotonic() + {ready_deadline_seconds!r}
         _wait_for_linger_pid_file(
@@ -1124,19 +1199,10 @@ time.sleep(30)
         self.register_pid_cleanup(cleanup_pid_file, str(self.tmp))
         cmd = self.make_linger_fixture(
             self.tmp / "linger-grand.pid",
-            f"""
-import os, time
-def atomic_write(path, data):
-    tmp = path + '.tmp.' + str(os.getpid())
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        fh.write(data)
-        fh.flush()
-    os.replace(tmp, path)
-atomic_write({str(cleanup_pid_file)!r}, str(os.getpid()))
-time.sleep(30)
-""",
+            "import time; time.sleep(30)",
             ready_deadline_seconds=1.0,
             ready_pid_file=self.tmp / "linger-never-ready.pid",
+            spawned_pid_file=cleanup_pid_file,
         )
         start = time.monotonic()
         with patch.dict(os.environ, self.caller_env_sentinels()):
