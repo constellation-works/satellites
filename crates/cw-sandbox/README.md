@@ -435,8 +435,12 @@ The broker's:
 - On Linux the anchor is a pid namespace, so the broker pairs with a sandbox that
   has one. A child confined by Landlock alone shares the host's pid namespace and
   cannot be anchored. Finding the namespace needs `/proc` and a kernel built with
-  `CONFIG_PROC_CHILDREN`; without them `Anchor::for_sandbox` fails after five
-  seconds.
+  `CONFIG_PROC_CHILDREN`, and the two failures differ in timing: without `/proc`
+  the first `/proc/self/ns/pid` query fails at once, before any search starts, so
+  `Anchor::for_sandbox` fails immediately; a search that starts but finds no
+  leader beneath the sandbox — for example on a kernel without
+  `CONFIG_PROC_CHILDREN`, where no descendant is visible — polls for five seconds
+  and then fails.
 - The socket file's own mode follows the process's umask. Its directory is what
   keeps other users out.
 - A run directory whose owner could not be recorded, because the process's start
