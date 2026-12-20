@@ -268,6 +268,8 @@ Seatbelt's:
 - **The child's environment is empty until the caller fills it.** `sandbox-exec`
   would pass its own on.
 
+Bubblewrap's:
+
 - **A trusted wrapper.** `/usr/bin/bwrap` is run by its path and `PATH` is never
   read. A candidate the caller adds must be owned by root and not writable by group
   or others, as must every directory above it, with no link on the way, and it is
