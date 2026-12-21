@@ -515,12 +515,35 @@ class CiScopeWorkflowTest(unittest.TestCase):
         cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
         cls.detect_script = extract_detect_script(cls.workflow)
 
-    def _simulate(self, event_name, *, action="", ref="", base_ref="", changes_outputs=None, changes_failed=False, cancelled=False):
+    def _eval_concurrency_group(self, job, github_ctx):
+        group_expr = job["concurrency"]["group"]
+        prefix = "native-ci-"
+        self.assertTrue(group_expr.startswith(prefix), f"unexpected concurrency group: {group_expr!r}")
+        value = eval_gha_expr(group_expr[len(prefix) :], {"github": github_ctx})
+        return f"{prefix}{value}"
+
+    def _simulate(
+        self,
+        event_name,
+        *,
+        action="",
+        ref="",
+        ref_type="",
+        base_ref="",
+        run_id=1,
+        changes_outputs=None,
+        changes_failed=False,
+        cancelled=False,
+        macos_direct_result=None,
+        macos_pr_result=None,
+    ):
         jobs = self.workflow["jobs"]
         base_github = {
             "event_name": event_name,
             "ref": ref,
+            "ref_type": ref_type,
             "base_ref": base_ref,
+            "run_id": run_id,
             "event": {"action": action},
         }
         changes_ctx = {
@@ -573,14 +596,30 @@ class CiScopeWorkflowTest(unittest.TestCase):
             return job_runs, executed_steps
 
         linux_runs, linux_steps = eval_job("linux", "Linux")
-        macos_runs, macos_steps = eval_job("macos", "macOS")
+        macos_direct_runs, macos_direct_steps = eval_job("macos-direct", "macOS")
+        macos_pr_runs, macos_pr_steps = eval_job("macos-pr", "macOS")
+
+        if macos_direct_result is None:
+            macos_direct_result = "cancelled" if (cancelled and macos_direct_runs) else ("success" if macos_direct_runs else "skipped")
+        if macos_pr_result is None:
+            macos_pr_result = "cancelled" if (cancelled and macos_pr_runs) else ("success" if macos_pr_runs else "skipped")
+        needs_ctx["macos-direct"] = {"result": macos_direct_result, "outputs": {}}
+        needs_ctx["macos-pr"] = {"result": macos_pr_result, "outputs": {}}
+        macos_gate_runs, macos_gate_steps = eval_job("macos", "Linux")
+
         return {
             "changes_runs": changes_runs,
             "changes_result": changes_result,
             "linux_runs": linux_runs,
             "linux_steps": linux_steps,
-            "macos_runs": macos_runs,
-            "macos_steps": macos_steps,
+            "macos_direct_runs": macos_direct_runs,
+            "macos_direct_steps": macos_direct_steps,
+            "macos_pr_runs": macos_pr_runs,
+            "macos_pr_steps": macos_pr_steps,
+            "macos_gate_runs": macos_gate_runs,
+            "macos_gate_steps": macos_gate_steps,
+            "macos_runs": macos_direct_runs or macos_pr_runs,
+            "macos_steps": macos_direct_steps + macos_pr_steps,
         }
 
     def test_linux_job_depends_on_changes_and_preserves_required_name(self):
@@ -592,6 +631,194 @@ class CiScopeWorkflowTest(unittest.TestCase):
         self.assertEqual(
             jobs["changes"].get("permissions"),
             {"contents": "read", "actions": "read"},
+        )
+
+    def test_macos_job_graph_and_required_name_uniqueness(self):
+        jobs = self.workflow["jobs"]
+        self.assertNotIn("needs", jobs["macos-direct"])
+        self.assertEqual(jobs["macos-direct"]["runs-on"], "macos-latest")
+        self.assertIs(jobs["macos-direct"]["concurrency"]["cancel-in-progress"], False)
+
+        self.assertEqual(jobs["macos-pr"]["needs"], "changes")
+        self.assertEqual(jobs["macos-pr"]["runs-on"], "macos-latest")
+        self.assertIs(jobs["macos-pr"]["concurrency"]["cancel-in-progress"], False)
+
+        self.assertEqual(jobs["macos"]["name"], "ci (macos-latest)")
+        self.assertEqual(jobs["macos"]["needs"], ["macos-direct", "macos-pr"])
+        self.assertEqual(jobs["macos"]["runs-on"], "ubuntu-latest")
+
+        macos_named = [job_id for job_id, job in jobs.items() if job.get("name") == "ci (macos-latest)"]
+        self.assertEqual(
+            macos_named,
+            ["macos"],
+            "only the gate job may report the required ci (macos-latest) check name",
+        )
+        self.assertEqual(jobs["macos-direct"]["env"], jobs["macos-pr"]["env"])
+        self.assertEqual(jobs["macos-direct"]["steps"], jobs["macos-pr"]["steps"])
+        self.assertEqual(jobs["macos-direct"]["steps"], jobs["linux"]["steps"])
+
+    def test_macos_gate_fails_closed_on_failure_and_cancellation(self):
+        step = self.workflow["jobs"]["macos"]["steps"][0]
+        script = step["run"]
+
+        # Gate job must evaluate to running whenever either macOS job fails or is cancelled
+        # (including job-level concurrency cancellation when the workflow itself is not cancelled).
+        for direct_res, pr_res in (
+            ("failure", "skipped"),
+            ("skipped", "failure"),
+            ("cancelled", "skipped"),
+            ("skipped", "cancelled"),
+        ):
+            with self.subTest(gate_if_direct=direct_res, gate_if_pr=pr_res):
+                sim = self._simulate(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    macos_direct_result=direct_res,
+                    macos_pr_result=pr_res,
+                )
+                self.assertTrue(sim["macos_gate_runs"])
+
+        shell_cases = [
+            ("success", "skipped", 0),
+            ("skipped", "success", 0),
+            ("failure", "skipped", 1),
+            ("skipped", "failure", 1),
+            ("cancelled", "skipped", 1),
+            ("skipped", "cancelled", 1),
+            ("skipped", "skipped", 1),
+        ]
+        for direct_res, pr_res, expected_rc in shell_cases:
+            with self.subTest(direct_res=direct_res, pr_res=pr_res):
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "DIRECT_RESULT": direct_res,
+                    "PR_RESULT": pr_res,
+                }
+                proc = subprocess.run(
+                    ["bash", "-eu", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                if expected_rc == 0:
+                    self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+                else:
+                    self.assertNotEqual(proc.returncode, 0, f"expected failure for {direct_res}/{pr_res}")
+
+    def test_branch_push_macos_queue_order_independent_of_changes(self):
+        """Delayed older push `changes` job must not displace newer pending branch-push macOS job."""
+        jobs = self.workflow["jobs"]
+        macos_job_ids = ("macos-direct", "macos-pr")
+
+        # Model GitHub Actions concurrency group queue (cancel-in-progress: false):
+        # one running slot and one pending slot; a new entrant replaces the pending slot.
+        running = {}
+        pending = {}
+        cancelled_jobs = []
+        entered_order = []
+
+        def enter_group(group, job_key, cancel_in_progress):
+            entered_order.append((group, job_key))
+            if group not in running:
+                running[group] = job_key
+                return
+            if cancel_in_progress:
+                cancelled_jobs.append(running[group])
+                running[group] = job_key
+                return
+            if group in pending:
+                cancelled_jobs.append(pending[group])
+            pending[group] = job_key
+
+        def maybe_enqueue(push_label, github_ctx, needs_ctx, ready_jobs):
+            for job_id in ready_jobs:
+                job = jobs[job_id]
+                needs = job.get("needs", [])
+                if isinstance(needs, str):
+                    needs = [needs]
+                deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+                ctx = {
+                    "github": github_ctx,
+                    "needs": needs_ctx,
+                    "_success": deps_ok,
+                    "_cancelled": False,
+                }
+                if eval_condition(job.get("if"), ctx):
+                    group = self._eval_concurrency_group(job, github_ctx)
+                    cancel_in_progress = bool(job["concurrency"]["cancel-in-progress"])
+                    enter_group(group, f"{push_label}:{job_id}", cancel_in_progress)
+
+        def push_ctx(run_id, ref="refs/heads/agent-main"):
+            return {
+                "event_name": "push",
+                "ref": ref,
+                "ref_type": "branch",
+                "base_ref": "",
+                "run_id": run_id,
+                "event": {"action": ""},
+            }
+
+        immediate_jobs = [jid for jid in macos_job_ids if not jobs[jid].get("needs")]
+        changes_dependent_jobs = [jid for jid in macos_job_ids if jobs[jid].get("needs") == "changes"]
+
+        # Push 0 starts and occupies the running macOS slot.
+        maybe_enqueue("push0", push_ctx(100), {}, immediate_jobs)
+        # Push 1 (older, prose-only) and Push 2 (newer, code) are dispatched in order.
+        maybe_enqueue("push1", push_ctx(101), {}, immediate_jobs)
+        maybe_enqueue("push2", push_ctx(102), {}, immediate_jobs)
+        # Push 2 finishes `changes` FIRST (no API wait); Push 1 finishes LAST (after API wait).
+        maybe_enqueue(
+            "push2",
+            push_ctx(102),
+            {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false"}}},
+            changes_dependent_jobs,
+        )
+        maybe_enqueue(
+            "push1",
+            push_ctx(101),
+            {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "true"}}},
+            changes_dependent_jobs,
+        )
+
+        group = "native-ci-refs/heads/agent-main"
+        self.assertEqual(running[group], "push0:macos-direct")
+        self.assertEqual(pending[group], "push2:macos-direct")
+        self.assertEqual(cancelled_jobs, ["push1:macos-direct"])
+        self.assertEqual(
+            entered_order,
+            [
+                (group, "push0:macos-direct"),
+                (group, "push1:macos-direct"),
+                (group, "push2:macos-direct"),
+            ],
+        )
+
+        # Release pushes, release PRs, manual runs and non-main PRs stay isolated from agent-main.
+        self.assertEqual(
+            self._eval_concurrency_group(jobs["macos-direct"], push_ctx(200, "refs/heads/main")),
+            "native-ci-refs/heads/main",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(
+                jobs["macos-direct"],
+                {"event_name": "pull_request", "ref": "refs/pull/9/merge", "ref_type": "branch", "base_ref": "main", "run_id": 201, "event": {"action": "opened"}},
+            ),
+            "native-ci-201",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(
+                jobs["macos-direct"],
+                {"event_name": "workflow_dispatch", "ref": "refs/heads/agent-main", "ref_type": "branch", "base_ref": "", "run_id": 202, "event": {"action": ""}},
+            ),
+            "native-ci-202",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(
+                jobs["macos-pr"],
+                {"event_name": "pull_request", "ref": "refs/pull/10/merge", "ref_type": "branch", "base_ref": "agent-main", "run_id": 203, "event": {"action": "synchronize"}},
+            ),
+            "native-ci-203",
         )
 
     def test_workflow_event_and_gating_matrix(self):
@@ -618,6 +845,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=0,
                     skip_notice=True,
                     macos_runs=False,
+                    macos_path=None,
                 ),
             ),
             (
@@ -625,6 +853,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     event_name="push",
                     ref="refs/heads/agent-main",
+                    ref_type="branch",
                     changes_outputs={"portable": "false", "prose_only": "true"},
                 ),
                 dict(
@@ -633,6 +862,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=0,
                     skip_notice=True,
                     macos_runs=True,
+                    macos_path="direct",
                 ),
             ),
             (
@@ -649,6 +879,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=False,
+                    macos_path=None,
                 ),
             ),
             (
@@ -665,6 +896,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
+                    macos_path="pr",
                 ),
             ),
             (
@@ -672,6 +904,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     event_name="push",
                     ref="refs/heads/agent-main",
+                    ref_type="branch",
                     changes_outputs={"portable": "false", "prose_only": "false"},
                 ),
                 dict(
@@ -680,6 +913,24 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
+                    macos_path="direct",
+                ),
+            ),
+            (
+                "changes job failure on integration push keeps full Linux release steps and direct macOS",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    changes_failed=True,
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="direct",
                 ),
             ),
             (
@@ -695,6 +946,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
+                    macos_path="direct",
                 ),
             ),
             (
@@ -702,6 +954,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     event_name="push",
                     ref="refs/heads/main",
+                    ref_type="branch",
                 ),
                 dict(
                     changes_runs=False,
@@ -709,6 +962,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
+                    macos_path="direct",
                 ),
             ),
             (
@@ -716,6 +970,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     event_name="workflow_dispatch",
                     ref="refs/heads/agent-main",
+                    ref_type="branch",
                 ),
                 dict(
                     changes_runs=False,
@@ -723,10 +978,11 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
+                    macos_path="direct",
                 ),
             ),
             (
-                "changes job failure falls back to full Linux and macOS checks",
+                "changes job failure on PR falls back to full Linux and PR macOS checks",
                 dict(
                     event_name="pull_request",
                     action="synchronize",
@@ -739,6 +995,24 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
+                    macos_path="pr",
+                ),
+            ),
+            (
+                "PR with missing base_ref fails closed to PR macOS path",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="",
+                    changes_outputs={"portable": "false", "prose_only": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="pr",
                 ),
             ),
             (
@@ -754,6 +1028,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=0,
                     skip_notice=False,
                     macos_runs=False,
+                    macos_path=None,
                 ),
             ),
             (
@@ -770,6 +1045,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
                     release_count=0,
                     skip_notice=False,
                     macos_runs=False,
+                    macos_path=None,
                 ),
             ),
         ]
@@ -780,6 +1056,9 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 self.assertEqual(sim["changes_runs"], expected["changes_runs"])
                 self.assertEqual(sim["linux_runs"], expected["linux_runs"])
                 self.assertEqual(sim["macos_runs"], expected["macos_runs"])
+                self.assertEqual(sim["macos_direct_runs"], expected["macos_path"] == "direct")
+                self.assertEqual(sim["macos_pr_runs"], expected["macos_path"] == "pr")
+                self.assertEqual(sim["macos_gate_runs"], expected["macos_runs"])
                 if sim["linux_runs"]:
                     self.assertTrue(
                         any(step.get("run", "").strip() == "make ci" for step in sim["linux_steps"]),

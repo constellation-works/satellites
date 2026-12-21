@@ -576,18 +576,19 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal --no-self-update
           cargo +1.89.0 nextest run --workspace --all-targets --locked --no-tests=fail
           cargo +1.89.0 test --workspace --doc --locked
-  macos:
+  macos-direct:
     # Native file handling and process behavior differ from Linux.
-    name: ci (macos-latest)
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.base_ref == 'main' || needs.changes.result != 'success' || needs.changes.outputs.portable != 'true') && github.event.action != 'closed' }}
+    # Run pushes, release PRs to main and manual dispatches without waiting on
+    # `changes`, so Linux scope-check latency cannot invert branch-push queue order.
+    name: ci (macos-latest, direct)
+    if: ${{ github.event.action != 'closed' && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
     # Coalesce only branch pushes. Keep Linux per commit and isolate release runs.
     concurrency:
       group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 30
-    env:
+    env: &macos-env
       STANDARDS_STRICT: "1"
       CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
       # cw-sandbox's Seatbelt tests run real children under `sandbox-exec`.
@@ -595,3 +596,42 @@ jobs:
       # with a SKIP line, anywhere else (STD-04 R8, R10).
       CW_SANDBOX_REQUIRE_SEATBELT: "1"
     steps: *checks
+  macos-pr:
+    # Non-main PRs skip macOS when `changes` proves only portable files changed.
+    name: ci (macos-latest, pr)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.action != 'closed' && (needs.changes.result != 'success' || needs.changes.outputs.portable != 'true') }}
+    concurrency:
+      group: native-ci-${{ github.run_id }}
+      cancel-in-progress: false
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env: *macos-env
+    steps: *checks
+  macos:
+    # Report one unambiguous required `ci (macos-latest)` check across both paths.
+    name: ci (macos-latest)
+    needs: [macos-direct, macos-pr]
+    if: ${{ !cancelled() && github.event.action != 'closed' && (needs.macos-direct.result != 'skipped' || needs.macos-pr.result != 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check native macOS result
+        env:
+          DIRECT_RESULT: ${{ needs.macos-direct.result }}
+          PR_RESULT: ${{ needs.macos-pr.result }}
+        run: |
+          echo "macos-direct=$DIRECT_RESULT macos-pr=$PR_RESULT"
+          for result in "$DIRECT_RESULT" "$PR_RESULT"; do
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "error: native macOS CI did not succeed (direct=$DIRECT_RESULT pr=$PR_RESULT)" >&2
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$DIRECT_RESULT" = "skipped" ] && [ "$PR_RESULT" = "skipped" ]; then
+            echo "error: no native macOS job ran" >&2
+            exit 1
+          fi
