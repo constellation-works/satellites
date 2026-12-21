@@ -1410,6 +1410,255 @@ class CiScopeClassifierTest(unittest.TestCase):
                 self.assertEqual(outputs.get("prose_only"), "false")
                 self.assertEqual(outputs.get("portable"), "false")
 
+    def test_custom_build_scripts_mark_build_inputs_uncertain(self):
+        root_build_rs = (
+            'use std::{env, fs, path::Path};\n'
+            'fn main() {\n'
+            '    let help = fs::read_to_string("docs/help.md").unwrap();\n'
+            '    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("help.rs");\n'
+            '    fs::write(out, format!("pub const HELP: &str = {help:?};\\n")).unwrap();\n'
+            '}\n'
+        )
+        uncertain_pr_cases = [
+            (
+                "root package auto-discovered build.rs reading docs/help.md",
+                {
+                    "Cargo.toml": '[package]\nname = "root-pkg"\nversion = "0.1.0"\nedition = "2021"\nreadme = false\n',
+                    "build.rs": root_build_rs,
+                    "src/lib.rs": 'include!(concat!(env!("OUT_DIR"), "/help.rs"));\n',
+                    "docs/help.md": "# help\n",
+                },
+                {"docs/help.md": "# help updated\n"},
+            ),
+            (
+                "root package explicit build = custom_build.rs",
+                {
+                    "Cargo.toml": (
+                        '[package]\nname = "root-pkg"\nversion = "0.1.0"\n'
+                        'readme = false\nbuild = "custom_build.rs"\n'
+                    ),
+                    "custom_build.rs": root_build_rs,
+                    "src/lib.rs": "pub fn ok() {}\n",
+                    "docs/help.md": "# help\n",
+                },
+                {"docs/help.md": "# help updated\n"},
+            ),
+            (
+                "member crate auto-discovered build.rs",
+                {"crates/cw-base/build.rs": "fn main() {}\n"},
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate explicit build script path present",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = "scripts/gen.rs"\n'
+                    ),
+                    "crates/cw-base/scripts/gen.rs": "fn main() {}\n",
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate explicit build script path absent fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = "scripts/missing.rs"\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate build = true fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = true\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate build list value fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = ["a.rs"]\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate build table value fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = { workspace = true }\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate falsy non-bool build = 0 fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = 0\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "case-variant BUILD.RS at package root fails closed",
+                {"crates/cw-base/BUILD.RS": "fn main() {}\n"},
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "portable Rust plus Markdown PR with auto-discovered build.rs stays full",
+                {"crates/cw-base/build.rs": "fn main() {}\n"},
+                {
+                    "crates/cw-base/src/lib.rs": "pub fn answer() -> u32 { 43 }\n",
+                    "docs/shared.md": "# shared updated\n",
+                },
+            ),
+        ]
+
+        for label, extra_base, changes in uncertain_pr_cases:
+            with self.subTest(label=label):
+                files = self._base_workspace_files()
+                files.update(extra_base)
+                root, env, base_sha = self._init_repo(files)
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("portable"), "false")
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("prose_reason"), "uncertain-build-inputs")
+
+        # Integration push to agent-main must also fail closed when a build script is present.
+        files = self._base_workspace_files()
+        files["crates/cw-base/build.rs"] = "fn main() {}\n"
+        root, env, base_sha = self._init_repo(files)
+        self._commit(root, env, {"docs/shared.md": "# shared updated\n"})
+        api = MockGitHubAPI(
+            lambda _path, _headers: (
+                200,
+                json.dumps(
+                    {
+                        "workflow_runs": [
+                            {
+                                "head_sha": base_sha,
+                                "head_branch": "agent-main",
+                                "event": "push",
+                                "status": "completed",
+                                "conclusion": "success",
+                            }
+                        ]
+                    }
+                ),
+            )
+        )
+        self.addCleanup(api.close)
+        outputs, _ = self._run_detect(
+            root,
+            env,
+            {
+                "EVENT_NAME": "push",
+                "REF": "refs/heads/agent-main",
+                "PUSH_BEFORE": base_sha,
+                "PUSH_FORCED": "false",
+                "GITHUB_REPOSITORY": "constellation-works/satellites",
+                "GITHUB_API_URL": api.url,
+                "GITHUB_TOKEN": "test-token",
+            },
+        )
+        self.assertEqual(outputs.get("portable"), "false")
+        self.assertEqual(outputs.get("prose_only"), "false")
+        self.assertEqual(outputs.get("prose_reason"), "uncertain-build-inputs")
+
+        # Non-active or non-build-script files must still allow prose-only narrowing.
+        narrow_cases = [
+            (
+                "build = false disables unused build.rs discovery",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = false\n'
+                    ),
+                    "crates/cw-base/build.rs": "fn main() {}\n",
+                },
+                {"docs/design/cw-kit/1_overview.md": "# overview updated\n"},
+            ),
+            (
+                "integration test named tests/build.rs is not a Cargo build script",
+                {
+                    "crates/cw-mcp/Cargo.toml": (
+                        '[package]\nname = "cw-mcp"\nversion = "0.1.0"\nreadme = "README.md"\n'
+                    ),
+                    "crates/cw-mcp/tests/build.rs": "#[test]\nfn ok() {}\n",
+                },
+                {"docs/design/cw-kit/1_overview.md": "# overview updated\n"},
+            ),
+            (
+                "virtual workspace root build.rs without root [package] is not auto-discovered",
+                {"build.rs": "fn main() {}\n"},
+                {"docs/design/cw-kit/1_overview.md": "# overview updated\n"},
+            ),
+        ]
+
+        for label, extra_base, changes in narrow_cases:
+            with self.subTest(label=label):
+                files = self._base_workspace_files()
+                files.update(extra_base)
+                root, env, base_sha = self._init_repo(files)
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("portable"), "true")
+                self.assertEqual(outputs.get("prose_only"), "true")
+                self.assertEqual(outputs.get("prose_reason"), "proven-prose-only")
+
+        # Even with build = false, include_str! inside build.rs still marks its target as a build input.
+        files = self._base_workspace_files()
+        files.update(
+            {
+                "crates/cw-base/Cargo.toml": (
+                    '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                    'readme = "README.md"\nbuild = false\n'
+                ),
+                "crates/cw-base/build.rs": 'const DOC: &str = include_str!("../../docs/shared.md");\n',
+            }
+        )
+        root, env, base_sha = self._init_repo(files)
+        self._commit(root, env, {"docs/shared.md": "# shared updated\n"})
+        outputs, _ = self._run_detect(
+            root,
+            env,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_REF": "agent-main",
+                "PR_BASE": base_sha,
+            },
+        )
+        self.assertEqual(outputs.get("portable"), "false")
+        self.assertEqual(outputs.get("prose_only"), "false")
+        self.assertEqual(outputs.get("prose_reason"), "build-input-markdown")
+
     def test_integration_push_coverage_and_fallbacks(self):
         root, env, base_sha = self._init_repo(self._base_workspace_files())
         self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated prose\n"})
@@ -1513,6 +1762,7 @@ class CiScopeClassifierTest(unittest.TestCase):
             "docs/design/cw-kit/1_overview.md": (REPO_ROOT / "docs/design/cw-kit/1_overview.md").read_text(encoding="utf-8"),
             "crates/cw-sandbox/src/lib.rs": (REPO_ROOT / "crates/cw-sandbox/src/lib.rs").read_text(encoding="utf-8"),
             "crates/cw-sandbox/README.md": (REPO_ROOT / "crates/cw-sandbox/README.md").read_text(encoding="utf-8"),
+            "crates/cw-mcp/tests/build.rs": (REPO_ROOT / "crates/cw-mcp/tests/build.rs").read_text(encoding="utf-8"),
         }
         for manifest in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
             rel = manifest.relative_to(REPO_ROOT).as_posix()
