@@ -1138,7 +1138,12 @@ fn a_runtime_table_binds_what_exists_and_keeps_a_link_a_link() {
             root.join("absent.conf"),
             PathBuf::from("/dev/null"),
         ],
-        &[cert.clone(), lib.join("libc.so"), root.join("absent.pem")],
+        &[
+            cert.clone(),
+            lib.join("libc.so"),
+            root.join("absent.pem"),
+            PathBuf::from("/dev/null"),
+        ],
     )
     .expect("the runtime table");
 

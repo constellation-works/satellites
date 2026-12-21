@@ -368,7 +368,7 @@ impl Plan {
                     push_mount(&mut plan.args, "--ro-bind", file)?;
                 }
             }
-            for path in readable {
+            for path in readable.iter().filter(|path| !path.starts_with("/dev")) {
                 if !under(path, &bound) && path.exists() {
                     push_mount(&mut plan.args, "--ro-bind", path)?;
                 }
