@@ -1,14 +1,17 @@
 """Offline contract and Cargo resolver tests for scripts/minimum.py."""
 
+import contextlib
 import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "minimum.py"
@@ -395,6 +398,159 @@ class MinimumCliIntegrationTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, "overlapping ^0/^0.2.0 lockfile was accepted")
             self.assertIn("^0", result.stderr)
             self.assertIn("^0.2.0", result.stderr)
+
+    def _prepare_refresh_fixture(self, root, prior_bytes=b"# prior reviewed lockfile\n"):
+        registry = root / "registry"
+        _write_local_registry(registry, {"syn": ["2.0.117", "2.0.119"]})
+        env = _isolated_cargo_env(root / "cargo-home", registry)
+        workspace = root / "workspace"
+        _write_workspace(workspace, {"app": 'syn = "2.0.117"\n'})
+        subprocess.run(
+            ["cargo", "generate-lockfile"],
+            cwd=workspace,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        scripts_dir = workspace / "scripts"
+        scripts_dir.mkdir()
+        lock_path = scripts_dir / "minimum.lock"
+        lock_path.write_bytes(prior_bytes)
+        os.chmod(lock_path, 0o644)
+        return workspace, lock_path, env
+
+    def test_refresh_partial_write_failure_preserves_existing_lockfile(self):
+        prior = b"# prior reviewed lockfile\n"
+        with tempfile.TemporaryDirectory() as temp:
+            workspace, lock_path, env = self._prepare_refresh_fixture(Path(temp), prior)
+            prior_stat = lock_path.stat()
+            staged = {}
+
+            def fail_after_partial_write(fsrc, fdst, length=0):
+                del length
+                temp_path = Path(fdst.name)
+                staged["path"] = temp_path
+                chunk = fsrc.read(11)
+                fdst.write(chunk)
+                fdst.flush()
+                staged["written"] = len(chunk)
+                raise OSError("injected write failure after 11 bytes")
+
+            with (
+                contextlib.chdir(workspace),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(sys, "argv", ["minimum.py", "--refresh"]),
+                mock.patch.object(minimum.shutil, "copyfileobj", fail_after_partial_write),
+            ):
+                with self.assertRaisesRegex(OSError, "injected write failure after 11 bytes"):
+                    minimum.main()
+
+            self.assertIn("path", staged)
+            self.assertEqual(staged["written"], 11)
+            self.assertEqual(staged["path"].parent.resolve(), lock_path.parent.resolve())
+            self.assertNotEqual(staged["path"], lock_path)
+            self.assertEqual(lock_path.read_bytes(), prior)
+            after_stat = lock_path.stat()
+            self.assertEqual(after_stat.st_ino, prior_stat.st_ino)
+            self.assertEqual(stat.S_IMODE(after_stat.st_mode), stat.S_IMODE(prior_stat.st_mode))
+            self.assertEqual([p.name for p in lock_path.parent.iterdir()], ["minimum.lock"])
+
+    def test_refresh_fsync_and_replace_failures_preserve_existing_lockfile(self):
+        prior = b"# prior reviewed lockfile\n"
+        real_fsync = os.fsync
+        real_replace = os.replace
+        for stage in ("fsync", "replace"):
+            with self.subTest(stage=stage):
+                with tempfile.TemporaryDirectory() as temp:
+                    workspace, lock_path, env = self._prepare_refresh_fixture(Path(temp), prior)
+                    prior_stat = lock_path.stat()
+                    injected = {}
+
+                    def fail_fsync(fd):
+                        if stage == "fsync":
+                            injected["called"] = True
+                            raise OSError("injected fsync failure")
+                        real_fsync(fd)
+
+                    def fail_replace(src, dst):
+                        src_path = Path(src)
+                        self.assertEqual(src_path.parent.resolve(), lock_path.parent.resolve())
+                        self.assertNotEqual(src_path, lock_path)
+                        self.assertEqual(Path(dst).resolve(), lock_path.resolve())
+                        self.assertEqual(
+                            _resolved_registry_versions(src_path),
+                            [("syn", "2.0.117")],
+                        )
+                        if stage == "replace":
+                            injected["called"] = True
+                            raise OSError("injected replace failure")
+                        real_replace(src, dst)
+
+                    with (
+                        contextlib.chdir(workspace),
+                        mock.patch.dict(os.environ, env, clear=True),
+                        mock.patch.object(sys, "argv", ["minimum.py", "--refresh"]),
+                        mock.patch.object(minimum.os, "fsync", fail_fsync),
+                        mock.patch.object(minimum.os, "replace", fail_replace),
+                    ):
+                        with self.assertRaisesRegex(OSError, f"injected {stage} failure"):
+                            minimum.main()
+
+                    self.assertTrue(injected.get("called"))
+                    self.assertEqual(lock_path.read_bytes(), prior)
+                    self.assertEqual(lock_path.stat().st_ino, prior_stat.st_ino)
+                    self.assertEqual([p.name for p in lock_path.parent.iterdir()], ["minimum.lock"])
+
+    def test_refresh_replaces_lockfile_atomically_and_preserves_mode(self):
+        prior = b"# prior reviewed lockfile\n"
+        with tempfile.TemporaryDirectory() as temp:
+            workspace, lock_path, env = self._prepare_refresh_fixture(Path(temp), prior)
+            prior_ino = lock_path.stat().st_ino
+            parent_ino = lock_path.parent.stat().st_ino
+            events = []
+            observed = {}
+            real_fsync = os.fsync
+            real_replace = os.replace
+
+            def record_fsync(fd):
+                events.append(("fsync", os.fstat(fd).st_ino))
+                real_fsync(fd)
+
+            def record_replace(src, dst):
+                src_path = Path(src)
+                dst_path = Path(dst)
+                self.assertEqual(src_path.parent.resolve(), lock_path.parent.resolve())
+                self.assertNotEqual(src_path, lock_path)
+                self.assertEqual(dst_path.resolve(), lock_path.resolve())
+                observed["staged_ino"] = src_path.stat().st_ino
+                observed["staged_bytes"] = src_path.read_bytes()
+                observed["staged_mode"] = stat.S_IMODE(src_path.stat().st_mode)
+                events.append(("replace", observed["staged_ino"], dst_path.name))
+                real_replace(src, dst)
+
+            with (
+                contextlib.chdir(workspace),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(sys, "argv", ["minimum.py", "--refresh"]),
+                mock.patch.object(minimum.os, "fsync", record_fsync),
+                mock.patch.object(minimum.os, "replace", record_replace),
+            ):
+                minimum.main()
+
+            staged_ino = observed["staged_ino"]
+            replace_index = events.index(("replace", staged_ino, "minimum.lock"))
+            self.assertIn(("fsync", staged_ino), events[:replace_index])
+            self.assertIn(("fsync", parent_ino), events[replace_index + 1 :])
+
+            after_stat = lock_path.stat()
+            self.assertEqual(observed["staged_mode"], 0o644)
+            self.assertEqual(lock_path.read_bytes(), observed["staged_bytes"])
+            self.assertEqual(after_stat.st_ino, staged_ino)
+            self.assertNotEqual(after_stat.st_ino, prior_ino)
+            self.assertEqual(stat.S_IMODE(after_stat.st_mode), 0o644)
+            self.assertEqual(_resolved_registry_versions(lock_path), [("syn", "2.0.117")])
+            self.assertEqual([p.name for p in lock_path.parent.iterdir()], ["minimum.lock"])
 
 
 if __name__ == "__main__":
