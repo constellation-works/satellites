@@ -97,6 +97,46 @@ def _resolved_registry_versions(lock_path):
     )
 
 
+def _locked_registry_versions(lock):
+    versions = {}
+    for pkg in lock.get("package", []):
+        if pkg.get("source", "").startswith("registry+"):
+            versions.setdefault(pkg["name"], set()).add(pkg["version"])
+    return versions
+
+
+def _assert_workspace_floors(case, parsed, lock, *, lock_label):
+    """Each pin's exact floor is in `lock`.
+
+    One pin for a package is a bare single-line pin. Several pins for one
+    package are incompatible lines and name that package in `package`.
+    """
+    locked_versions = _locked_registry_versions(lock)
+    case.assertTrue(parsed)
+    grouped = {}
+    for key, spec in parsed.items():
+        grouped.setdefault(spec.get("package", key), []).append((key, spec))
+    for package_name, pins in grouped.items():
+        single_line = len(pins) == 1
+        for key, spec in pins:
+            if single_line:
+                case.assertNotIn("package", spec, f"expected bare single-line pin for {key}")
+                lookup = key
+            else:
+                case.assertEqual(
+                    spec.get("package"),
+                    package_name,
+                    f"expected aliased pin for {package_name}, got {key}",
+                )
+                lookup = package_name
+            expected_version = spec["version"].removeprefix("=")
+            case.assertIn(
+                expected_version,
+                locked_versions.get(lookup, set()),
+                f"{lookup} floor {expected_version} missing from {lock_label}",
+            )
+
+
 class MinimumPinsTest(unittest.TestCase):
     def test_single_line_format_and_partial_versions(self):
         packages = [
@@ -258,20 +298,64 @@ class MinimumPinsTest(unittest.TestCase):
         )
         parsed = _parse_pins(minimum.pins(metadata["packages"]))
         lock = tomllib.loads((REPO_ROOT / "scripts" / "minimum.lock").read_text())
-        locked_versions = {}
-        for pkg in lock["package"]:
-            if pkg.get("source", "").startswith("registry+"):
-                locked_versions.setdefault(pkg["name"], set()).add(pkg["version"])
+        _assert_workspace_floors(self, parsed, lock, lock_label="scripts/minimum.lock")
 
-        self.assertTrue(parsed)
-        for key, spec in parsed.items():
-            self.assertNotIn("package", spec, f"expected bare single-line pin for {key}")
-            expected_version = spec["version"].removeprefix("=")
-            self.assertIn(
-                expected_version,
-                locked_versions.get(key, set()),
-                f"{key} floor {expected_version} missing from scripts/minimum.lock",
+    def test_aliased_floors_match_lock_and_a_missing_floor_fails(self):
+        packages = [
+            _pkg("a", _dep("syn", "^2.0.117")),
+            _pkg("b", _dep("syn", "^3.0.10")),
+        ]
+        parsed = _parse_pins(minimum.pins(packages))
+        self.assertEqual(
+            sorted((entry.get("package", key), entry["version"]) for key, entry in parsed.items()),
+            [("syn", "=2.0.117"), ("syn", "=3.0.10")],
+        )
+        self.assertTrue(all("package" in spec for spec in parsed.values()))
+        lock = {
+            "package": [
+                {"name": "syn", "version": "2.0.117", "source": CRATES_IO},
+                {"name": "syn", "version": "3.0.10", "source": CRATES_IO},
+            ]
+        }
+        _assert_workspace_floors(self, parsed, lock, lock_label="both floors")
+        for missing in ("2.0.117", "3.0.10"):
+            with self.subTest(missing=missing):
+                incomplete = {
+                    "package": [pkg for pkg in lock["package"] if pkg["version"] != missing]
+                }
+                with self.assertRaises(AssertionError) as ctx:
+                    _assert_workspace_floors(self, parsed, incomplete, lock_label="incomplete lock")
+                message = str(ctx.exception)
+                self.assertIn(missing, message)
+                self.assertIn("missing from incomplete lock", message)
+
+    def test_single_line_floor_stays_bare_and_must_be_locked(self):
+        parsed = _parse_pins(minimum.pins([_pkg("app", _dep("syn", "^2.0.117"))]))
+        lock = {
+            "package": [
+                {"name": "syn", "version": "2.0.117", "source": CRATES_IO},
+            ]
+        }
+        _assert_workspace_floors(self, parsed, lock, lock_label="scripts/minimum.lock")
+        self.assertNotIn("package", next(iter(parsed.values())))
+        aliased = {
+            "syn-2-0-117": {
+                "package": "syn",
+                "version": "=2.0.117",
+                "default-features": False,
+            }
+        }
+        with self.assertRaises(AssertionError) as ctx:
+            _assert_workspace_floors(self, aliased, lock, lock_label="scripts/minimum.lock")
+        self.assertIn("expected bare single-line pin for syn-2-0-117", str(ctx.exception))
+        with self.assertRaises(AssertionError) as ctx:
+            _assert_workspace_floors(
+                self, parsed, {"package": []}, lock_label="scripts/minimum.lock"
             )
+        self.assertIn(
+            "syn floor 2.0.117 missing from scripts/minimum.lock",
+            str(ctx.exception),
+        )
 
 
 class MinimumCliIntegrationTest(unittest.TestCase):
@@ -339,6 +423,32 @@ class MinimumCliIntegrationTest(unittest.TestCase):
                 _resolved_registry_versions(lock_path),
                 [("syn", "2.0.117"), ("syn", "3.0.10")],
             )
+            metadata = json.loads(
+                subprocess.check_output(
+                    ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+                    cwd=workspace,
+                    env=env,
+                    text=True,
+                )
+            )
+            parsed = _parse_pins(minimum.pins(metadata["packages"]))
+            refreshed = tomllib.loads(lock_path.read_text())
+            _assert_workspace_floors(self, parsed, refreshed, lock_label="scripts/minimum.lock")
+            for missing in ("2.0.117", "3.0.10"):
+                with self.subTest(missing=missing):
+                    incomplete = {
+                        "package": [
+                            pkg
+                            for pkg in refreshed["package"]
+                            if not (pkg.get("name") == "syn" and pkg.get("version") == missing)
+                        ]
+                    }
+                    with self.assertRaises(AssertionError) as ctx:
+                        _assert_workspace_floors(
+                            self, parsed, incomplete, lock_label="incomplete lock"
+                        )
+                    message = str(ctx.exception)
+                    self.assertIn(f"syn floor {missing} missing from incomplete lock", message)
 
             # Checking mode must accept the refreshed dual-pinned lockfile.
             check_ok = subprocess.run(
