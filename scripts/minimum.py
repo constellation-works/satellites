@@ -63,10 +63,15 @@ def pins(packages):
 
     for name, entry in sorted(requirements.items()):
         unique_reqs_list = list(dict.fromkeys(entry["reqs"]))
-        if None in entry["lines"] and len(unique_reqs_list) > 1:
+        if None in entry["lines"]:
             unique_reqs = ", ".join(unique_reqs_list)
+            if len(unique_reqs_list) > 1:
+                raise ValueError(
+                    f"Cannot pin overlapping minimum requirements for {name}: {unique_reqs}"
+                )
             raise ValueError(
-                f"Cannot pin overlapping minimum requirements for {name}: {unique_reqs}"
+                f"Unsupported minimum for {name} {unique_reqs}: "
+                "a sibling pin cannot span semver-incompatible lines"
             )
 
     used = {name.replace("-", "_") for name in requirements}
