@@ -920,6 +920,19 @@ class CiScopeWorkflowTest(unittest.TestCase):
         ).stdout
         self.assertIn("make ci-prose", help_text)
 
+    def _assert_help_identifies_command(self, help_text, command):
+        # Match at an argument boundary: an occurrence followed by an
+        # attached word character or hyphen, or by a space-separated flag,
+        # is a different invocation. Without this, the bare
+        # `python3 -I scripts/minimum.py` is satisfied by the prefix of
+        # `python3 -I scripts/minimum.py --deny` (STD-04 §R10, §R13).
+        pattern = re.escape(command) + r"(?![\w-])(?![ \t]+-[\w-])"
+        self.assertIsNotNone(
+            re.search(pattern, help_text),
+            f"make help must identify the Linux CI minimum-graph command {command!r} "
+            "at an argument boundary so a reader can reproduce it; this protects the STD-04 §R13 help-text claim",
+        )
+
     def test_make_help_identifies_both_minimum_graph_checks(self):
         # STD-04 §R13 structural guard: the `make ci` help claim must name
         # every distinct minimum-graph command the Linux workflow runs.
@@ -948,12 +961,31 @@ class CiScopeWorkflowTest(unittest.TestCase):
             encoding="utf-8",
         ).stdout
         for command in workflow_commands:
-            self.assertIn(
-                command,
-                help_text,
-                f"make help must identify the Linux CI minimum-graph command {command!r} "
-                "so a reader can reproduce it; this protects the STD-04 §R13 help-text claim",
-            )
+            self._assert_help_identifies_command(help_text, command)
+
+    def test_make_help_guard_rejects_help_missing_one_minimum_command(self):
+        # STD-04 §R10/R13 negative coverage: the guard above must fail when
+        # either distinct minimum-graph command is omitted from help text.
+        deny_command = "python3 -I scripts/minimum.py --deny"
+        bare_command = "python3 -I scripts/minimum.py"
+        deny_help = f"{deny_command} (minimum-graph advisory check),\n"
+        bare_help = f"{bare_command} (minimum-dependency build)\n"
+
+        # Positive controls: each command on its own, and both together in
+        # the order `make help` lists them, must pass.
+        self._assert_help_identifies_command(deny_help, deny_command)
+        self._assert_help_identifies_command(bare_help, bare_command)
+        self._assert_help_identifies_command(deny_help + bare_help, deny_command)
+        self._assert_help_identifies_command(deny_help + bare_help, bare_command)
+        self._assert_help_identifies_command(bare_help + deny_help, bare_command)
+        self._assert_help_identifies_command(bare_help + deny_help, deny_command)
+
+        # The --deny invocation must not satisfy the bare command, and the
+        # bare command must not satisfy --deny.
+        with self.assertRaises(AssertionError):
+            self._assert_help_identifies_command(deny_help, bare_command)
+        with self.assertRaises(AssertionError):
+            self._assert_help_identifies_command(bare_help, deny_command)
 
     def test_workflow_event_and_gating_matrix(self):
         all_steps = self.workflow["jobs"]["linux"]["steps"]
