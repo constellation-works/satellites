@@ -43,7 +43,12 @@ help:
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + hostile-env-test)"
-	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml): sh scripts/semver.sh,"
+	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml), except on pull"
+	@echo "                        requests outside main and agent-main pushes proven to change only unshipped"
+	@echo "                        prose Markdown (with a passing prior CI run on agent-main): there it skips"
+	@echo "                        these steps with an explicit notice and still runs make ci. Build inputs,"
+	@echo "                        shipped crate Markdown, uncertain scope, manual runs and main release checks"
+	@echo "                        always run the full set: sh scripts/semver.sh,"
 	@echo "                        cargo package --workspace --locked,"
 	@echo "                        python3 -I scripts/minimum.py --deny (minimum-graph advisory check),"
 	@echo "                        python3 -I scripts/minimum.py (minimum-dependency build), and Rust 1.89.0 nextest + doctests"
@@ -196,7 +201,10 @@ ci-fast: advisor-gate-test ci-scope-test minimum-test fmt-check standards-check 
 ci-lint: clippy doc deny
 
 # Shared check suite. Linux CI adds semver, package, minimum-dependency and
-# Rust 1.89 checks after `make ci` in .github/workflows/ci.yml.
+# Rust 1.89 checks after `make ci` in .github/workflows/ci.yml, except on pull
+# requests outside main and agent-main pushes proven to change only unshipped
+# prose Markdown (with a passing prior CI run on agent-main), where it skips
+# those steps with an explicit notice and still runs `make ci`.
 ci: ci-fast ci-lint test hostile-env-test
 
 redact-bench:
