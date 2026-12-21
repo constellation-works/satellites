@@ -40,11 +40,15 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 The required Linux job also checks release readiness on stable Rust.
 
-- `sh scripts/semver.sh` uses cargo-semver-checks 0.52.0 against the latest compatible baseline
-  selected from crates.io for each published crate. Only an HTTP 404 for the unpublished
-  cw-sandbox excludes it. A deliberate break needs a migration note in the crate README
-  and Daniel's approval for a breaking version bump (for example, 0.1 to 0.2).
-  The gate reads the version from Cargo.toml. There is no skip label.
+- `sh scripts/semver.sh` runs cargo-semver-checks 0.52.0 with no explicit baseline version.
+  For each published crate it takes the version from Cargo.toml as a ceiling and chooses
+  the baseline from crates.io at or below it: the highest non-yanked stable release, or,
+  if none qualifies, the highest remaining eligible version (it errors if there is none).
+  There is no same-compatible-series limit, so a crate versioned 0.2.0 whose only
+  published release is 0.1.0 still compares against 0.1.0 across the breaking bump.
+  Only an HTTP 404 for the unpublished cw-sandbox excludes it. A deliberate break needs
+  a migration note in the crate README and Daniel's approval for a breaking version bump
+  (for example, 0.1 to 0.2). There is no skip label.
 - `cargo package --workspace --locked` builds the unpacked archives, including unreleased crates.
 - Rust 1.89.0 runs nextest across all targets and runs doctests against the committed lockfile.
 - `python3 -I scripts/minimum.py` builds libraries and tests with the lowest simultaneous
