@@ -590,6 +590,87 @@ echo "content=$(cat "$TOKEN" 2>/dev/null)"
     assert_eq!(fs::read(&token).expect("unchanged"), b"secret\n");
 }
 
+/// A second stand-in beneath the first would need a mount point on a
+/// read-only filesystem, and the sandbox would not start.
+#[test]
+fn a_mask_of_nested_directories_starts_and_shows_the_stand_in() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_mask_of_nested_directories_starts_and_shows_the_stand_in")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    let inner = home.join("inner");
+    fs::create_dir(&sentinel).expect("the stand-in");
+    fs::create_dir_all(&inner).expect("the masked directories");
+    fs::write(inner.join("key"), b"secret\n").expect("a file in them");
+
+    for targets in [
+        vec![home.clone(), inner.clone()],
+        vec![inner.clone(), home.clone()],
+    ] {
+        let mut plan = Plan::host_readonly(wrapper.clone()).expect("the host view");
+        plan.mask(
+            &Mask {
+                sentinel: sentinel.clone(),
+                targets: targets.clone(),
+                files: Vec::new(),
+            },
+            &Mounts::host().expect("the mount table"),
+        )
+        .expect("mask");
+
+        let ran = run(
+            &plan,
+            r#"echo "entries=$(ls -A "$MASKED" | wc -l)""#,
+            &[("MASKED", &home)],
+        );
+
+        assert_eq!(results(&ran), ["entries=0"], "{targets:?}: {}", ran.stderr);
+    }
+}
+
+#[test]
+fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_hidden_directory_does_not_name_what_is_hidden_beneath_it")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let config = root.join("config");
+    let (inner, token) = (config.join("inner"), config.join("token"));
+    fs::create_dir_all(&inner).expect("the hidden directories");
+    fs::write(&token, b"secret\n").expect("a hidden file");
+
+    for directories in [
+        [config.clone(), inner.clone()],
+        [inner.clone(), config.clone()],
+    ] {
+        let mut plan = Plan::host_readonly(wrapper.clone()).expect("the host view");
+        plan.hide(
+            &directories,
+            std::slice::from_ref(&token),
+            &Mounts::host().expect("the mount table"),
+        )
+        .expect("hide");
+
+        let ran = run(
+            &plan,
+            r#"echo "entries=$(ls -A "$CONFIG" | wc -l)""#,
+            &[("CONFIG", &config)],
+        );
+
+        assert_eq!(
+            results(&ran),
+            ["entries=0"],
+            "{directories:?}: {}",
+            ran.stderr
+        );
+    }
+}
+
 /// A descriptor names the object that was opened. Replacing the path
 /// afterwards does not change what the child writes to.
 #[test]

@@ -863,6 +863,132 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     assert!(matches!(reached, Err(Error::Mask { .. })), "{reached:?}");
 }
 
+/// The stand-in is read-only, so Bubblewrap could not create a mount point
+/// for a directory beneath one it already covers.
+#[test]
+fn a_mask_mounts_only_the_topmost_of_nested_directories() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    let (inner, deep) = (home.join("inner"), home.join("inner/deep"));
+    let beside = root.join("home-old");
+    for directory in [&sentinel, &deep, &beside] {
+        fs::create_dir_all(directory).expect("a directory");
+    }
+    symlink(&inner, root.join("view")).expect("a second spelling of a covered directory");
+    let (sentinel_text, home_text, beside_text) = (exact(&sentinel), exact(&home), exact(&beside));
+
+    for targets in [
+        vec![home.clone(), beside.clone(), inner.clone(), deep.clone()],
+        vec![deep.clone(), beside.clone(), inner.clone(), home.clone()],
+        vec![
+            inner.clone(),
+            beside.clone(),
+            home.clone(),
+            home.clone(),
+            root.join("view"),
+        ],
+    ] {
+        let mask = Mask {
+            sentinel: sentinel.clone(),
+            targets: targets.clone(),
+            files: Vec::new(),
+        };
+        let mut plan = Plan::render_only();
+        plan.mask(&mask, &Mounts::parse(b"")).expect("mask");
+
+        assert_eq!(added(&plan).len(), 6, "{targets:?}: {:?}", added(&plan));
+        for target in [&home_text, &beside_text] {
+            assert!(
+                added(&plan)
+                    .chunks(3)
+                    .any(|mount| mount == ["--ro-bind", &sentinel_text, target]),
+                "{targets:?}: {:?}",
+                added(&plan)
+            );
+        }
+    }
+}
+
+/// A directory another one covers is still checked like any other.
+#[test]
+fn a_mask_refuses_a_covered_directory_that_is_not_one() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    fs::create_dir(&sentinel).expect("the stand-in");
+    fs::create_dir(&home).expect("the masked directory");
+    fs::write(home.join("key"), b"secret\n").expect("a file inside it");
+
+    for name in ["key", "absent"] {
+        let inside = home.join(name);
+        for targets in [[&home, &inside], [&inside, &home]] {
+            let mut plan = Plan::render_only();
+            let result = plan.mask(
+                &Mask {
+                    sentinel: sentinel.clone(),
+                    targets: targets.iter().map(|&path| path.clone()).collect(),
+                    files: Vec::new(),
+                },
+                &Mounts::parse(b""),
+            );
+            assert!(
+                matches!(result, Err(Error::Mask { .. } | Error::Unresolved { .. })),
+                "{targets:?}: {result:?}"
+            );
+            assert!(added(&plan).is_empty(), "{targets:?}");
+        }
+    }
+}
+
+/// A hidden directory is a writable empty filesystem, so a mount beneath it
+/// would be created there and would name what was hidden.
+#[test]
+fn a_hide_mounts_nothing_beneath_a_hidden_directory() {
+    let (_dir, root) = root();
+    let (config, beside) = (root.join("config"), root.join("config-old"));
+    let (inner, token) = (config.join("inner"), config.join("token"));
+    let deep = inner.join("deep");
+    fs::create_dir_all(&inner).expect("the directories");
+    fs::create_dir(&beside).expect("a directory beside them");
+    fs::write(&token, b"secret\n").expect("a file inside");
+    fs::write(&deep, b"secret\n").expect("a file further inside");
+    let (config_text, beside_text) = (exact(&config), exact(&beside));
+    let none = Mounts::parse(b"");
+
+    for (directories, files) in [
+        (
+            vec![config.clone(), inner.clone(), beside.clone()],
+            vec![token.clone(), deep.clone()],
+        ),
+        (
+            vec![inner.clone(), beside.clone(), config.clone()],
+            vec![deep.clone(), token.clone()],
+        ),
+        (
+            vec![beside.clone()],
+            vec![token.clone(), config.clone(), inner.clone(), config.clone()],
+        ),
+    ] {
+        let mut plan = Plan::render_only();
+        plan.hide(&directories, &files, &none).expect("hide");
+        assert_eq!(
+            added(&plan),
+            ["--tmpfs", &config_text, "--tmpfs", &beside_text],
+            "{directories:?} {files:?}"
+        );
+    }
+
+    // A grant inside a covered directory still refuses the plan.
+    let grant_text = exact(&inner.join("deep"));
+    let grant = ["--bind", grant_text.as_str(), grant_text.as_str()];
+    for directories in [[&config, &inner], [&inner, &config]] {
+        let mut plan = Plan::render_only();
+        plan.raw(grant);
+        let result = plan.hide(&directories.map(Clone::clone), &[], &none);
+        assert!(matches!(result, Err(Error::Mask { .. })), "{result:?}");
+        assert_eq!(added(&plan), grant);
+    }
+}
+
 /// The host view's own top-level binds are not a caller's grant: hiding
 /// such a directory succeeds unless the caller granted a path at or
 /// inside it.
