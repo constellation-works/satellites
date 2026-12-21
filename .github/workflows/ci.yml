@@ -24,6 +24,7 @@ jobs:
       portable: ${{ steps.detect.outputs.portable }}
       prose_only: ${{ steps.detect.outputs.prose_only }}
       prose_reason: ${{ steps.detect.outputs.prose_reason }}
+      superseded: ${{ steps.detect.outputs.superseded }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0, persist-credentials: false }
@@ -311,26 +312,23 @@ jobs:
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   return None
 
-          def previous_push_covered(base, branch):
+          def github_api_get(path):
               if not GITHUB_TOKEN:
-                  return False
+                  return None
               repo = os.environ.get("GITHUB_REPOSITORY", "")
               api_url = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
               if not REPO_RE.fullmatch(repo):
-                  return False
+                  return None
               parsed = urllib.parse.urlsplit(api_url)
               if parsed.scheme == "https":
                   if not parsed.netloc:
-                      return False
+                      return None
               elif parsed.scheme == "http":
                   if parsed.hostname not in ("127.0.0.1", "localhost"):
-                      return False
+                      return None
               else:
-                  return False
-              url = (
-                  f"{api_url.rstrip('/')}/repos/{repo}/actions/workflows/ci.yml/runs"
-                  f"?head_sha={base}&status=completed&per_page=100"
-              )
+                  return None
+              url = f"{api_url.rstrip('/')}/repos/{repo}/{path.lstrip('/')}"
               req = urllib.request.Request(
                   url,
                   headers={
@@ -344,9 +342,16 @@ jobs:
                   opener = urllib.request.build_opener(NoRedirect)
                   with opener.open(req, timeout=10) as resp:
                       if resp.status != 200:
-                          return False
-                      payload = json.loads(resp.read().decode("utf-8"))
+                          return None
+                      return json.loads(resp.read().decode("utf-8"))
               except Exception:
+                  return None
+
+          def previous_push_covered(base, branch):
+              payload = github_api_get(
+                  f"actions/workflows/ci.yml/runs?head_sha={base}&status=completed&per_page=100"
+              )
+              if not isinstance(payload, dict):
                   return False
               runs = payload.get("workflow_runs")
               if not isinstance(runs, list):
@@ -367,6 +372,24 @@ jobs:
                   reverse=True,
               )
               return matching[0].get("conclusion") == "success"
+
+          def branch_tip_superseded(branch):
+              try:
+                  head_sha = git("rev-parse", "HEAD").decode("ascii").strip()
+              except (subprocess.CalledProcessError, UnicodeDecodeError):
+                  return False
+              if not SHA_RE.fullmatch(head_sha):
+                  return False
+              payload = github_api_get(f"git/ref/heads/{urllib.parse.quote(branch, safe='-._/')}")
+              if not isinstance(payload, dict):
+                  return False
+              obj = payload.get("object")
+              if not isinstance(obj, dict):
+                  return False
+              remote_sha = obj.get("sha")
+              if not isinstance(remote_sha, str) or not SHA_RE.fullmatch(remote_sha):
+                  return False
+              return remote_sha != head_sha
 
           def parse_diff(base):
               if not SHA_RE.fullmatch(base) or base == "0" * 40:
@@ -500,15 +523,22 @@ jobs:
               return False, False, "unsupported-event"
 
           portable, prose_only, prose_reason = classify()
+          superseded = (
+              os.environ.get("EVENT_NAME", "") == "push"
+              and os.environ.get("REF", "") == "refs/heads/agent-main"
+              and not prose_only
+              and branch_tip_superseded("agent-main")
+          )
           print(
               f"ci-scope: event={os.environ.get('EVENT_NAME', '')} "
               f"portable={str(portable).lower()} prose_only={str(prose_only).lower()} "
-              f"reason={prose_reason}"
+              f"superseded={str(superseded).lower()} reason={prose_reason}"
           )
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print("portable=" + str(portable).lower(), file=output)
               print("prose_only=" + str(prose_only).lower(), file=output)
               print("prose_reason=" + prose_reason, file=output)
+              print("superseded=" + str(superseded).lower(), file=output)
           PY
   linux:
     name: ci (ubuntu-latest)
@@ -545,25 +575,30 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1
         with: { toolchain: "1.96.0", components: "rustfmt, clippy" }
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
+      - if: ${{ runner.os != 'Linux' || needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - if: ${{ runner.os != 'Linux' || needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true' }}
+        uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
         with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }
       # The broker and Bubblewrap tests make namespaces without privilege,
       # through a user namespace, which this image's AppArmor policy refuses
       # by default.
-      - if: runner.os == 'Linux'
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Use the runner's installed Bubblewrap without upgrading packages.
       # The probe also requires descriptor binds and a working child.
-      - if: runner.os == 'Linux'
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
         run: |
           test -x /usr/bin/bwrap
           /usr/bin/bwrap --version
-      - run: make ci
-      - name: Report skipped release checks
+      - if: ${{ runner.os == 'Linux' && needs.changes.result == 'success' && needs.changes.outputs.prose_only == 'true' }}
+        run: make ci-prose
+      - if: ${{ runner.os != 'Linux' || needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true' }}
+        run: make ci
+      - name: Report skipped checks
         if: ${{ runner.os == 'Linux' && needs.changes.result == 'success' && needs.changes.outputs.prose_only == 'true' }}
         run: |
-          echo "Skipping Linux release checks (semver, cargo package, minimum dependencies, Rust 1.89) for proven prose-only change; make ci and documentation checks ran."
+          echo "Skipping Rust builds, test suites, packaging, Linux release checks (semver, cargo package, minimum dependencies, Rust 1.89) and native macOS CI for proven prose-only change; make ci-prose documentation and policy checks ran."
       # Keep these steps inside the required Linux check.
       - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
         uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172
@@ -586,10 +621,10 @@ jobs:
           cargo +1.89.0 test --workspace --doc --locked
   macos-direct:
     # Native file handling and process behavior differ from Linux.
-    # Run pushes, release PRs to main and manual dispatches without waiting on
-    # `changes`, so Linux scope-check latency cannot invert branch-push queue order.
+    # Run main release pushes, release PRs to main and manual dispatches without
+    # waiting on `changes`; none of these paths may narrow.
     name: ci (macos-latest, direct)
-    if: ${{ github.event.action != 'closed' && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
+    if: ${{ github.event.action != 'closed' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     # Coalesce only branch pushes. Keep Linux per commit and isolate release runs.
     concurrency:
       group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
@@ -604,13 +639,24 @@ jobs:
       # with a SKIP line, anywhere else (STD-04 R8, R10).
       CW_SANDBOX_REQUIRE_SEATBELT: "1"
     steps: *checks
-  macos-pr:
-    # Non-main PRs skip macOS when `changes` proves only portable files changed.
-    name: ci (macos-latest, pr)
+  macos-scoped:
+    # Non-main PRs skip macOS when `changes` proves only portable or prose-only files changed.
+    # Integration pushes to agent-main skip macOS when `changes` proves a covered prose-only
+    # change, or when an uncovered push is already superseded by a newer branch tip (failed
+    # closed in the `macos` gate so a later prose-only push cannot treat it as covered).
+    name: ci (macos-latest, scoped)
     needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.action != 'closed' && (needs.changes.result != 'success' || needs.changes.outputs.portable != 'true') }}
+    if: >-
+      ${{
+        !cancelled()
+        && github.event.action != 'closed'
+        && (
+          (github.event_name == 'pull_request' && github.base_ref != 'main' && (needs.changes.result != 'success' || (needs.changes.outputs.portable != 'true' && needs.changes.outputs.prose_only != 'true')))
+          || (github.event_name == 'push' && github.ref == 'refs/heads/agent-main' && (needs.changes.result != 'success' || (needs.changes.outputs.prose_only != 'true' && needs.changes.outputs.superseded != 'true')))
+        )
+      }}
     concurrency:
-      group: native-ci-${{ github.run_id }}
+      group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 30
@@ -619,27 +665,41 @@ jobs:
   macos:
     # Report one unambiguous required `ci (macos-latest)` check across both paths.
     name: ci (macos-latest)
-    needs: [macos-direct, macos-pr]
-    if: ${{ !cancelled() && github.event.action != 'closed' && (needs.macos-direct.result != 'skipped' || needs.macos-pr.result != 'skipped') }}
+    needs: [changes, macos-direct, macos-scoped]
+    if: >-
+      ${{
+        !cancelled()
+        && github.event.action != 'closed'
+        && (
+          needs.macos-direct.result != 'skipped'
+          || needs.macos-scoped.result != 'skipped'
+          || (needs.changes.result == 'success' && needs.changes.outputs.superseded == 'true')
+        )
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check native macOS result
         env:
           DIRECT_RESULT: ${{ needs.macos-direct.result }}
-          PR_RESULT: ${{ needs.macos-pr.result }}
+          SCOPED_RESULT: ${{ needs.macos-scoped.result }}
+          SUPERSEDED: ${{ needs.changes.outputs.superseded }}
         run: |
-          echo "macos-direct=$DIRECT_RESULT macos-pr=$PR_RESULT"
-          for result in "$DIRECT_RESULT" "$PR_RESULT"; do
+          echo "macos-direct=$DIRECT_RESULT macos-scoped=$SCOPED_RESULT superseded=$SUPERSEDED"
+          for result in "$DIRECT_RESULT" "$SCOPED_RESULT"; do
             case "$result" in
               success|skipped) ;;
               *)
-                echo "error: native macOS CI did not succeed (direct=$DIRECT_RESULT pr=$PR_RESULT)" >&2
+                echo "error: native macOS CI did not succeed (direct=$DIRECT_RESULT scoped=$SCOPED_RESULT)" >&2
                 exit 1
                 ;;
             esac
           done
-          if [ "$DIRECT_RESULT" = "skipped" ] && [ "$PR_RESULT" = "skipped" ]; then
-            echo "error: no native macOS job ran" >&2
+          if [ "$DIRECT_RESULT" = "skipped" ] && [ "$SCOPED_RESULT" = "skipped" ]; then
+            if [ "$SUPERSEDED" = "true" ]; then
+              echo "error: push was superseded by a newer commit on agent-main before native macOS CI started; refusing to report success without macOS coverage" >&2
+            else
+              echo "error: no native macOS job ran" >&2
+            fi
             exit 1
           fi

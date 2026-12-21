@@ -32,12 +32,17 @@ crates, published for anyone to use.
 - [Advisor review rules](docs/advisor-review.md) describe the GitHub controls,
   their prerequisites and how to verify enforcement. Treat missing evidence as a hold.
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
-- `make ci` runs in CI on Linux for every change. The macOS job also runs, except on a pull
-  request outside `main` that changes only portable files: the `changes` job in
-  `.github/workflows/ci.yml` defines that set and is the rule to follow. Release pull requests
-  to `main`, branch pushes and manual runs always include macOS; on a branch, a newer push
-  replaces a macOS run still waiting for a runner, and a run already in progress is not
-  cancelled.
+- In CI (`.github/workflows/ci.yml`), pull requests outside `main` and `agent-main` pushes
+  proven to change only unshipped prose Markdown (with a passing prior CI run on `agent-main`)
+  run `make ci-prose` (documentation and policy checks only) under `ci (ubuntu-latest)` and
+  skip Rust builds, test suites, packaging, Linux release checks and native macOS CI with an
+  explicit notice. Pull requests outside `main` proven to change only portable non-prose files
+  skip macOS while running full Linux `make ci` and release checks. Uncertain or uncovered
+  changes, `changes` failures, manual runs (`workflow_dispatch`), release pull requests to
+  `main` and pushes to `main` always run full `make ci`, native macOS CI and Linux release
+  checks. On a branch, a newer push replaces a macOS run still waiting for a runner (and an
+  uncovered `agent-main` push already behind the branch tip skips `macos-scoped` and fails
+  closed at `ci (macos-latest)`), while a run already in progress is not cancelled.
 
 ## Tests
 
