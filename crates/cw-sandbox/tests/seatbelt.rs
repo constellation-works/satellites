@@ -105,6 +105,15 @@ fn a_glob_becomes_a_regex_that_ignores_case_and_a_trailing_subtree_a_subpath() {
         ("/cw-1/**/x", "(regex \"^/[Cc][Ww]-1/([^/]+/)*[Xx]$\")"),
         ("/cw-1/x**", "(regex \"^/[Cc][Ww]-1/[Xx].*$\")"),
         ("/cw-1/**/*", "(regex \"^/[Cc][Ww]-1/([^/]+/)*[^/]*$\")"),
+        // A trailing `/**` covers the path before it, wildcards or not.
+        (
+            "/cw-1/**/.x/**",
+            "(regex \"^/[Cc][Ww]-1/([^/]+/)*\\\\.[Xx](/.*)?$\")",
+        ),
+        ("/cw-1/*/x/**", "(regex \"^/[Cc][Ww]-1/[^/]*/[Xx](/.*)?$\")"),
+        ("/cw-1/x*/**", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*(/.*)?$\")"),
+        ("/cw-1/x*/**/", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*(/.*)?$\")"),
+        ("/cw-1/x*/", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*$\")"),
         (
             "/cw-1/*/(a+b)|^$\\{}[]",
             "(regex \"^/[Cc][Ww]-1/[^/]*/\\\\([Aa]\\\\+[Bb]\\\\)\\\\|\\\\^\\\\$\\\\\\\\\\\\{\\\\}\\\\[\\\\]$\")",
@@ -186,6 +195,90 @@ fn every_path_is_written_at_its_physical_location() {
     assert_eq!(
         subpath(&alias).expect("a subpath"),
         format!("(subpath \"{real}\")")
+    );
+}
+
+/// Only a rule's own text holds wildcards. A `*` or a `?` in the directory
+/// its prefix resolves to is part of that directory's name.
+#[test]
+fn a_wildcard_character_in_a_resolved_directory_name_is_itself() {
+    for name in ["a*", "a?", "**"] {
+        let (_dir, root) = root();
+        let target = root.join(name);
+        fs::create_dir(&target).expect("the directory");
+        fs::create_dir(root.join("ab")).expect("a sibling the name would match as a glob");
+        fs::write(target.join("one.key"), b"").expect("a file a glob denies");
+        symlink(&target, root.join("link")).expect("a link to the directory");
+        let link = text(&root.join("link")).to_owned();
+        let subpath = format!("(subpath \"{}\")", target.display());
+
+        let mut profile = Profile::empty();
+        profile
+            .write_rules(&rules(&[&link, &format!("{link}/**")]), None)
+            .expect("write rules");
+        profile
+            .read_denies(&[format!("!{link}/**")])
+            .expect("a read deny");
+        assert_eq!(
+            profile.text(),
+            format!(
+                "(allow file-write* {subpath})\n(allow file-write* {subpath})\n\
+                 (deny file-read* {subpath})\n(deny file-write-unlink {subpath})\n"
+            )
+        );
+
+        let mut profile = Profile::empty();
+        profile
+            .read_denies(&[format!("!{link}/*.key")])
+            .expect("a glob read deny");
+        let literal = name
+            .replace('a', "[Aa]")
+            .replace('*', "\\\\*")
+            .replace('?', "\\\\?");
+        assert!(
+            profile
+                .text()
+                .contains(&format!("/{literal}/[^/]*\\\\.[Kk][Ee][Yy]$\")")),
+            "{}",
+            profile.text()
+        );
+
+        let reaches =
+            |path: &Path| deny_rule_reaches(&format!("{link}/**"), path).expect("an absolute rule");
+        assert!(reaches(&target) && reaches(&target.join("one.key")));
+        assert!(!reaches(&root) && !reaches(&root.join("ab")));
+
+        let mut profile = Profile::empty();
+        profile
+            .pin_denied_ancestors(
+                &[],
+                &rules(&[&format!("{}/**", root.display()), &format!("!{link}/*.key")]),
+                &[],
+            )
+            .expect("pins");
+        assert_eq!(
+            profile.text(),
+            format!(
+                "(deny file-write* (literal \"{}\"))\n(deny file-write* (literal \"{}\"))\n",
+                root.display(),
+                target.display()
+            )
+        );
+    }
+}
+
+#[test]
+fn a_prefix_that_resolves_to_the_root_is_joined_with_one_slash() {
+    let mut profile = Profile::empty();
+    profile
+        .read_denies(&rules(&["!/usr/../*.x", "!/usr/../**/.x/**"]))
+        .expect("read denies");
+    assert_eq!(
+        profile.text(),
+        "(deny file-read* (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
+         (deny file-write-unlink (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
+         (deny file-read* (regex \"^/([^/]+/)*\\\\.[Xx](/.*)?$\"))\n\
+         (deny file-write-unlink (regex \"^/([^/]+/)*\\\\.[Xx](/.*)?$\"))\n"
     );
 }
 
@@ -389,6 +482,65 @@ fn the_writable_directories_above_a_denied_path_are_pinned() {
         ]
         .concat(),
         "an absent path and its absent parent get no pin"
+    );
+}
+
+/// The pins and the emitted regex agree on a name that holds a newline.
+#[test]
+fn what_holds_a_match_with_a_newline_in_its_name_is_pinned() {
+    let (_dir, root) = root();
+    fs::create_dir(root.join("a")).expect("a directory");
+    fs::write(root.join("a/key\n1"), b"").expect("a file the glob denies");
+    let modify = rules(&[
+        &format!("{}/**", root.display()),
+        &format!("!{}/**/key**", root.display()),
+    ]);
+
+    let mut profile = Profile::empty();
+    profile
+        .pin_denied_ancestors(&[], &modify, &[])
+        .expect("pins");
+
+    assert!(
+        profile.text().contains(&format!(
+            "(deny file-write* (literal \"{}\"))\n",
+            root.join("a").display()
+        )),
+        "{}",
+        profile.text()
+    );
+}
+
+/// A trailing `/**` after a wildcard matches the path before it, so what
+/// holds that path is pinned even when nothing is beneath it.
+#[test]
+fn what_holds_an_empty_directory_or_a_file_a_subtree_glob_denies_is_pinned() {
+    let (_dir, root) = root();
+    fs::create_dir_all(root.join("a/b/.git")).expect("an empty denied directory");
+    fs::create_dir_all(root.join("c/d")).expect("a directory for the file");
+    fs::write(root.join("c/d/.git"), b"").expect("a denied file");
+    fs::write(root.join("c/.gitignore"), b"").expect("a longer name");
+    let modify = rules(&[
+        &format!("{}/**", root.display()),
+        &format!("!{}/**/.git/**", root.display()),
+    ]);
+
+    let mut profile = Profile::empty();
+    profile
+        .pin_denied_ancestors(&[], &modify, &[])
+        .expect("pins");
+
+    let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
+    assert_eq!(
+        profile.text(),
+        [
+            pin(&root),
+            pin(&root.join("a")),
+            pin(&root.join("a/b")),
+            pin(&root.join("c")),
+            pin(&root.join("c/d")),
+        ]
+        .concat()
     );
 }
 

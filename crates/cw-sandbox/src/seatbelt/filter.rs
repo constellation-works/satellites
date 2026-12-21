@@ -6,12 +6,105 @@
 //! trailing `/**`, becomes `(subpath ROOT)`; any other glob becomes a
 //! `(regex ...)` over the whole path.
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::path::{keeps_place, physical};
 use crate::rule::WriteScope;
+
+/// What a rule ends in when it matches a path and everything beneath it.
+const SUBTREE: &str = "/**";
+
+/// A rule split at the directory above its first wildcard.
+///
+/// The two parts are read differently and are never joined back into one
+/// rule: a `*` or a `?` in `prefix` is a character of a name, as it is when
+/// a link resolves to a directory named with one, and only `tail` holds
+/// wildcards.
+struct SplitRule<'a> {
+    /// The literal directory, without a trailing `/`: empty for the root.
+    prefix: String,
+    /// The rest of the rule, without a trailing `/`: empty, or a `/` and
+    /// what follows it from the first component with a wildcard.
+    tail: &'a str,
+}
+
+impl<'a> SplitRule<'a> {
+    /// Split `rule` and leave its prefix as it is spelled.
+    fn as_written(what: &'static str, rule: &'a str) -> Result<Self> {
+        if !rule.starts_with('/') {
+            return Err(relative(what, rule));
+        }
+        let rule = rule.trim_end_matches('/');
+        let end = rule
+            .find(['*', '?'])
+            .and_then(|index| rule[..index].rfind('/'))
+            .unwrap_or(rule.len());
+        let (prefix, tail) = rule.split_at(end);
+        Ok(Self {
+            prefix: prefix.trim_end_matches('/').to_owned(),
+            tail,
+        })
+    }
+
+    /// Split `rule` and resolve its prefix. The wildcards and the names they
+    /// may match later stay in the emitted regex. On macOS this turns
+    /// `/var/folders/**/.env` into a deny rooted at `/private/var/folders`
+    /// before any `.env` exists.
+    fn physical(what: &'static str, rule: &'a str) -> Result<Self> {
+        let mut split = Self::as_written(what, rule)?;
+        if !split.prefix.is_empty() {
+            let resolved = physical(Path::new(&split.prefix));
+            text(what, &resolved)?
+                .trim_end_matches('/')
+                .clone_into(&mut split.prefix);
+        }
+        Ok(split)
+    }
+
+    /// The deepest directory above the first wildcard, which for a rule that
+    /// is a subpath is the path it names.
+    fn anchor(&self) -> &str {
+        if self.prefix.is_empty() {
+            "/"
+        } else {
+            &self.prefix
+        }
+    }
+
+    /// Whether the rule matches exactly its anchor and what is beneath it.
+    fn is_subpath(&self) -> bool {
+        self.tail.is_empty() || self.tail == SUBTREE
+    }
+
+    fn render(&self) -> String {
+        if self.is_subpath() {
+            format!("(subpath \"{}\")", escape(self.anchor()))
+        } else {
+            format!("(regex \"{}\")", escape(&self.regex()))
+        }
+    }
+
+    /// The SBPL regex for a rule with a wildcard. One that ends in `/**`
+    /// matches the path before it too, as `(subpath ...)` and
+    /// [`Glob`](crate::rule::Glob) do.
+    fn regex(&self) -> String {
+        let mut out = String::from("^");
+        for character in self.prefix.chars() {
+            push_literal(&mut out, character);
+        }
+        match self.tail.strip_suffix(SUBTREE) {
+            Some(tail) => {
+                push_glob(&mut out, tail);
+                out.push_str("(/.*)?");
+            }
+            None => push_glob(&mut out, self.tail),
+        }
+        out.push('$');
+        out
+    }
+}
 
 /// Escape `value` for an SBPL string literal: a backslash and a double
 /// quote each get a backslash. Nothing else is changed.
@@ -73,12 +166,12 @@ pub fn literal(path: &Path) -> Result<String> {
 /// [`Error::Relative`] for a relative rule and [`Error::NotText`] when the
 /// rule's physical prefix is not UTF-8.
 pub fn deny_rule_reaches(rule: &str, path: &Path) -> Result<bool> {
-    Ok(physical(path).starts_with(subpath_root(&physical_rule("deny rule", rule)?)))
+    Ok(physical(path).starts_with(SplitRule::physical("deny rule", rule)?.anchor()))
 }
 
 /// The filter of a deny clause for `rule`, a rule body without its `!`.
 pub(super) fn deny_filter(rule: &str) -> Result<String> {
-    Ok(render(&physical_rule("deny rule", rule)?))
+    Ok(SplitRule::physical("deny rule", rule)?.render())
 }
 
 /// The filter of an allow clause for `rule`. A rule listed in `scope` is
@@ -86,23 +179,16 @@ pub(super) fn deny_filter(rule: &str) -> Result<String> {
 /// physical path under the scope's root.
 pub(super) fn allow_filter(rule: &str, scope: Option<&WriteScope<'_>>) -> Result<String> {
     let Some(scope) = scope.filter(|scope| scope.lists(rule)) else {
-        return Ok(render(&physical_rule("write rule", rule)?));
+        return Ok(SplitRule::physical("write rule", rule)?.render());
     };
-    if !rule.starts_with('/') {
-        return Err(relative("write rule", rule));
-    }
-    let prefix_end = rule_prefix_end(rule);
-    let prefix = if prefix_end == 0 {
-        Path::new("/")
-    } else {
-        Path::new(&rule[..prefix_end])
-    };
+    let split = SplitRule::as_written("write rule", rule)?;
+    let prefix = Path::new(split.anchor());
     if !(keeps_place(prefix)? && prefix.starts_with(scope.root)) {
         return Err(Error::Scope {
             path: prefix.to_path_buf(),
         });
     }
-    Ok(render(rule))
+    Ok(split.render())
 }
 
 /// The physical directory every path `rule` matches sits at or beneath, and
@@ -110,11 +196,8 @@ pub(super) fn allow_filter(rule: &str, scope: Option<&WriteScope<'_>>) -> Result
 /// matches `ROOT`; a regex matches only entries strictly below the rule's
 /// literal prefix.
 pub(super) fn rule_anchor(what: &'static str, rule: &str) -> Result<(PathBuf, bool)> {
-    let rule = physical_rule(what, rule)?;
-    Ok((
-        PathBuf::from(subpath_root(&rule)),
-        rule_can_use_subpath(&rule),
-    ))
+    let split = SplitRule::physical(what, rule)?;
+    Ok((PathBuf::from(split.anchor()), split.is_subpath()))
 }
 
 /// The regex [`deny_filter`] emits for `rule`, compiled for matching paths
@@ -122,15 +205,20 @@ pub(super) fn rule_anchor(what: &'static str, rule: &str) -> Result<(PathBuf, bo
 /// The pattern text is the one Seatbelt is given, so both agree on which
 /// existing paths the deny reaches.
 pub(super) fn glob_deny_matcher(rule: &str) -> Result<Option<Regex>> {
-    let physical = physical_rule("deny rule", rule)?;
-    if rule_can_use_subpath(&physical) {
+    let split = SplitRule::physical("deny rule", rule)?;
+    if split.is_subpath() {
         return Ok(None);
     }
-    let pattern = glob_rule_to_regex(&physical);
-    Regex::new(&pattern).map(Some).map_err(|error| Error::Glob {
-        rule: rule.to_owned(),
-        reason: format!("it compiled to the invalid regex `{pattern}`: {error}"),
-    })
+    let pattern = split.regex();
+    // Seatbelt's `.` matches a newline, which a name may hold.
+    RegexBuilder::new(&pattern)
+        .dot_matches_new_line(true)
+        .build()
+        .map(Some)
+        .map_err(|error| Error::Glob {
+            rule: rule.to_owned(),
+            reason: format!("it compiled to the invalid regex `{pattern}`: {error}"),
+        })
 }
 
 /// `path` as text, for a path that is already physical.
@@ -159,96 +247,41 @@ fn relative(what: &'static str, rule: &str) -> Error {
     }
 }
 
-fn render(rule: &str) -> String {
-    if rule_can_use_subpath(rule) {
-        format!("(subpath \"{}\")", escape(&subpath_root(rule)))
-    } else {
-        format!("(regex \"{}\")", escape(&glob_rule_to_regex(rule)))
+/// Append the regex for the wildcard part of a rule.
+fn push_glob(out: &mut String, glob: &str) {
+    let mut characters = glob.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '*' if characters.next_if_eq(&'*').is_some() => {
+                if characters.next_if_eq(&'/').is_some() {
+                    // Zero or more whole directory components.
+                    out.push_str("([^/]+/)*");
+                } else {
+                    out.push_str(".*");
+                }
+            }
+            '*' => out.push_str("[^/]*"),
+            '?' => out.push_str("[^/]"),
+            literal => push_literal(out, literal),
+        }
     }
 }
 
-/// Resolve only the literal directory above the first wildcard: the
-/// wildcard and the names it may match later stay in the emitted regex. On
-/// macOS this turns `/var/folders/**/.env` into a deny rooted at
-/// `/private/var/folders` before any `.env` exists.
-fn physical_rule(what: &'static str, rule: &str) -> Result<String> {
-    if !rule.starts_with('/') {
-        return Err(relative(what, rule));
-    }
-    let prefix_end = rule_prefix_end(rule);
-    if prefix_end == 0 {
-        return Ok(rule.to_owned());
-    }
-    let resolved = physical(Path::new(&rule[..prefix_end]));
-    Ok(format!("{}{}", text(what, &resolved)?, &rule[prefix_end..]))
-}
-
-fn rule_prefix_end(rule: &str) -> usize {
-    rule.find(['*', '?'])
-        .and_then(|index| rule[..index].rfind('/'))
-        .unwrap_or(rule.len())
-}
-
-fn rule_can_use_subpath(rule: &str) -> bool {
-    let trimmed = rule.trim_end_matches('/');
-    if !contains_glob(trimmed) {
-        return true;
-    }
-    let Some(prefix) = trimmed.strip_suffix("/**") else {
-        return false;
-    };
-    !contains_glob(prefix)
-}
-
-fn contains_glob(value: &str) -> bool {
-    value.contains('*') || value.contains('?')
-}
-
-/// The SBPL regex for a glob rule.
+/// Append one character of a name.
 ///
 /// macOS volumes resolve names without regard to case by default, so each
 /// ASCII letter becomes a two-letter class (`a` becomes `[Aa]`). The inline
 /// flag `(?i)` is not used: `sandbox-exec` parses it and then refuses the
 /// `^` that follows, failing the whole profile with exit 65.
-fn glob_rule_to_regex(rule: &str) -> String {
-    let mut out = String::from("^");
-    let characters: Vec<char> = rule.chars().collect();
-    let mut index = 0;
-    while let Some(&character) = characters.get(index) {
-        match character {
-            '*' if characters.get(index + 1) == Some(&'*') => {
-                if characters.get(index + 2) == Some(&'/') {
-                    // Zero or more whole directory components.
-                    out.push_str("([^/]+/)*");
-                    index += 3;
-                } else {
-                    out.push_str(".*");
-                    index += 2;
-                }
-            }
-            '*' => {
-                out.push_str("[^/]*");
-                index += 1;
-            }
-            '?' => {
-                out.push_str("[^/]");
-                index += 1;
-            }
-            literal => {
-                if literal.is_ascii_alphabetic() {
-                    out.push('[');
-                    out.push(literal.to_ascii_uppercase());
-                    out.push(literal.to_ascii_lowercase());
-                    out.push(']');
-                } else {
-                    push_regex_escaped(&mut out, literal);
-                }
-                index += 1;
-            }
-        }
+fn push_literal(out: &mut String, character: char) {
+    if character.is_ascii_alphabetic() {
+        out.push('[');
+        out.push(character.to_ascii_uppercase());
+        out.push(character.to_ascii_lowercase());
+        out.push(']');
+    } else {
+        push_regex_escaped(out, character);
     }
-    out.push('$');
-    out
 }
 
 fn push_regex_escaped(out: &mut String, character: char) {
@@ -259,26 +292,4 @@ fn push_regex_escaped(out: &mut String, character: char) {
         out.push('\\');
     }
     out.push(character);
-}
-
-/// The directory a rule's `(subpath ...)` clause names: the rule without
-/// its trailing `/**`, or the deepest directory above its first wildcard.
-/// Cutting at the wildcard itself would leave part of a name (`Key` for
-/// `Key*`) that no path starts with.
-fn subpath_root(rule: &str) -> String {
-    let trimmed = rule.trim_end_matches('/');
-    let trimmed = trimmed.trim_end_matches("/**");
-    if let Some(index) = trimmed.find(['*', '?']) {
-        let prefix = &trimmed[..index];
-        let prefix = prefix.rfind('/').map_or("", |slash| &prefix[..slash]);
-        if prefix.is_empty() {
-            "/".to_owned()
-        } else {
-            prefix.to_owned()
-        }
-    } else if trimmed.is_empty() {
-        "/".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }

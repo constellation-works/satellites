@@ -324,6 +324,250 @@ fn a_read_denied_entry_in_a_writable_tree_cannot_be_moved_out_of_its_deny() {
     );
 }
 
+/// The profile a caller writes for `modify` and `read`, with its pins.
+fn ruled(modify: &[String], read: &[String]) -> Profile {
+    let mut profile = open_but_read_only();
+    profile.write_rules(modify, None).expect("write rules");
+    profile
+        .pin_denied_ancestors(read, modify, &[])
+        .expect("pins");
+    profile.read_denies(read).expect("read denies");
+    profile
+}
+
+/// A subtree deny with a wildcard before its `/**` covers the path it names
+/// as one without a wildcard does: a file there, an empty directory, a full
+/// one and a name created later.
+#[test]
+fn a_subtree_glob_denies_the_path_it_names_and_what_is_beneath_it() {
+    if !seatbelt_or_skip("a_subtree_glob_denies_the_path_it_names_and_what_is_beneath_it") {
+        return;
+    }
+    let build = |workspace: &Path| {
+        for name in ["file", "empty", "full", "later"] {
+            fs::create_dir_all(workspace.join(name)).expect("a holder");
+        }
+        fs::write(workspace.join("file/.git"), b"hidden\n").expect("a denied file");
+        fs::write(workspace.join("file/other"), b"other\n").expect("a file beside it");
+        fs::create_dir(workspace.join("empty/.git")).expect("an empty denied directory");
+        fs::create_dir(workspace.join("full/.git")).expect("a denied directory");
+        fs::write(workspace.join("full/.git/config"), b"hidden\n").expect("a file in it");
+        fs::write(workspace.join("file/.gitignore"), b"shown\n").expect("a longer name");
+    };
+
+    let (_dir, root) = root();
+    build(&root);
+    let ws = root.display();
+    let modify = rules(&[format!("{ws}/**"), format!("!{ws}/**/.git/**")]);
+    let ran = run(
+        &ruled(&modify, &[]),
+        &format!(
+            "cd {}; \
+             echo x >> file/.git; echo append=$?; \
+             mv file/.git file/moved; echo rename_file=$?; \
+             mv -f file/other file/.git; echo replace=$?; \
+             rm -f file/.git; echo unlink=$?; \
+             mv empty/.git empty/moved; echo rename_empty=$?; \
+             rmdir empty/.git; echo rmdir=$?; \
+             mv full/.git full/moved; echo rename_full=$?; \
+             echo x >> full/.git/config; echo write_beneath=$?; \
+             mkdir later/.git; echo create=$?; \
+             echo x >> file/.gitignore; echo longer_name=$?",
+            quoted(&root)
+        ),
+    );
+    assert_eq!(
+        results(&ran),
+        [
+            "append=1",
+            "rename_file=1",
+            "replace=1",
+            "unlink=1",
+            "rename_empty=1",
+            "rmdir=1",
+            "rename_full=1",
+            "write_beneath=1",
+            "create=1",
+            "longer_name=0"
+        ],
+        "{}",
+        ran.stderr
+    );
+
+    let (_dir, root) = self::root();
+    build(&root);
+    let ws = root.display();
+    let ran = run(
+        &ruled(
+            &rules(&[format!("{ws}/**")]),
+            &rules(&[format!("!{ws}/**/.git/**")]),
+        ),
+        &format!(
+            "cd {}; \
+             cat file/.git; echo read_file=$?; \
+             ls full/.git; echo list=$?; \
+             cat full/.git/config; echo read_beneath=$?; \
+             mv file/.git file/moved; echo rename_file=$?; \
+             mv empty/.git empty/moved; echo rename_empty=$?; \
+             cat file/.gitignore; echo longer_name=$?",
+            quoted(&root)
+        ),
+    );
+    assert_eq!(
+        results(&ran),
+        [
+            "read_file=1",
+            "list=1",
+            "read_beneath=1",
+            "rename_file=1",
+            "rename_empty=1",
+            "longer_name=0"
+        ],
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("hidden") && !ran.stdout.contains("config"),
+        "{}",
+        ran.stdout
+    );
+}
+
+/// The pins written beside a deny leave the deny whole: what is beneath an
+/// existing directory that a wildcard component names stays denied.
+#[test]
+fn a_subtree_glob_whose_last_name_is_a_wildcard_denies_what_is_beneath_it() {
+    if !seatbelt_or_skip("a_subtree_glob_whose_last_name_is_a_wildcard_denies_what_is_beneath_it") {
+        return;
+    }
+    for pattern in ["keys-*", "*", "k*"] {
+        let (_dir, root) = root();
+        let held = root.join("held");
+        fs::create_dir_all(held.join("keys-1/deep")).expect("a denied directory");
+        fs::write(held.join("keys-1/key"), b"kept\n").expect("a file in it");
+        fs::create_dir(root.join("open")).expect("a directory no deny names");
+        let modify = rules(&[
+            format!("{}/**", root.display()),
+            format!("!{}/{pattern}/**", held.display()),
+        ]);
+        let ran = run(
+            &ruled(&modify, &[]),
+            &format!(
+                "cd {}; \
+                 echo x >> held/keys-1/key; echo write=$?; \
+                 touch held/keys-1/made; echo create=$?; \
+                 touch held/keys-1/deep/made; echo create_deep=$?; \
+                 rm -f held/keys-1/key; echo remove=$?; \
+                 mv held/keys-1/key open/key; echo move_out=$?; \
+                 mv held/keys-1 open/keys; echo rename=$?; \
+                 touch open/made; echo beside=$?",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            [
+                "write=1",
+                "create=1",
+                "create_deep=1",
+                "remove=1",
+                "move_out=1",
+                "rename=1",
+                "beside=0"
+            ],
+            "{pattern}: {}",
+            ran.stderr
+        );
+
+        let ran = run(
+            &ruled(
+                &rules(&[format!("{}/**", root.display())]),
+                &rules(&[format!("!{}/{pattern}/**", held.display())]),
+            ),
+            &format!(
+                "cd {}; \
+                 cat held/keys-1/key; echo read=$?; \
+                 ls held/keys-1; echo list=$?; \
+                 mv held/keys-1/key open/key; echo move_out=$?; \
+                 mv held/keys-1 open/keys; echo rename=$?; \
+                 rm -f held/keys-1/key; echo remove=$?; \
+                 cat open/made; echo beside=$?",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            [
+                "read=1",
+                "list=1",
+                "move_out=1",
+                "rename=1",
+                "remove=1",
+                "beside=0"
+            ],
+            "{pattern}: {}",
+            ran.stderr
+        );
+    }
+}
+
+/// A rule reaches the directory its prefix resolves to and no sibling, also
+/// when that directory's own name holds a wildcard character.
+#[test]
+fn a_rule_resolved_to_a_name_with_a_wildcard_character_reaches_that_directory_only() {
+    if !seatbelt_or_skip(
+        "a_rule_resolved_to_a_name_with_a_wildcard_character_reaches_that_directory_only",
+    ) {
+        return;
+    }
+    let (_dir, root) = root();
+    for name in ["a*", "ab"] {
+        fs::create_dir(root.join(name)).expect("a directory");
+        fs::write(root.join(name).join("key"), b"kept\n").expect("a file in it");
+    }
+    std::os::unix::fs::symlink(root.join("a*"), root.join("link")).expect("a link");
+    let link = root.join("link");
+    let script = format!(
+        "cd {}; \
+         touch 'a*/key'; echo target=$?; \
+         touch ab/key; echo sibling=$?; \
+         cat 'a*/key'; echo read_target=$?; \
+         ls 'a*'; echo list_target=$?; \
+         cat ab/key; echo read_sibling=$?",
+        quoted(&root)
+    );
+
+    let granted = ruled(&rules(&[format!("{}/**", link.display())]), &[]);
+    let ran = run(&granted, &script);
+    assert_eq!(
+        results(&ran)[..2],
+        ["target=0", "sibling=1"],
+        "{}",
+        ran.stderr
+    );
+
+    let denied = ruled(
+        &rules(&[
+            format!("{}/**", root.display()),
+            format!("!{}/**", link.display()),
+        ]),
+        &rules(&[format!("!{}/**", link.display())]),
+    );
+    let ran = run(&denied, &script);
+    assert_eq!(
+        results(&ran),
+        [
+            "target=1",
+            "sibling=0",
+            "read_target=1",
+            "list_target=1",
+            "read_sibling=0"
+        ],
+        "{}",
+        ran.stderr
+    );
+}
+
 #[test]
 fn a_write_denied_path_cannot_be_reached_by_moving_what_holds_it() {
     if !seatbelt_or_skip("a_write_denied_path_cannot_be_reached_by_moving_what_holds_it") {

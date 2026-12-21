@@ -93,8 +93,11 @@ let command = profile.confine("/usr/bin/env", ["true"])?;
 
 A rule is an absolute path glob, and one with a leading `!` denies. A rule with no
 wildcard, or with one trailing `/**`, becomes `(subpath ...)`; any other becomes a
-regex over the whole path that ignores the case of ASCII letters. `mask_subpaths`,
-`mask_files` and `read_boundary` take paths, not rules.
+regex over the whole path that ignores the case of ASCII letters. Either way a
+trailing `/**` covers the path before it and everything beneath. Only the rule's own
+`*` and `?` are wildcards: one in the name of a directory that a link in the rule
+resolves to is a character. `mask_subpaths`, `mask_files` and `read_boundary` take
+paths, not rules.
 
 ## Bubblewrap
 
