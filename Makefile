@@ -32,7 +32,7 @@ endef
 help:
 	@echo "satellites make targets"
 	@echo ""
-	@echo "  make ci-fast          Pre-handoff gate, no compile: fmt, standards-check, architecture-map, crate-keywords, crate-keywords-test, readme-releases-test, advisor-gate-test, ci-scope-test, minimum-test, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-fast          Pre-handoff gate (no workspace build; minimum-test runs offline fixture compiles): fmt, standards-check, architecture-map, crate-keywords, crate-keywords-test, readme-releases-test, advisor-gate-test, ci-scope-test, minimum-test, dependency-direction, mcp-private-runtime, source-style"
 	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make hostile-env-test The tests under a hostile HOME, TMPDIR and XDG_*"
@@ -178,7 +178,9 @@ source-style:
 	./scripts/check-singular-names.sh
 	./scripts/check-source-style.sh
 
-# Pre-handoff gate for agents: no compile (STD-04 R12).
+# Pre-handoff gate for agents: no workspace build; minimum-test runs offline
+# fixture compiles (cargo build --locked --workspace --tests in temp
+# workspaces via scripts/minimum.py) (STD-04 R12).
 advisor-gate-test:
 	python3 -I -B scripts/tests/advisor_gate_test.py
 
