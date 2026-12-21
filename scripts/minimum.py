@@ -62,8 +62,9 @@ def pins(packages):
             entry["lines"][line] = max(version, entry["lines"].get(line, ()))
 
     for name, entry in sorted(requirements.items()):
-        if None in entry["lines"] and len(entry["reqs"]) > 1:
-            unique_reqs = ", ".join(dict.fromkeys(entry["reqs"]))
+        unique_reqs_list = list(dict.fromkeys(entry["reqs"]))
+        if None in entry["lines"] and len(unique_reqs_list) > 1:
+            unique_reqs = ", ".join(unique_reqs_list)
             raise ValueError(
                 f"Cannot pin overlapping minimum requirements for {name}: {unique_reqs}"
             )

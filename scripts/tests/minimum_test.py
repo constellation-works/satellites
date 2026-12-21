@@ -262,6 +262,19 @@ class MinimumPinsTest(unittest.TestCase):
                 self.assertIn(first_req, message)
                 self.assertIn(second_req, message)
 
+    def test_repeated_identical_zero_caret_collapses_to_single_pin(self):
+        for req in ("^0", "^0.0"):
+            with self.subTest(req=req):
+                single = minimum.pins([_pkg("a", _dep("foo", req))])
+                repeated = minimum.pins(
+                    [_pkg("a", _dep("foo", req)), _pkg("b", _dep("foo", req))]
+                )
+                self.assertEqual(repeated, single)
+                self.assertEqual(
+                    _parse_pins(repeated),
+                    {"foo": {"version": "=0.0.0", "default-features": False}},
+                )
+
     def test_conflicting_registry_sources_fail_naming_both(self):
         alt_registry = "registry+https://example.invalid/index"
         packages = [
@@ -508,6 +521,51 @@ class MinimumCliIntegrationTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, "overlapping ^0/^0.2.0 lockfile was accepted")
             self.assertIn("^0", result.stderr)
             self.assertIn("^0.2.0", result.stderr)
+
+    def test_cli_accepts_repeated_identical_zero_caret(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            registry = root / "registry"
+            _write_local_registry(registry, {"foo": ["0.0.0", "0.2.0"]})
+            env = _isolated_cargo_env(root / "cargo-home", registry)
+            workspace = root / "workspace"
+            _write_workspace(
+                workspace,
+                {
+                    "app": 'foo = "0.0"\n',
+                    "other": 'foo = "0.0"\n',
+                },
+            )
+            subprocess.run(
+                ["cargo", "generate-lockfile"],
+                cwd=workspace,
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            (workspace / "scripts").mkdir()
+            refresh = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT_PATH), "--refresh"],
+                cwd=workspace,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(refresh.returncode, 0, refresh.stderr)
+            lock_path = workspace / "scripts" / "minimum.lock"
+            self.assertEqual(
+                _resolved_registry_versions(lock_path),
+                [("foo", "0.0.0")],
+            )
+            check_ok = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT_PATH)],
+                cwd=workspace,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(check_ok.returncode, 0, check_ok.stderr)
 
     def _prepare_refresh_fixture(self, root, prior_bytes=b"# prior reviewed lockfile\n"):
         registry = root / "registry"
