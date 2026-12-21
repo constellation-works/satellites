@@ -5,11 +5,12 @@
 //! is not `/`, and every other character is itself. A rule ending in `/**`
 //! matches its prefix and everything beneath it; `.` matches the empty path.
 //!
-//! A path is matched character by character. `/` is the only separator: a
-//! backslash in a name is a character of that name. A byte that is not part
-//! of UTF-8 text counts as one character that no rule can spell, so `*`,
-//! `?` and `**` cover it and no literal does: a name that is not UTF-8 is
-//! never taken for a name that is.
+//! A path is matched character by character, and `/` is the separator of a
+//! rule. On Unix a backslash in a path is a character of its name; on
+//! Windows, where it separates, each one in a path is read as `/`. A rule is
+//! never rewritten. A byte that is not part of UTF-8 text counts as one
+//! character that no rule can spell, so `*`, `?` and `**` cover it and no
+//! literal does: a name that is not UTF-8 is never taken for a name that is.
 
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
@@ -55,8 +56,10 @@ impl Glob {
 
     /// Whether the glob matches `path`.
     ///
-    /// `/` is the only separator, and a backslash is a character of a
-    /// name. `?` matches one character, however many bytes encode it. A
+    /// On Unix `/` is the only separator, and a backslash is a character of
+    /// a name. On Windows each backslash in `path` is read as `/` before
+    /// matching, so write `/` in a rule: a backslash there is not a
+    /// separator. `?` matches one character, however many bytes encode it. A
     /// byte that is not part of UTF-8 text counts as one character: `*`,
     /// `?` and `**` match it, and nothing written in a rule does.
     #[must_use]
@@ -64,8 +67,9 @@ impl Glob {
         self.regex.is_match(&render(path))
     }
 
-    /// Whether the glob matches `path`, taken as text. A NUL in the text
-    /// is matched as a byte that is not UTF-8 is: by a wildcard only.
+    /// Whether the glob matches `path`, taken as text. The text is matched
+    /// as given: no backslash is read as `/`, on any platform. A NUL in the
+    /// text is matched as a byte that is not UTF-8 is: by a wildcard only.
     #[must_use]
     pub fn matches_text(&self, path: &str) -> bool {
         self.regex.is_match(path)

@@ -216,10 +216,11 @@ peer may ask for and what the two answered refusals say are the handler's.
   exclusion are each resolved to their physical path first, so a restriction written
   through a symbolic link holds. That directory is then walked as a path, so a
   wildcard character or a byte that is not UTF-8 in its resolved name is itself.
-- **A name is matched as itself.** `/` is the only separator: a backslash is a
-  character of a name. `?` is one character, however many bytes encode it. A name
-  that is not UTF-8 is never taken for one that is, the name spelled with the
-  replacement character U+FFFD included.
+- **A name is matched as itself.** Rules separate with `/`. On Unix a backslash
+  is a character of a name; on Windows `Glob::matches` reads each backslash in a
+  path as `/`. `?` is one character, however many bytes encode it. A name that is
+  not UTF-8 is never taken for one that is, the name spelled with the replacement
+  character U+FFFD included.
 - **A named path must exist when the ruleset opens it.** Only a grant found by
   walking a directory may vanish before then; it is skipped and listed by
   `Ruleset::vanished`.

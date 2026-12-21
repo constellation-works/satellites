@@ -10,9 +10,13 @@
 )]
 
 use cw_sandbox::Error;
-use cw_sandbox::rule::{Glob, List, Target, expand, expand_each};
+#[cfg(unix)]
+use cw_sandbox::rule::Target;
+use cw_sandbox::rule::{Glob, List, expand, expand_each};
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
@@ -284,6 +288,7 @@ fn a_rule_with_a_leading_bang_expands_to_what_its_body_matches() {
 
 /// A backslash is a character of a file name on the hosts this crate
 /// confines, never a separator: one name stays one segment.
+#[cfg(unix)]
 #[test]
 fn a_backslash_in_a_name_is_part_of_the_name() {
     let name = Path::new("/d/a\\b.env");
@@ -300,6 +305,21 @@ fn a_backslash_in_a_name_is_part_of_the_name() {
     assert_eq!(list.deciding_rule(name), Some("!/d/*.env"));
 }
 
+/// Windows reads a backslash in a path as `/`. A rule is not rewritten, so
+/// a backslash written in one names no separator.
+#[cfg(windows)]
+#[test]
+fn a_backslash_in_a_path_is_a_separator() {
+    let path = Path::new(r"\d\a\b.env");
+
+    assert!(glob("/d/a/b.env").matches(path));
+    assert!(glob("/d/*/b.env").matches(path));
+    assert!(!glob("/d/*.env").matches(path));
+    assert!(!glob("/d/a?b.env").matches(path));
+    assert!(!glob(r"/d/a\b.env").matches(path));
+}
+
+#[cfg(unix)]
 #[test]
 fn a_rule_expands_to_a_file_whose_name_holds_a_backslash() {
     let (_temp, root) = root();
@@ -318,6 +338,7 @@ fn a_rule_expands_to_a_file_whose_name_holds_a_backslash() {
 /// A byte that is not UTF-8 text is one character no rule can spell. Every
 /// wildcard covers it and no literal does, so a name that is not UTF-8 is
 /// never taken for a name that is.
+#[cfg(unix)]
 #[test]
 fn a_name_that_is_not_utf8_is_covered_by_a_wildcard_and_by_no_literal() {
     let bytes = Path::new("/d").join(OsStr::from_bytes(b"caf\xe9.env"));
@@ -336,6 +357,7 @@ fn a_name_that_is_not_utf8_is_covered_by_a_wildcard_and_by_no_literal() {
 
 /// U+FFFD is a character a file can really be named with. A rule that
 /// holds it names that file and not the sibling whose name is not UTF-8.
+#[cfg(unix)]
 #[test]
 fn the_replacement_character_in_a_rule_does_not_match_a_name_that_is_not_utf8() {
     let bytes = Path::new("/d").join(OsStr::from_bytes(b"caf\xe9.env"));
@@ -376,6 +398,7 @@ fn a_question_mark_is_one_character_or_one_byte_that_is_not_text() {
         assert!(!two.matches(Path::new(name)), "{name}");
     }
     // Two stray bytes, and a three-byte character cut short after two.
+    #[cfg(unix)]
     for name in [&b"caf\xe9\xe9.env"[..], &b"caf\xe2\x82.env"[..]] {
         let path = Path::new("/d").join(OsStr::from_bytes(name));
         assert!(!one.matches(&path), "{path:?}");
