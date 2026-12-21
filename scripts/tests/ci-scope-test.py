@@ -1,0 +1,1227 @@
+"""Offline regression tests for .github/workflows/ci.yml scope classification and gating."""
+
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _strip_comment(line):
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "#" and (idx == 0 or line[idx - 1].isspace()):
+                return line[:idx].rstrip()
+    return line.rstrip()
+
+
+def _split_flow(text):
+    parts = []
+    buf = []
+    depth = 0
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in text:
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            continue
+        if in_double:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+        elif ch == '"':
+            in_double = True
+            buf.append(ch)
+        elif ch in "[{":
+            depth += 1
+            buf.append(ch)
+        elif ch in "]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_kv(text):
+    in_single = False
+    in_double = False
+    escaped = False
+    depth = 0
+    for idx, ch in enumerate(text):
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                if idx + 1 == len(text) or text[idx + 1].isspace():
+                    return text[:idx].strip(), text[idx + 1 :].strip()
+    return None, None
+
+
+def _parse_scalar(text, anchors):
+    if text.startswith("*"):
+        name = text[1:].strip()
+        return deepcopy(anchors[name])
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_scalar(part, anchors) for part in _split_flow(inner)]
+    if text.startswith("{") and text.endswith("}"):
+        inner = text[1:-1].strip()
+        if not inner:
+            return {}
+        out = {}
+        for part in _split_flow(inner):
+            key, val = _split_kv(part)
+            if key is None:
+                raise ValueError(f"invalid flow mapping entry: {part!r}")
+            out[_parse_scalar(key, anchors)] = _parse_scalar(val, anchors)
+        return out
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return json.loads(text)
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        return text[1:-1].replace("''", "'")
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    if text in ("null", "~", ""):
+        return None
+    if re.fullmatch(r"-?[0-9]+", text):
+        return int(text)
+    return text
+
+
+def parse_workflow_yaml(text):
+    """Minimal stdlib YAML parser supporting the subset used by .github/workflows/ci.yml."""
+    raw_lines = text.splitlines()
+    anchors = {}
+
+    def next_nonempty(idx):
+        while idx < len(raw_lines):
+            stripped = _strip_comment(raw_lines[idx])
+            if stripped.strip():
+                return idx
+            idx += 1
+        return idx
+
+    def parse_block_scalar(idx, parent_indent, indicator):
+        folded = indicator.startswith(">")
+        chomp = "strip" if indicator.endswith("-") else "clip"
+        block_lines = []
+        block_indent = None
+        while idx < len(raw_lines):
+            line = raw_lines[idx]
+            if not line.strip():
+                block_lines.append("")
+                idx += 1
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= parent_indent:
+                break
+            if block_indent is None:
+                block_indent = indent
+            block_lines.append(line[block_indent:] if len(line) >= block_indent else "")
+            idx += 1
+        while block_lines and block_lines[-1] == "" and chomp == "strip":
+            block_lines.pop()
+        if folded:
+            paragraphs = []
+            current = []
+            for line in block_lines:
+                if line == "":
+                    if current:
+                        paragraphs.append(" ".join(current))
+                        current = []
+                    paragraphs.append("")
+                else:
+                    current.append(line.strip())
+            if current:
+                paragraphs.append(" ".join(current))
+            result = "\n".join(paragraphs)
+        else:
+            result = "\n".join(block_lines)
+        if chomp == "clip" and block_lines:
+            result += "\n"
+        return result, idx
+
+    def parse_node(idx, min_indent):
+        idx = next_nonempty(idx)
+        if idx >= len(raw_lines):
+            return None, idx
+        line = _strip_comment(raw_lines[idx])
+        indent = len(line) - len(line.lstrip(" "))
+        if indent < min_indent:
+            return None, idx
+        content = line[indent:]
+        if content == "-" or content.startswith("- "):
+            return parse_seq(idx, indent)
+        return parse_map(idx, indent)
+
+    def parse_seq(idx, seq_indent):
+        items = []
+        while True:
+            idx = next_nonempty(idx)
+            if idx >= len(raw_lines):
+                break
+            line = _strip_comment(raw_lines[idx])
+            indent = len(line) - len(line.lstrip(" "))
+            if indent < seq_indent:
+                break
+            if indent != seq_indent:
+                raise ValueError(f"unexpected sequence indent at line {idx + 1}: {raw_lines[idx]!r}")
+            content = line[indent:]
+            if not (content == "-" or content.startswith("- ")):
+                break
+            rest = content[2:].strip() if content.startswith("- ") else ""
+            if not rest:
+                val, idx = parse_node(idx + 1, seq_indent + 1)
+                items.append(val)
+                continue
+            key, val_text = _split_kv(rest)
+            if key is not None:
+                item = {}
+                key_name = _parse_scalar(key, anchors)
+                val, idx = parse_value(val_text, idx, seq_indent + 2)
+                item[key_name] = val
+                nxt = next_nonempty(idx)
+                if nxt < len(raw_lines):
+                    nxt_line = _strip_comment(raw_lines[nxt])
+                    nxt_indent = len(nxt_line) - len(nxt_line.lstrip(" "))
+                    if nxt_indent > seq_indent and not nxt_line[nxt_indent:].startswith("- "):
+                        extra, idx = parse_map(nxt, nxt_indent)
+                        item.update(extra)
+                items.append(item)
+            else:
+                items.append(_parse_scalar(rest, anchors))
+                idx += 1
+        return items, idx
+
+    def parse_value(val_text, line_idx, parent_indent):
+        anchor = None
+        if val_text.startswith("&"):
+            parts = val_text.split(None, 1)
+            anchor = parts[0][1:]
+            val_text = parts[1].strip() if len(parts) > 1 else ""
+        if val_text in ("|", "|-", ">", ">-"):
+            val, next_idx = parse_block_scalar(line_idx + 1, parent_indent, val_text)
+        elif val_text == "":
+            val, next_idx = parse_node(line_idx + 1, parent_indent + 1)
+        else:
+            val = _parse_scalar(val_text, anchors)
+            next_idx = line_idx + 1
+        if anchor is not None:
+            anchors[anchor] = deepcopy(val)
+        return val, next_idx
+
+    def parse_map(idx, map_indent):
+        mapping = {}
+        while True:
+            idx = next_nonempty(idx)
+            if idx >= len(raw_lines):
+                break
+            line = _strip_comment(raw_lines[idx])
+            indent = len(line) - len(line.lstrip(" "))
+            if indent < map_indent:
+                break
+            if indent != map_indent:
+                raise ValueError(f"unexpected mapping indent at line {idx + 1}: {raw_lines[idx]!r}")
+            content = line[indent:]
+            if content == "-" or content.startswith("- "):
+                break
+            key, val_text = _split_kv(content)
+            if key is None:
+                raise ValueError(f"expected key: value at line {idx + 1}: {raw_lines[idx]!r}")
+            key_name = _parse_scalar(key, anchors)
+            val, idx = parse_value(val_text, idx, map_indent)
+            mapping[key_name] = val
+        return mapping, idx
+
+    doc, _ = parse_node(0, 0)
+    return doc
+
+
+_TOKEN_RE = re.compile(
+    r"\s*(?:"
+    r"(?P<op>&&|\|\||==|!=|!|\(|\))"
+    r"|'(?P<str>(?:[^']|'')*)'"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.-]*(?:\(\))?)"
+    r")"
+)
+_STATUS_FUNCS = ("always()", "success()", "failure()", "cancelled()")
+
+
+def _resolve_path(ctx, path):
+    cur = ctx
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return ""
+    return "" if cur is None else cur
+
+
+def eval_gha_expr(expr, ctx):
+    """Evaluate the GitHub Actions expression subset used by ci.yml."""
+    expr = expr.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    tokens = []
+    pos = 0
+    while pos < len(expr):
+        match = _TOKEN_RE.match(expr, pos)
+        if match is None:
+            raise ValueError(f"unsupported token in GHA expression at {pos}: {expr!r}")
+        if match.group("op"):
+            tokens.append(("OP", match.group("op")))
+        elif match.group("str") is not None:
+            tokens.append(("STR", match.group("str").replace("''", "'")))
+        else:
+            tokens.append(("IDENT", match.group("ident")))
+        pos = match.end()
+    idx = 0
+
+    def peek():
+        return tokens[idx] if idx < len(tokens) else None
+
+    def take(expected=None):
+        nonlocal idx
+        tok = tokens[idx]
+        if expected is not None and tok != expected:
+            raise ValueError(f"expected {expected}, got {tok} in {expr!r}")
+        idx += 1
+        return tok
+
+    def parse_or():
+        left = parse_and()
+        while peek() == ("OP", "||"):
+            take()
+            right = parse_and()
+            left = left or right
+        return left
+
+    def parse_and():
+        left = parse_eq()
+        while peek() == ("OP", "&&"):
+            take()
+            right = parse_eq()
+            left = left and right
+        return left
+
+    def parse_eq():
+        left = parse_unary()
+        while peek() in (("OP", "=="), ("OP", "!=")):
+            _, op = take()
+            right = parse_unary()
+            left = (left == right) if op == "==" else (left != right)
+        return left
+
+    def parse_unary():
+        if peek() == ("OP", "!"):
+            take()
+            return not bool(parse_unary())
+        return parse_primary()
+
+    def parse_primary():
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"unexpected end of expression: {expr!r}")
+        if tok == ("OP", "("):
+            take()
+            val = parse_or()
+            take(("OP", ")"))
+            return val
+        if tok[0] == "STR":
+            take()
+            return tok[1]
+        if tok[0] == "IDENT":
+            _, ident = take()
+            if ident == "true":
+                return True
+            if ident == "false":
+                return False
+            if ident == "cancelled()":
+                return bool(ctx.get("_cancelled", False))
+            if ident == "success()":
+                return bool(ctx.get("_success", True))
+            if ident == "failure()":
+                return not bool(ctx.get("_success", True)) and not bool(ctx.get("_cancelled", False))
+            if ident == "always()":
+                return True
+            return _resolve_path(ctx, ident)
+        raise ValueError(f"unexpected token {tok} in {expr!r}")
+
+    result = parse_or()
+    if idx != len(tokens):
+        raise ValueError(f"trailing tokens {tokens[idx:]} in {expr!r}")
+    return result
+
+
+def eval_condition(raw_if, ctx):
+    """Evaluate a job or step `if:` with GitHub Actions' implicit success() semantics."""
+    if raw_if is None:
+        return bool(ctx.get("_success", True)) and not bool(ctx.get("_cancelled", False))
+    expr = str(raw_if)
+    has_status_fn = any(fn in expr for fn in _STATUS_FUNCS)
+    if not has_status_fn and (not bool(ctx.get("_success", True)) or bool(ctx.get("_cancelled", False))):
+        return False
+    return bool(eval_gha_expr(expr, ctx))
+
+
+def extract_detect_script(workflow):
+    steps = workflow["jobs"]["changes"]["steps"]
+    detect = next(step for step in steps if step.get("id") == "detect")
+    run_text = detect["run"]
+    match = re.search(r"python3 -I - <<'PY'\n(.*?)\nPY\s*$", run_text, re.S)
+    if match is None:
+        raise AssertionError("could not extract inline Python script from changes.steps[id=detect]")
+    return match.group(1)
+
+
+def is_release_step(step):
+    uses = step.get("uses", "")
+    run = step.get("run", "")
+    with_map = step.get("with", {})
+    if "cargo-semver-checks" in str(with_map.get("tool", "")) and "install-action" in uses:
+        return True
+    return any(
+        needle in run
+        for needle in (
+            "scripts/semver.sh",
+            "cargo package --workspace",
+            "scripts/minimum.py",
+            "rustup toolchain install 1.89.0",
+        )
+    )
+
+
+def _git_env(root):
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(root),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "GIT_CEILING_DIRECTORIES": str(root.parent),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+
+class MockGitHubAPI:
+    def __init__(self, handler_fn):
+        self._handler_fn = handler_fn
+        self.requests = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parent.requests.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                    }
+                )
+                status, body = parent._handler_fn(self.path, self.headers)
+                payload = body.encode("utf-8") if isinstance(body, str) else body
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+class CiScopeWorkflowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.detect_script = extract_detect_script(cls.workflow)
+
+    def _simulate(self, event_name, *, action="", ref="", base_ref="", changes_outputs=None, changes_failed=False, cancelled=False):
+        jobs = self.workflow["jobs"]
+        base_github = {
+            "event_name": event_name,
+            "ref": ref,
+            "base_ref": base_ref,
+            "event": {"action": action},
+        }
+        changes_ctx = {
+            "github": base_github,
+            "_success": True,
+            "_cancelled": cancelled,
+        }
+        changes_runs = eval_condition(jobs["changes"].get("if"), changes_ctx)
+        if cancelled:
+            changes_result = "cancelled"
+        elif not changes_runs:
+            changes_result = "skipped"
+        elif changes_failed:
+            changes_result = "failure"
+        else:
+            changes_result = "success"
+
+        needs_ctx = {
+            "changes": {
+                "result": changes_result,
+                "outputs": changes_outputs if (changes_result == "success" and changes_outputs) else {},
+            }
+        }
+
+        def eval_job(job_name, runner_os):
+            job = jobs[job_name]
+            needs = job.get("needs", [])
+            if isinstance(needs, str):
+                needs = [needs]
+            deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+            job_ctx = {
+                "github": base_github,
+                "needs": needs_ctx,
+                "_success": deps_ok,
+                "_cancelled": cancelled,
+            }
+            job_runs = eval_condition(job.get("if"), job_ctx)
+            executed_steps = []
+            if job_runs:
+                step_ctx = {
+                    "github": base_github,
+                    "needs": needs_ctx,
+                    "runner": {"os": runner_os},
+                    "_success": True,
+                    "_cancelled": cancelled,
+                }
+                for step in job["steps"]:
+                    if eval_condition(step.get("if"), step_ctx):
+                        executed_steps.append(step)
+            return job_runs, executed_steps
+
+        linux_runs, linux_steps = eval_job("linux", "Linux")
+        macos_runs, macos_steps = eval_job("macos", "macOS")
+        return {
+            "changes_runs": changes_runs,
+            "changes_result": changes_result,
+            "linux_runs": linux_runs,
+            "linux_steps": linux_steps,
+            "macos_runs": macos_runs,
+            "macos_steps": macos_steps,
+        }
+
+    def test_linux_job_depends_on_changes_and_preserves_required_name(self):
+        jobs = self.workflow["jobs"]
+        self.assertEqual(jobs["linux"]["name"], "ci (ubuntu-latest)")
+        self.assertEqual(jobs["linux"].get("needs"), "changes")
+        self.assertIn("prose_only", jobs["changes"].get("outputs", {}))
+        self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
+        self.assertEqual(
+            jobs["changes"].get("permissions"),
+            {"contents": "read", "actions": "read"},
+        )
+
+    def test_workflow_event_and_gating_matrix(self):
+        all_steps = self.workflow["jobs"]["linux"]["steps"]
+        release_steps = [step for step in all_steps if is_release_step(step)]
+        self.assertEqual(
+            len(release_steps),
+            5,
+            "expected all five Linux release steps (semver install, semver, package, minimum, MSRV 1.89)",
+        )
+
+        cases = [
+            (
+                "prose-only PR to agent-main skips release steps and macOS, keeps make ci and skip report",
+                dict(
+                    event_name="pull_request",
+                    action="synchronize",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "true", "prose_only": "true"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=0,
+                    skip_notice=True,
+                    macos_runs=False,
+                ),
+            ),
+            (
+                "proven prose-only integration push to agent-main skips release steps, keeps make ci, skip report and macOS",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    changes_outputs={"portable": "false", "prose_only": "true"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=0,
+                    skip_notice=True,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "portable Rust PR to agent-main keeps all five Linux release steps while skipping macOS",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "true", "prose_only": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=False,
+                ),
+            ),
+            (
+                "non-prose PR to agent-main keeps full Linux release steps and macOS",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "false", "prose_only": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "uncovered integration push to agent-main keeps full Linux release steps and macOS",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    changes_outputs={"portable": "false", "prose_only": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "release PR targeting main bypasses narrowing and runs full Linux and macOS checks",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="main",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "release push to main bypasses narrowing and runs full Linux and macOS checks",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/main",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "manual workflow_dispatch bypasses narrowing and runs full Linux and macOS checks",
+                dict(
+                    event_name="workflow_dispatch",
+                    ref="refs/heads/agent-main",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "changes job failure falls back to full Linux and macOS checks",
+                dict(
+                    event_name="pull_request",
+                    action="synchronize",
+                    base_ref="agent-main",
+                    changes_failed=True,
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                ),
+            ),
+            (
+                "closed PR skips changes, linux and macOS",
+                dict(
+                    event_name="pull_request",
+                    action="closed",
+                    base_ref="agent-main",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=False,
+                    release_count=0,
+                    skip_notice=False,
+                    macos_runs=False,
+                ),
+            ),
+            (
+                "cancelled workflow does not run linux or macOS",
+                dict(
+                    event_name="pull_request",
+                    action="synchronize",
+                    base_ref="agent-main",
+                    cancelled=True,
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=False,
+                    release_count=0,
+                    skip_notice=False,
+                    macos_runs=False,
+                ),
+            ),
+        ]
+
+        for label, kwargs, expected in cases:
+            with self.subTest(label=label):
+                sim = self._simulate(**kwargs)
+                self.assertEqual(sim["changes_runs"], expected["changes_runs"])
+                self.assertEqual(sim["linux_runs"], expected["linux_runs"])
+                self.assertEqual(sim["macos_runs"], expected["macos_runs"])
+                if sim["linux_runs"]:
+                    self.assertTrue(
+                        any(step.get("run", "").strip() == "make ci" for step in sim["linux_steps"]),
+                        "required Linux job must still run make ci and its documentation checks",
+                    )
+                linux_release = [s for s in sim["linux_steps"] if is_release_step(s)]
+                self.assertEqual(len(linux_release), expected["release_count"])
+                has_skip_notice = any(
+                    "skipping linux release checks" in step.get("run", "").lower()
+                    for step in sim["linux_steps"]
+                )
+                self.assertEqual(has_skip_notice, expected["skip_notice"])
+                # Linux-only release steps and skip notices must never leak into macOS via *checks.
+                macos_release = [s for s in sim["macos_steps"] if is_release_step(s)]
+                self.assertEqual(macos_release, [])
+                self.assertFalse(
+                    any(
+                        "skipping linux release checks" in step.get("run", "").lower()
+                        for step in sim["macos_steps"]
+                    )
+                )
+
+
+class CiScopeClassifierTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.detect_script = extract_detect_script(cls.workflow)
+
+    def _init_repo(self, initial_files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        root.mkdir()
+        env = _git_env(root)
+        subprocess.run(["git", "init", "-q", "-b", "agent-main"], cwd=root, env=env, check=True)
+        self._write_files(root, initial_files)
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=root, env=env, check=True)
+        base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+        return root, env, base_sha
+
+    def _write_files(self, root, files):
+        for rel, value in files.items():
+            target = root / rel
+            if value is None:
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(value, tuple) and value[0] == "symlink":
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                target.symlink_to(value[1])
+            elif isinstance(value, tuple) and value[0] == "exec":
+                target.write_text(value[1], encoding="utf-8")
+                target.chmod(0o755)
+            elif isinstance(value, bytes):
+                target.write_bytes(value)
+            else:
+                target.write_text(value, encoding="utf-8")
+
+    def _commit(self, root, env, changes, message="change"):
+        self._write_files(root, changes)
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=root, env=env, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+
+    def _run_detect(self, root, git_env, extra_env):
+        out_file = root.parent / "github_output.txt"
+        if out_file.exists():
+            out_file.unlink()
+        env = dict(git_env)
+        env["GITHUB_OUTPUT"] = str(out_file)
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", self.detect_script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"detect exited {proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        outputs = {}
+        if out_file.exists():
+            for line in out_file.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    outputs[key] = val
+        return outputs, proc.stdout
+
+    def _base_workspace_files(self):
+        return {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.1.0"\n',
+            "README.md": "# satellites\n",
+            "ARCHITECTURE.md": "# architecture\n",
+            "AGENTS.md": "# agents\n",
+            "docs/design/cw-kit/1_overview.md": "# overview\n",
+            "docs/advisor-review.md": "# advisor\n",
+            "docs/shared.md": "# shared\n",
+            "crates/cw-base/Cargo.toml": '[package]\nname = "cw-base"\nversion = "0.1.0"\nreadme = "README.md"\n',
+            "crates/cw-base/README.md": "# cw-base\n",
+            "crates/cw-base/src/lib.rs": "pub fn answer() -> u32 { 42 }\n",
+            "crates/cw-base/tests/error.rs": "#[test]\nfn ok() { assert_eq!(1, 1); }\n",
+            "crates/cw-sandbox/Cargo.toml": '[package]\nname = "cw-sandbox"\nversion = "0.1.0"\nreadme = "README.md"\n',
+            "crates/cw-sandbox/README.md": "# cw-sandbox\n",
+            "crates/cw-sandbox/src/lib.rs": '#[doc = include_str!("../README.md")]\npub fn check() {}\n',
+            "crates/cw-supervise/Cargo.toml": '[package]\nname = "cw-supervise"\nversion = "0.1.0"\nreadme = "README.md"\n',
+            "crates/cw-supervise/CHANGELOG.md": "# changelog\n",
+            "crates/cw-supervise/src/lib.rs": "pub fn run() {}\n",
+        }
+
+    def test_pr_classification_matrix(self):
+        cases = [
+            (
+                "design doc outside crates is proven prose-only and portable",
+                {"docs/design/cw-kit/1_overview.md": "# overview\nupdated\n"},
+                dict(portable="true", prose_only="true"),
+            ),
+            (
+                "root prose docs are proven prose-only and portable",
+                {"README.md": "# satellites\nclarified\n", "ARCHITECTURE.md": "# architecture\nclarified\n"},
+                dict(portable="true", prose_only="true"),
+            ),
+            (
+                "move within docs is proven prose-only",
+                {"docs/advisor-review.md": None, "docs/advisor-review-renamed.md": "# advisor\n"},
+                dict(portable="true", prose_only="true"),
+            ),
+            (
+                "portable pure Rust in cw-base is portable but NOT prose-only",
+                {"crates/cw-base/src/lib.rs": "pub fn answer() -> u32 { 43 }\n"},
+                dict(portable="true", prose_only="false"),
+            ),
+            (
+                "portable Rust test is portable but NOT prose-only",
+                {"crates/cw-base/tests/error.rs": "#[test]\nfn ok() { assert_eq!(2, 2); }\n"},
+                dict(portable="true", prose_only="false"),
+            ),
+            (
+                "shipped crate README is neither portable nor prose-only",
+                {"crates/cw-base/README.md": "# cw-base\nupdated\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "include_str! crate README is neither portable nor prose-only",
+                {"crates/cw-sandbox/README.md": "# cw-sandbox\nupdated\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "shipped crate CHANGELOG is neither portable nor prose-only",
+                {"crates/cw-supervise/CHANGELOG.md": "# changelog\n- entry\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "move from shipped crate README into docs inspects removed side and stays full",
+                {"crates/cw-base/README.md": None, "docs/moved-readme.md": "# cw-base\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "move from docs into shipped crate README inspects added side and stays full",
+                {"docs/advisor-review.md": None, "crates/cw-base/moved.md": "# advisor\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "build input Cargo.toml alongside prose doc stays full",
+                {"docs/design/cw-kit/1_overview.md": "# updated\n", "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n# comment\n'},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "workflow file change stays full",
+                {".github/workflows/ci.yml": "name: ci\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "script README outside docs and root stays full",
+                {"scripts/redact-bench/README.md": "# bench\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "non-Markdown asset under docs stays full",
+                {"docs/assets/logo.svg": "<svg/>\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "symlink Markdown file is uncertain and stays full",
+                {"docs/link.md": ("symlink", "advisor-review.md")},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "executable Markdown file is uncertain and stays full",
+                {"docs/exec.md": ("exec", "# exec\n")},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "binary NUL byte in Markdown is uncertain and stays full",
+                {"docs/design/cw-kit/1_overview.md": b"# binary\x00doc\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "invalid UTF-8 in Markdown is uncertain and stays full",
+                {"docs/design/cw-kit/1_overview.md": b"\xff\xfeinvalid\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "empty diff is uncertain and stays full",
+                {},
+                dict(portable="false", prose_only="false"),
+            ),
+        ]
+
+        for label, changes, expected in cases:
+            with self.subTest(label=label):
+                root, env, base_sha = self._init_repo(self._base_workspace_files())
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("portable"), expected["portable"])
+                self.assertEqual(outputs.get("prose_only"), expected["prose_only"])
+
+    def test_markdown_referenced_as_build_input_retains_full_coverage(self):
+        cases = [
+            (
+                "docs markdown loaded via relative include_str! in Rust",
+                {"crates/cw-base/src/lib.rs": '#[doc = include_str!("../../../docs/shared.md")]\npub fn a() {}\n'},
+                {"docs/shared.md": "# shared changed\n"},
+            ),
+            (
+                "docs markdown loaded via concat!(env!(CARGO_MANIFEST_DIR), ...) in Rust",
+                {
+                    "crates/cw-base/src/lib.rs": (
+                        '#[doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/shared.md"))]\n'
+                        "pub fn a() {}\n"
+                    )
+                },
+                {"docs/shared.md": "# shared changed\n"},
+            ),
+            (
+                "root README referenced by crate readme = ../../README.md",
+                {"crates/cw-base/Cargo.toml": '[package]\nname = "cw-base"\nversion = "0.1.0"\nreadme = "../../README.md"\n'},
+                {"README.md": "# root readme changed\n"},
+            ),
+            (
+                "root README inherited via workspace.package readme",
+                {
+                    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.1.0"\nreadme = "README.md"\n',
+                    "crates/cw-base/Cargo.toml": '[package]\nname = "cw-base"\nversion = "0.1.0"\nreadme.workspace = true\n',
+                },
+                {"README.md": "# root readme changed\n"},
+            ),
+            (
+                "docs markdown matched by crate package.include glob",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'include = ["src/**", "../../docs/*.md"]\n'
+                    )
+                },
+                {"docs/shared.md": "# included by package\n"},
+            ),
+            (
+                "docs markdown matched by crate package.include directory entry",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'include = ["src/**", "../../docs"]\n'
+                    )
+                },
+                {"docs/shared.md": "# included by directory\n"},
+            ),
+            (
+                "docs markdown loaded via bracketed include_str![...] macro",
+                {"crates/cw-base/src/lib.rs": 'pub const DOC: &str = include_str!["../../../docs/shared.md"];\n'},
+                {"docs/shared.md": "# bracket include\n"},
+            ),
+            (
+                "root README implicitly shipped by root [package] omitting readme key",
+                {
+                    "Cargo.toml": (
+                        '[package]\nname = "root-pkg"\nversion = "0.1.0"\n'
+                        '[workspace]\nmembers = ["crates/*"]\n'
+                    )
+                },
+                {"README.md": "# implicit root readme\n"},
+            ),
+        ]
+
+        for label, extra_base, changes in cases:
+            with self.subTest(label=label):
+                files = self._base_workspace_files()
+                files.update(extra_base)
+                root, env, base_sha = self._init_repo(files)
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("portable"), "false")
+
+    def test_integration_push_coverage_and_fallbacks(self):
+        root, env, base_sha = self._init_repo(self._base_workspace_files())
+        self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated prose\n"})
+
+        def run_push_with_api(status_code, payload_obj, *, extra_env=None):
+            api = MockGitHubAPI(lambda _path, _headers: (status_code, json.dumps(payload_obj)))
+            self.addCleanup(api.close)
+            call_env = {
+                "EVENT_NAME": "push",
+                "REF": "refs/heads/agent-main",
+                "PUSH_BEFORE": base_sha,
+                "PUSH_FORCED": "false",
+                "GITHUB_REPOSITORY": "constellation-works/satellites",
+                "GITHUB_API_URL": api.url,
+                "GITHUB_TOKEN": "test-token",
+            }
+            if extra_env:
+                call_env.update(extra_env)
+            return self._run_detect(root, env, call_env), api.requests
+
+        # 1. Covered previous push on agent-main -> prose_only=true, portable=false (macOS still runs on push).
+        (outputs, _), reqs = run_push_with_api(
+            200,
+            {
+                "workflow_runs": [
+                    {
+                        "head_sha": base_sha,
+                        "head_branch": "agent-main",
+                        "event": "push",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(outputs.get("prose_only"), "true")
+        self.assertEqual(outputs.get("portable"), "false")
+        self.assertEqual(len(reqs), 1)
+        self.assertEqual(reqs[0]["auth"], "Bearer test-token")
+
+        # 2. Covered by successful manual workflow_dispatch on agent-main -> prose_only=true.
+        (outputs, _), _ = run_push_with_api(
+            200,
+            {
+                "workflow_runs": [
+                    {
+                        "head_sha": base_sha,
+                        "head_branch": "agent-main",
+                        "event": "workflow_dispatch",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(outputs.get("prose_only"), "true")
+        self.assertEqual(outputs.get("portable"), "false")
+
+        # 3. Uncovered previous pushes fail closed to full coverage.
+        uncovered_cases = [
+            ("failed previous push", 200, {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T00:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "failure"}]}, {}),
+            ("newer failed run supersedes earlier success", 200, {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T00:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "success"}, {"id": 2, "created_at": "2026-12-20T01:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "workflow_dispatch", "status": "completed", "conclusion": "failure"}]}, {}),
+            ("cancelled previous push", 200, {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T00:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "cancelled"}]}, {}),
+            ("in-progress previous push", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "in_progress", "conclusion": None}]}, {}),
+            ("only pull_request run on base sha", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "pull_request", "status": "completed", "conclusion": "success"}]}, {}),
+            ("empty workflow_runs", 200, {"workflow_runs": []}, {}),
+            ("API 500 error", 500, {"message": "error"}, {}),
+            ("API 403 error", 403, {"message": "forbidden"}, {}),
+            ("missing token", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "success"}]}, {"GITHUB_TOKEN": ""}),
+            ("forced push", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "success"}]}, {"PUSH_FORCED": "true"}),
+            ("zero before SHA (new branch)", 200, {"workflow_runs": []}, {"PUSH_BEFORE": "0" * 40}),
+            ("release branch push to main", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}]}, {"REF": "refs/heads/main"}),
+        ]
+        for label, code, payload, extra in uncovered_cases:
+            with self.subTest(label=label):
+                (outputs, _), _ = run_push_with_api(code, payload, extra_env=extra)
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("portable"), "false")
+
+    def test_manual_release_and_uncertain_event_bypasses(self):
+        root, env, base_sha = self._init_repo(self._base_workspace_files())
+        self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated\n"})
+        cases = [
+            ("workflow_dispatch bypasses narrowing", {"EVENT_NAME": "workflow_dispatch", "REF": "refs/heads/agent-main"}),
+            ("release PR to main bypasses narrowing", {"EVENT_NAME": "pull_request", "BASE_REF": "main", "PR_BASE": base_sha}),
+            ("PR with missing BASE_REF fails closed", {"EVENT_NAME": "pull_request", "BASE_REF": "", "PR_BASE": base_sha}),
+            ("PR with missing PR_BASE fails closed", {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": ""}),
+            ("PR with unknown non-ancestor SHA fails closed", {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": "a" * 40}),
+        ]
+        for label, extra in cases:
+            with self.subTest(label=label):
+                outputs, _ = self._run_detect(root, env, extra)
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("portable"), "false")
+
+    def test_real_workspace_manifests_and_include_str(self):
+        """Copy live workspace Cargo.toml and cw-sandbox lib.rs into a temp repo and verify classification."""
+        files = {
+            "Cargo.toml": (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"),
+            "README.md": (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+            "docs/design/cw-kit/1_overview.md": (REPO_ROOT / "docs/design/cw-kit/1_overview.md").read_text(encoding="utf-8"),
+            "crates/cw-sandbox/src/lib.rs": (REPO_ROOT / "crates/cw-sandbox/src/lib.rs").read_text(encoding="utf-8"),
+            "crates/cw-sandbox/README.md": (REPO_ROOT / "crates/cw-sandbox/README.md").read_text(encoding="utf-8"),
+        }
+        for manifest in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
+            rel = manifest.relative_to(REPO_ROOT).as_posix()
+            files[rel] = manifest.read_text(encoding="utf-8")
+
+        root, env, base_sha = self._init_repo(files)
+        self._commit(root, env, {"docs/design/cw-kit/1_overview.md": files["docs/design/cw-kit/1_overview.md"] + "\nNote.\n"})
+        outputs, _ = self._run_detect(
+            root,
+            env,
+            {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": base_sha},
+        )
+        self.assertEqual(outputs.get("prose_only"), "true")
+
+        root2, env2, base_sha2 = self._init_repo(files)
+        self._commit(root2, env2, {"crates/cw-sandbox/README.md": files["crates/cw-sandbox/README.md"] + "\nNote.\n"})
+        outputs2, _ = self._run_detect(
+            root2,
+            env2,
+            {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": base_sha2},
+        )
+        self.assertEqual(outputs2.get("prose_only"), "false")
+
+
+if __name__ == "__main__":
+    unittest.main()
