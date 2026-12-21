@@ -671,6 +671,42 @@ fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
     }
 }
 
+/// The kernel's own table: this test runs itself again inside a sandbox
+/// that binds an outside directory beneath the one then hidden.
+#[test]
+fn a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere() {
+    const INNER: &str = "CW_SANDBOX_TEST_HIDE";
+    const NAME: &str = "a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere";
+
+    if let Some(home) = std::env::var_os(INNER) {
+        let mounts = Mounts::host().expect("the mount table");
+        let hidden = Plan::render_only().hide(&[PathBuf::from(home)], &[], &mounts);
+        assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
+        writeln!(io::stdout(), "inner=refused").expect("report the answer");
+        return;
+    }
+    let Some(wrapper) = wrapper_or_skip(NAME) else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (home, source) = (root.join("home"), root.join("source"));
+    fs::create_dir_all(home.join("sub")).expect("the hidden directory");
+    fs::create_dir(&source).expect("the bound directory");
+    let (source_text, sub_text) = (exact(&source), exact(&home.join("sub")));
+    let mut plan = Plan::host_readonly(wrapper).expect("the host view");
+    plan.raw(["--bind", source_text.as_str(), sub_text.as_str()]);
+    let program = std::env::current_exe().expect("this test binary");
+    let mut command = plan
+        .confine(&program, ["--exact", NAME, "--nocapture"])
+        .expect("the trusted wrapper");
+    command.env(INNER, &home);
+
+    let ran = finish(command);
+
+    assert_eq!(ran.status, Some(0), "{}\n{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("inner=refused"), "{}", ran.stdout);
+}
+
 /// A descriptor names the object that was opened. Replacing the path
 /// afterwards does not change what the child writes to.
 #[test]

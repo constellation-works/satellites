@@ -72,12 +72,12 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
         let Some(file) = canonical_file(file)? else {
             continue;
         };
+        refuse_alias(out, mounts, &file)?;
         // A file inside a masked directory is already hidden, and its
         // mount point is gone once the stand-in covers its parent.
         if masked_dirs.iter().any(|dir| file.starts_with(dir)) {
             continue;
         }
-        refuse_alias(out, mounts, &file)?;
         // `--dev-bind`, not `--ro-bind`: Bubblewrap mounts a plain bind
         // `nodev`, and opening a device node on a `nodev` mount fails with
         // `EACCES`, so the file would refuse to open instead of reading

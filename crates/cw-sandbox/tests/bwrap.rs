@@ -1435,6 +1435,187 @@ fn a_mount_table_shows_where_else_a_path_is_reachable() {
     assert!(matches!(absent, Err(Error::Mask { .. })), "{absent:?}");
 }
 
+/// A mount table whose lines name the fixture root as `ROOT`.
+fn table_under(root: &Path, lines: &[&str]) -> Mounts {
+    let text: String = std::iter::once("30 1 8:1 / ROOT rw - ext4 /dev/a rw")
+        .chain(lines.iter().copied())
+        .map(|line| line.replace("ROOT", &table_text(root)) + "\n")
+        .collect();
+    Mounts::parse(text.as_bytes())
+}
+
+/// Whether `mask` and `hide` each refuse `home` with `files`, leaving the
+/// plan as it was, or both accept it.
+fn mask_and_hide_refuse(
+    sentinel: &Path,
+    home: &Path,
+    files: &[PathBuf],
+    mounts: &Mounts,
+    expected: bool,
+    case: &str,
+) {
+    let mask = Mask {
+        sentinel: sentinel.to_path_buf(),
+        targets: vec![home.to_path_buf()],
+        files: files.to_vec(),
+    };
+    let mut masked = Plan::render_only();
+    let mut hidden = Plan::render_only();
+    for (clause, result, plan) in [
+        ("mask", masked.mask(&mask, mounts), &masked),
+        (
+            "hide",
+            hidden.hide(&[home.to_path_buf()], files, mounts),
+            &hidden,
+        ),
+    ] {
+        if expected {
+            assert!(
+                matches!(result, Err(Error::Mask { .. })),
+                "{case}, {clause}: {result:?}"
+            );
+            assert!(added(plan).is_empty(), "{case}, {clause}");
+        } else {
+            assert!(result.is_ok(), "{case}, {clause}: {result:?}");
+        }
+    }
+}
+
+/// A file beneath a listed directory is checked for other mounts of it like
+/// any other listed file.
+#[test]
+fn a_listed_file_under_a_listed_directory_is_checked_for_other_mounts() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home/sub", "vault", "view"] {
+        fs::create_dir_all(root.join(directory)).expect("a directory");
+    }
+    let (token, nested) = (home.join("token"), home.join("sub/token"));
+    fs::write(&token, b"secret\n").expect("a listed file");
+    fs::write(&nested, b"secret\n").expect("a listed file further down");
+    // Links stand in for the second mounts: each names the same file.
+    fs::hard_link(&token, root.join("vault/token")).expect("the first file again");
+    fs::hard_link(&nested, root.join("view/token")).expect("the second file again");
+
+    let own_mount = table_under(
+        &root,
+        &[
+            "31 30 8:2 /token ROOT/home/token rw - ext4 /dev/b rw",
+            "32 30 8:2 / ROOT/vault rw - ext4 /dev/b rw",
+        ],
+    );
+    mask_and_hide_refuse(
+        &sentinel,
+        &home,
+        &[token],
+        &own_mount,
+        true,
+        "its own mount",
+    );
+
+    // Only the file, not the directory that holds it, shows at `view`.
+    let shown = table_under(
+        &root,
+        &["31 30 8:1 /home/sub ROOT/view rw - ext4 /dev/a rw"],
+    );
+    mask_and_hide_refuse(&sentinel, &home, &[nested], &shown, true, "a second mount");
+}
+
+/// A mount beneath a hidden directory is hidden with it, but what it shows
+/// may also be reachable outside.
+#[test]
+fn what_a_mount_beneath_a_hidden_directory_shows_is_checked_elsewhere() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home/sub", "home/linked", "src"] {
+        fs::create_dir_all(root.join(directory)).expect("a directory");
+    }
+    // Links stand in for the mounts: each names the same directory.
+    symlink(home.join("sub"), root.join("view")).expect("a second mount");
+    fs::remove_dir(home.join("linked")).expect("make room for the link");
+    symlink(root.join("src"), home.join("linked")).expect("a bind of an outer path");
+
+    let cases = [
+        (
+            "a second mount",
+            table_under(
+                &root,
+                &[
+                    "31 30 8:2 /data ROOT/home/sub rw - ext4 /dev/b rw",
+                    "32 30 8:2 /data ROOT/view rw - ext4 /dev/b rw",
+                ],
+            ),
+            root.join("view"),
+        ),
+        (
+            "a plain path of the outer mount",
+            table_under(
+                &root,
+                &["31 30 8:1 /src ROOT/home/linked rw - ext4 /dev/a rw"],
+            ),
+            root.join("src"),
+        ),
+    ];
+    for (case, mounts, outside) in cases {
+        assert_eq!(
+            mounts.alias(&home).expect("inspect"),
+            Some(outside),
+            "{case}"
+        );
+        mask_and_hide_refuse(&sentinel, &home, &[], &mounts, true, case);
+    }
+}
+
+#[test]
+fn a_mount_beneath_a_hidden_directory_with_no_path_outside_is_accepted() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home/sub", "home/other"] {
+        fs::create_dir_all(root.join(directory)).expect("a directory");
+    }
+    symlink(home.join("sub"), root.join("view")).expect("a second mount");
+    symlink(home.join("other"), home.join("linked")).expect("a bind inside the directory");
+
+    let cases = [
+        (
+            "no other path",
+            table_under(
+                &root,
+                &["31 30 8:2 /data ROOT/home/sub rw - ext4 /dev/b rw"],
+            ),
+        ),
+        (
+            "the other path is inside the directory",
+            table_under(
+                &root,
+                &["31 30 8:1 /home/other ROOT/home/linked rw - ext4 /dev/a rw"],
+            ),
+        ),
+        (
+            "only a covered mount has another path",
+            table_under(
+                &root,
+                &[
+                    "31 30 8:2 /data ROOT/home/sub rw - ext4 /dev/b rw",
+                    "32 31 8:3 / ROOT/home/sub rw - ext4 /dev/c rw",
+                    "33 30 8:2 /data ROOT/view rw - ext4 /dev/b rw",
+                ],
+            ),
+        ),
+        (
+            "a mount point that cannot be inspected",
+            table_under(
+                &root,
+                &["31 30 8:2 /data ROOT/home/absent rw - ext4 /dev/b rw"],
+            ),
+        ),
+    ];
+    for (case, mounts) in cases {
+        assert_eq!(mounts.alias(&home).expect("inspect"), None, "{case}");
+        mask_and_hide_refuse(&sentinel, &home, &[], &mounts, false, case);
+    }
+}
+
 #[test]
 fn deny_overlap_uses_the_same_physical_path_as_the_grant() {
     let (_dir, root) = root();
