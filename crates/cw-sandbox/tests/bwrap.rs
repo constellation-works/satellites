@@ -586,6 +586,63 @@ fn refuse_mode_allows_an_absent_deny_no_writable_mount_reaches() {
     assert_eq!(added(&plan), ["--bind", &workspace, &workspace]);
 }
 
+/// A re-allow that a later deny covers is never bound, so it is not writable
+/// and does not stand between an absent or wildcard deny and the plan.
+#[test]
+fn a_shadowed_reallow_is_not_a_writable_root() {
+    let (_dir, root) = root();
+    let state = root.join("workspace/.state");
+    let shadowed = state.join("shadowed");
+    fs::create_dir_all(&shadowed).expect("the shadowed directory");
+    let denies = [
+        deny(&exact(&shadowed.join("absent"))),
+        deny(&format!("{}/*.key", shadowed.display())),
+    ];
+
+    for absent_or_wildcard in &denies {
+        let modify = [
+            deny(&subtree(&state)),
+            subtree(&shadowed),
+            deny(&subtree(&shadowed)),
+            absent_or_wildcard.clone(),
+        ];
+        let rules = Rules::expand(&modify, None).expect("expand the rules");
+        assert!(rules.writable_roots().is_empty(), "{modify:?}");
+        let mut plan = Plan::render_only();
+        plan.rules(&rules, Unmountable::Refuse)
+            .expect("nothing writable reaches the deny");
+        assert!(!added(&plan).contains(&"--bind"), "{:?}", added(&plan));
+    }
+
+    // With another writable mount over it, the same deny is still refused.
+    let workspace = root.join("workspace");
+    for absent_or_wildcard in &denies {
+        let modify = [
+            subtree(&workspace),
+            deny(&subtree(&state)),
+            subtree(&shadowed),
+            deny(&subtree(&shadowed)),
+            absent_or_wildcard.clone(),
+        ];
+        let rules = Rules::expand(&modify, None).expect("expand the rules");
+        assert_eq!(rules.writable_roots(), std::slice::from_ref(&workspace));
+        let (error, plan) = refused(&modify, Unmountable::Refuse);
+        assert!(matches!(error, Error::Deny { .. }), "{error:?}");
+        assert!(added(&plan).is_empty());
+
+        // So it is by a writable bind the caller wrote itself.
+        let mut plan = Plan::render_only();
+        let text = exact(&workspace);
+        let raw = ["--bind", text.as_str(), text.as_str()];
+        plan.raw(raw);
+        let modify = &modify[1..];
+        let rules = Rules::expand(modify, None).expect("expand the rules");
+        let result = plan.rules(&rules, Unmountable::Refuse);
+        assert!(matches!(result, Err(Error::Deny { .. })), "{result:?}");
+        assert_eq!(added(&plan), raw);
+    }
+}
+
 /// A caller that compares the expansion after the child ends gets the same
 /// mounts for what exists, and the matches to compare with.
 #[test]

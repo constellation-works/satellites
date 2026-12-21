@@ -70,7 +70,13 @@ impl<'a> Rules<'a> {
             scratch_anchors: BTreeSet::new(),
         };
         let mut roots = BTreeSet::new();
-        for rule in modify.iter().filter(|rule| !rule.starts_with('!')) {
+        for (index, rule) in modify.iter().enumerate() {
+            // A narrow re-allow that a later deny covers is never bound.
+            let shadowed = rules.is_narrow_reallow(index)
+                && exact_or_subtree_root(rule).is_some_and(|anchor| !rules.list.allows(&anchor));
+            if rule.starts_with('!') || shadowed {
+                continue;
+            }
             roots.extend(rules.mount_paths(rule, false, true)?);
         }
         rules.writable_roots = roots.into_iter().collect();
@@ -100,7 +106,8 @@ impl<'a> Rules<'a> {
         &self.expanded
     }
 
-    /// The paths the positive rules mount writable, each resolved.
+    /// The paths the positive rules mount writable, each resolved. A narrow
+    /// re-allow that the list as a whole no longer allows is not among them.
     #[must_use]
     pub fn writable_roots(&self) -> &[PathBuf] {
         &self.writable_roots
