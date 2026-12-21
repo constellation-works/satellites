@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::mount::Mounts;
+use super::mount::{Mounts, below};
 use super::text;
 use crate::error::{Error, Result};
 use crate::rule::canonical_existing;
@@ -155,7 +155,7 @@ pub(super) fn plan_alias(args: &[String], target: &Path) -> Option<PathBuf> {
             let source = Path::new(&triple[1]);
             let destination = Path::new(&triple[2]);
             if let Ok(rest) = target.strip_prefix(source) {
-                Some(destination.join(rest))
+                Some(below(destination, rest))
             } else if source.starts_with(target) {
                 Some(destination.to_path_buf())
             } else {

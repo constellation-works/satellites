@@ -130,7 +130,7 @@ impl Mounts {
         let Ok(below_holder) = path.strip_prefix(&holder.mount_point) else {
             return Ok(None);
         };
-        let inside = holder.root.join(below_holder);
+        let inside = below(&holder.root, below_holder);
         let path_identity = identity(path).ok_or_else(|| Error::Mask {
             path: path.to_path_buf(),
             reason: "it cannot be inspected for other mounts of it".to_owned(),
@@ -140,12 +140,12 @@ impl Mounts {
                 continue;
             }
             if let Ok(rest) = inside.strip_prefix(&entry.root) {
-                let candidate = entry.mount_point.join(rest);
+                let candidate = below(&entry.mount_point, rest);
                 if !candidate.starts_with(hidden) && identity(&candidate) == Some(path_identity) {
                     return Ok(Some(candidate));
                 }
             } else if let Ok(rest) = entry.root.strip_prefix(&inside) {
-                let exposed = path.join(rest);
+                let exposed = below(path, rest);
                 if !entry.mount_point.starts_with(hidden)
                     && identity(&entry.mount_point).is_some()
                     && identity(&entry.mount_point) == identity(&exposed)
@@ -155,6 +155,16 @@ impl Mounts {
             }
         }
         Ok(None)
+    }
+}
+
+/// `rest` below `base`. Joining an empty `rest` would end the path in a
+/// slash, which a file cannot be inspected through.
+pub(super) fn below(base: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(rest)
     }
 }
 

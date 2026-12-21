@@ -1616,6 +1616,100 @@ fn a_mount_beneath_a_hidden_directory_with_no_path_outside_is_accepted() {
     }
 }
 
+/// Both clauses refuse `files` and `directories`, leaving the plan as it was.
+fn each_clause_refuses(
+    sentinel: &Path,
+    directories: &[PathBuf],
+    files: &[PathBuf],
+    mounts: &Mounts,
+) {
+    let mask = Mask {
+        sentinel: sentinel.to_path_buf(),
+        targets: directories.to_vec(),
+        files: files.to_vec(),
+    };
+    let mut masked = Plan::render_only();
+    let result = masked.mask(&mask, mounts);
+    assert!(
+        matches!(result, Err(Error::Mask { .. })),
+        "mask: {result:?}"
+    );
+    assert!(added(&masked).is_empty(), "mask");
+    let mut hidden = Plan::render_only();
+    let result = hidden.hide(directories, files, mounts);
+    assert!(
+        matches!(result, Err(Error::Mask { .. })),
+        "hide: {result:?}"
+    );
+    assert!(added(&hidden).is_empty(), "hide");
+}
+
+/// A mount of one file, with nothing below the mount's root.
+#[test]
+fn a_second_mount_of_a_single_file_is_checked() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home", "outside"] {
+        fs::create_dir(root.join(directory)).expect("a directory");
+    }
+    let (file, outside) = (home.join("secret"), root.join("outside/secret"));
+    fs::write(&file, b"secret\n").expect("the file");
+    // A link stands in for the second mount: it names the same file.
+    fs::hard_link(&file, &outside).expect("the file again");
+
+    let direct = table_under(
+        &root,
+        &["31 30 8:1 /home/secret ROOT/outside/secret rw - ext4 /dev/a rw"],
+    );
+    let alias = direct.alias(&file).expect("inspect");
+    assert_eq!(
+        alias.as_ref().and_then(|path| path.to_str()),
+        outside.to_str()
+    );
+    each_clause_refuses(&sentinel, &[], std::slice::from_ref(&file), &direct);
+
+    // Mounted at its own path too, and reached only through the directory
+    // above it.
+    let beneath = table_under(
+        &root,
+        &[
+            "31 30 8:2 /secret ROOT/home/secret rw - ext4 /dev/b rw",
+            "32 30 8:2 /secret ROOT/outside/secret rw - ext4 /dev/b rw",
+        ],
+    );
+    let alias = beneath.alias(&home).expect("inspect");
+    assert_eq!(
+        alias.as_ref().and_then(|path| path.to_str()),
+        outside.to_str()
+    );
+    each_clause_refuses(&sentinel, std::slice::from_ref(&home), &[], &beneath);
+}
+
+/// `PathBuf` equality ignores a trailing slash, so these compare the text.
+#[test]
+fn a_reported_path_does_not_end_in_a_slash() {
+    let (_dir, root) = root();
+    let real = root.join("real");
+    fs::create_dir(&real).expect("a directory");
+    symlink(&real, root.join("view")).expect("a second mount");
+
+    let mounts = table_under(&root, &["31 30 8:1 /real ROOT/view rw - ext4 /dev/a rw"]);
+    let alias = mounts.alias(&real).expect("inspect");
+    assert_eq!(
+        alias.as_ref().and_then(|path| path.to_str()),
+        root.join("view").to_str()
+    );
+
+    let mut plan = Plan::render_only();
+    let text = exact(&real);
+    plan.raw(["--ro-bind", text.as_str(), "/elsewhere"]);
+    let refused = plan.hide(std::slice::from_ref(&real), &[], &Mounts::parse(b""));
+    assert!(
+        matches!(&refused, Err(Error::Mask { reason, .. }) if reason.ends_with("`/elsewhere`")),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn deny_overlap_uses_the_same_physical_path_as_the_grant() {
     let (_dir, root) = root();

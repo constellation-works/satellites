@@ -707,6 +707,48 @@ fn a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere() {
     assert!(ran.stdout.contains("inner=refused"), "{}", ran.stdout);
 }
 
+/// As above, where the other path is a mount of the hidden file alone.
+#[test]
+fn a_real_mount_of_one_file_is_checked_elsewhere() {
+    const INNER: &str = "CW_SANDBOX_TEST_HIDE_FILE";
+    const NAME: &str = "a_real_mount_of_one_file_is_checked_elsewhere";
+
+    if let Some(home) = std::env::var_os(INNER) {
+        let home = PathBuf::from(home);
+        let mounts = Mounts::host().expect("the mount table");
+        let file = Plan::render_only().hide(&[], &[home.join("file")], &mounts);
+        assert!(matches!(file, Err(Error::Mask { .. })), "{file:?}");
+        let directory = Plan::render_only().hide(&[home], &[], &mounts);
+        assert!(
+            matches!(directory, Err(Error::Mask { .. })),
+            "{directory:?}"
+        );
+        writeln!(io::stdout(), "inner=refused").expect("report the answer");
+        return;
+    }
+    let Some(wrapper) = wrapper_or_skip(NAME) else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (home, outside) = (root.join("home"), root.join("outside"));
+    fs::create_dir(&home).expect("the hidden directory");
+    fs::write(home.join("file"), b"secret\n").expect("the hidden file");
+    fs::write(&outside, b"").expect("the mount point");
+    let (file_text, outside_text) = (exact(&home.join("file")), exact(&outside));
+    let mut plan = Plan::host_readonly(wrapper).expect("the host view");
+    plan.raw(["--bind", file_text.as_str(), outside_text.as_str()]);
+    let program = std::env::current_exe().expect("this test binary");
+    let mut command = plan
+        .confine(&program, ["--exact", NAME, "--nocapture"])
+        .expect("the trusted wrapper");
+    command.env(INNER, &home);
+
+    let ran = finish(command);
+
+    assert_eq!(ran.status, Some(0), "{}\n{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("inner=refused"), "{}", ran.stdout);
+}
+
 /// A descriptor names the object that was opened. Replacing the path
 /// afterwards does not change what the child writes to.
 #[test]
