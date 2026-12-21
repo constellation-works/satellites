@@ -44,13 +44,17 @@ help:
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + hostile-env-test)"
-	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml). On pull"
-	@echo "                        requests outside main and agent-main pushes proven to change only unshipped"
-	@echo "                        prose Markdown (with a passing prior CI run on agent-main), Linux runs"
-	@echo "                        make ci-prose instead and skips Rust builds, test suites, packaging,"
-	@echo "                        release checks and native macOS CI with an explicit notice. Build inputs,"
-	@echo "                        shipped crate Markdown, uncertain scope, manual runs and main release checks"
-	@echo "                        always run make ci, macOS CI, and the full Linux release set:"
+	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml). Pull requests"
+	@echo "                        outside main proven to change only unshipped prose Markdown, and agent-main"
+	@echo "                        pushes proven to change only unshipped prose Markdown with a passing prior"
+	@echo "                        CI run on agent-main for the pushed base, run make ci-prose on Linux instead"
+	@echo "                        and skip Rust builds, test suites, packaging, release checks and native"
+	@echo "                        macOS CI with an explicit notice; the prior-run prerequisite applies only"
+	@echo "                        to agent-main pushes, not pull requests. Build inputs, shipped crate"
+	@echo "                        Markdown, uncertain scope, manual runs and main release checks run make ci,"
+	@echo "                        macOS CI, and the full Linux release set, except that a superseded"
+	@echo "                        agent-main push that is not proven prose-only skips macos-scoped and fails"
+	@echo "                        closed at ci (macos-latest) with no native macOS runner:"
 	@echo "                        sh scripts/semver.sh, cargo package --workspace --locked,"
 	@echo "                        python3 -I scripts/minimum.py --deny (minimum-graph advisory check),"
 	@echo "                        python3 -I scripts/minimum.py (minimum-dependency build), and Rust 1.89.0 nextest + doctests"
@@ -210,11 +214,16 @@ ci-fast: ci-prose minimum-test fmt-check
 ci-lint: clippy doc deny
 
 # Shared check suite. Linux CI runs make ci-prose instead on pull requests
-# outside main and agent-main pushes proven to change only unshipped prose
-# Markdown (with a passing prior CI run on agent-main), skipping Rust builds,
-# test suites, packaging, release checks and native macOS CI with an explicit
-# notice. Otherwise Linux CI adds semver, package, minimum-dependency and Rust
-# 1.89 checks after `make ci` in .github/workflows/ci.yml.
+# outside main proven to change only unshipped prose Markdown, and on
+# agent-main pushes proven to change only unshipped prose Markdown with a
+# passing prior CI run on agent-main for the pushed base (the prior-run
+# prerequisite applies only to agent-main pushes, not pull requests), skipping
+# Rust builds, test suites, packaging, release checks and native macOS CI with
+# an explicit notice. A superseded agent-main push that is not proven prose-only
+# runs the full Linux checks but skips macos-scoped and fails closed at
+# ci (macos-latest) with no native macOS runner. Otherwise Linux CI adds semver,
+# package, minimum-dependency and Rust 1.89 checks after `make ci` in
+# .github/workflows/ci.yml.
 ci: ci-fast ci-lint test hostile-env-test
 
 redact-bench:

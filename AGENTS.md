@@ -32,19 +32,26 @@ crates, published for anyone to use.
 - [Advisor review rules](docs/advisor-review.md) describe the GitHub controls,
   their prerequisites and how to verify enforcement. Treat missing evidence as a hold.
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
-- In CI (`.github/workflows/ci.yml`), pull requests outside `main` and `agent-main` pushes
-  proven to change only unshipped prose Markdown (with a passing prior CI run on `agent-main`)
-  run `make ci-prose` (documentation and policy checks only) under `ci (ubuntu-latest)` and
+- In CI (`.github/workflows/ci.yml`), pull requests outside `main` proven to change only unshipped
+  prose Markdown (excluding build, test and shipped inputs; no prior CI run is required on this
+  path) and `agent-main` pushes proven to change only unshipped prose Markdown (excluding build,
+  test and shipped inputs, and requiring a passing prior CI run on `agent-main` for the pushed
+  base) run `make ci-prose` (documentation and policy checks only) under `ci (ubuntu-latest)` and
   skip Rust builds, test suites, packaging, Linux release checks and native macOS CI with an
-  explicit notice. Pull requests outside `main` proven to change only portable non-prose files
-  skip macOS while running full Linux `make ci` and release checks. Uncertain or uncovered
-  changes, `changes` failures, manual runs (`workflow_dispatch`), release pull requests to
-  `main` and pushes to `main` always run full `make ci`, native macOS CI and Linux release
-  checks. On `agent-main`, a newer push replaces a pending CI run at workflow level in dispatch
-  order (so a delayed scope check cannot displace a newer pending run; an already-running
-  uncovered push that observes a newer branch tip skips `macos-scoped` and fails closed at
-  `ci (macos-latest)`). On `main`, a newer push replaces a pending `macos-direct` run while
-  Linux stays per commit. Runs already in progress are not cancelled.
+  explicit notice. The prior-run prerequisite applies only to `agent-main` pushes, not to pull
+  requests. Pull requests outside `main` whose complete diff qualifies as portable but is not
+  all-prose — portable non-prose files, including a mix of portable non-prose files with unshipped
+  prose Markdown that is not a build input — skip macOS while Linux runs full `make ci` and
+  release checks, not the `make ci-prose` fast path. Except for the superseded-push exception
+  below, uncertain or uncovered changes, `changes` failures, manual runs (`workflow_dispatch`),
+  release pull requests to `main` and pushes to `main` always run full `make ci`, native macOS CI
+  and Linux release checks. On `agent-main`, a newer push replaces a pending CI run at workflow
+  level in dispatch order (so a delayed scope check cannot displace a newer pending run; an
+  already-running push that is not proven prose-only, including an uncovered prose-only
+  candidate, and observes a newer branch tip skips `macos-scoped` and fails closed at
+  `ci (macos-latest)` with no native macOS runner, so a later push cannot treat the superseded
+  commit as covered). On `main`, a newer push replaces a pending `macos-direct` run while Linux
+  stays per commit. Runs already in progress are not cancelled.
 
 ## Tests
 
