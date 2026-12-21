@@ -1153,6 +1153,18 @@ class CiScopeWorkflowTest(unittest.TestCase):
             encoding="utf-8",
         ).stdout
         self.assertIn("make ci-prose", help_text)
+        normalized_help = " ".join(help_text.split())
+        self.assertIn(
+            "the prior-run prerequisite applies only to agent-main pushes, not pull requests",
+            normalized_help,
+            "make help must scope the prior-CI-run prerequisite to agent-main pushes (STD-04 §R13)",
+        )
+        self.assertIn(
+            "a superseded agent-main push that is not proven prose-only skips macos-scoped "
+            "and fails closed at ci (macos-latest) with no native macOS runner",
+            normalized_help,
+            "make help must state the superseded-push native macOS exception (STD-04 §R13)",
+        )
 
     def _assert_help_identifies_command(self, help_text, command):
         # Match at an argument boundary: an occurrence followed by an
@@ -2095,7 +2107,7 @@ class CiScopeClassifierTest(unittest.TestCase):
                 call_env.update(extra_env)
             return self._run_detect(root, env, call_env), api.requests
 
-        # 1. Covered previous push on agent-main -> prose_only=true, portable=false (macOS still runs on push).
+        # 1. Covered previous push on agent-main -> prose_only=true, portable=false (macOS skips on a covered prose-only push).
         (outputs, _), reqs = run_push_with_api(
             200,
             {
