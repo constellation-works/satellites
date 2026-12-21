@@ -541,6 +541,64 @@ class CiScopeWorkflowTest(unittest.TestCase):
         value = eval_gha_expr(group_expr[len(prefix) :], {"github": github_ctx})
         return f"{prefix}{value}"
 
+    def _eval_workflow_concurrency_group(self, github_ctx):
+        group_expr = self.workflow["concurrency"]["group"]
+        return re.sub(
+            r"\$\{\{(.*?)\}\}",
+            lambda match: str(eval_gha_expr(match.group(1), {"github": github_ctx})),
+            group_expr,
+        )
+
+    def _init_temp_push_repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        root.mkdir()
+        env = _git_env(root)
+        subprocess.run(["git", "init", "-q", "-b", "agent-main"], cwd=root, env=env, check=True)
+        (root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (root / "docs" / "design").mkdir(parents=True)
+        doc = root / "docs" / "design" / "note.md"
+        doc.write_text("# base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=root, env=env, check=True)
+        base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+        doc.write_text("# push1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "push1"], cwd=root, env=env, check=True)
+        head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+        return root, env, base_sha, head_sha
+
+    def _run_detect_in_repo(self, root, git_env, extra_env):
+        out_file = root.parent / "github_output.txt"
+        if out_file.exists():
+            out_file.unlink()
+        env = dict(git_env)
+        env["GITHUB_OUTPUT"] = str(out_file)
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", self.detect_script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"detect exited {proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        outputs = {}
+        if out_file.exists():
+            for line in out_file.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    outputs[key] = val
+        return outputs
+
     def _simulate(
         self,
         event_name,
@@ -817,39 +875,41 @@ class CiScopeWorkflowTest(unittest.TestCase):
             )
             return running, pending, cancelled_jobs, entered_order
 
-        group = "native-ci-refs/heads/agent-main"
-        # Case 1: older push is proven prose-only -> skips macOS completely; Push 2 stays pending.
+        # Case 1: older push is proven prose-only -> skips macOS completely; Push 2 runs in its own group.
         running, pending, cancelled_jobs, entered_order = run_queue_trace(
             {"portable": "false", "prose_only": "true", "superseded": "false"}
         )
-        self.assertEqual(running[group], "push0:macos-scoped")
-        self.assertEqual(pending[group], "push2:macos-scoped")
+        self.assertEqual(running["native-ci-100"], "push0:macos-scoped")
+        self.assertEqual(running["native-ci-102"], "push2:macos-scoped")
+        self.assertEqual(pending, {})
         self.assertEqual(cancelled_jobs, [])
         self.assertEqual(
             entered_order,
             [
-                (group, "push0:macos-scoped"),
-                (group, "push2:macos-scoped"),
+                ("native-ci-100", "push0:macos-scoped"),
+                ("native-ci-102", "push2:macos-scoped"),
             ],
         )
 
-        # Case 2: older push was uncovered / API failed, then saw Push 2 as branch tip -> superseded skips macOS; Push 2 stays pending.
+        # Case 2: older push was uncovered / API failed, then saw Push 2 as branch tip -> superseded skips macOS; Push 2 runs in its own group.
         running, pending, cancelled_jobs, entered_order = run_queue_trace(
             {"portable": "false", "prose_only": "false", "superseded": "true"}
         )
-        self.assertEqual(running[group], "push0:macos-scoped")
-        self.assertEqual(pending[group], "push2:macos-scoped")
+        self.assertEqual(running["native-ci-100"], "push0:macos-scoped")
+        self.assertEqual(running["native-ci-102"], "push2:macos-scoped")
+        self.assertEqual(pending, {})
         self.assertEqual(cancelled_jobs, [])
         self.assertEqual(
             entered_order,
             [
-                (group, "push0:macos-scoped"),
-                (group, "push2:macos-scoped"),
+                ("native-ci-100", "push0:macos-scoped"),
+                ("native-ci-102", "push2:macos-scoped"),
             ],
         )
 
         def push_ctx(run_id, ref="refs/heads/agent-main"):
             return {
+                "workflow": self.workflow["name"],
                 "event_name": "push",
                 "ref": ref,
                 "ref_type": "branch",
@@ -858,7 +918,42 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 "event": {"action": ""},
             }
 
-        # Release pushes, release PRs, manual runs and non-main PRs stay isolated from agent-main.
+        # Workflow-level concurrency coalesces agent-main pushes in dispatch order while
+        # isolating main pushes and manual runs and cancelling superseded PR runs.
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(push_ctx(204, "refs/heads/agent-main")),
+            "ci-refs/heads/agent-main",
+        )
+        self.assertIs(
+            eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": push_ctx(204, "refs/heads/agent-main")}),
+            False,
+        )
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(push_ctx(200, "refs/heads/main")),
+            "ci-200",
+        )
+        self.assertIs(
+            eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": push_ctx(200, "refs/heads/main")}),
+            False,
+        )
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(
+                {"workflow": self.workflow["name"], "event_name": "pull_request", "ref": "refs/pull/9/merge", "ref_type": "branch", "base_ref": "main", "run_id": 201, "event": {"action": "opened", "pull_request": {"number": 9}}}
+            ),
+            "ci-9",
+        )
+        self.assertIs(
+            eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": {"event_name": "pull_request"}}),
+            True,
+        )
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(
+                {"workflow": self.workflow["name"], "event_name": "workflow_dispatch", "ref": "refs/heads/agent-main", "ref_type": "branch", "base_ref": "", "run_id": 202, "event": {"action": ""}}
+            ),
+            "ci-202",
+        )
+
+        # Release pushes coalesce in macos-direct; release PRs, manual runs and scoped jobs stay per run.
         self.assertEqual(
             self._eval_concurrency_group(jobs["macos-direct"], push_ctx(200, "refs/heads/main")),
             "native-ci-refs/heads/main",
@@ -886,8 +981,147 @@ class CiScopeWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(
             self._eval_concurrency_group(jobs["macos-scoped"], push_ctx(204, "refs/heads/agent-main")),
-            "native-ci-refs/heads/agent-main",
+            "native-ci-204",
         )
+
+    def test_delayed_agent_main_classifier_cannot_displace_newer_pending_native_ci(self):
+        """Delayed uncovered agent-main scope checks (API error or stale tip) must not displace newer pending macOS CI."""
+        jobs = self.workflow["jobs"]
+        macos_job_ids = ("macos-direct", "macos-scoped")
+        root, git_env, base_sha, push1_sha = self._init_temp_push_repo()
+        runs_path = "/repos/constellation-works/satellites/actions/workflows/ci.yml/runs"
+        ref_path = "/repos/constellation-works/satellites/git/ref/heads/agent-main"
+
+        def push_ctx(run_id, ref="refs/heads/agent-main"):
+            return {
+                "workflow": self.workflow["name"],
+                "event_name": "push",
+                "ref": ref,
+                "ref_type": "branch",
+                "base_ref": "",
+                "run_id": run_id,
+                "event": {"action": ""},
+            }
+
+        def run_detect_for_ref(ref_status, ref_payload):
+            def handler(path, _headers):
+                parsed = urllib.parse.urlsplit(path)
+                if parsed.path == runs_path:
+                    return 200, json.dumps({"workflow_runs": []})
+                if parsed.path == ref_path:
+                    return ref_status, json.dumps(ref_payload)
+                return 404, json.dumps({"message": "not found"})
+
+            api = MockGitHubAPI(handler)
+            self.addCleanup(api.close)
+            return self._run_detect_in_repo(
+                root,
+                git_env,
+                {
+                    "EVENT_NAME": "push",
+                    "REF": "refs/heads/agent-main",
+                    "PUSH_BEFORE": base_sha,
+                    "PUSH_FORCED": "false",
+                    "GITHUB_REPOSITORY": "constellation-works/satellites",
+                    "GITHUB_API_URL": api.url,
+                    "GITHUB_TOKEN": "test-token",
+                },
+            )
+
+        def new_slot_queue():
+            running = {}
+            pending = {}
+            cancelled = []
+
+            def enter(group, key, cancel_in_progress):
+                if group not in running:
+                    running[group] = key
+                    return
+                if cancel_in_progress:
+                    cancelled.append(running[group])
+                    running[group] = key
+                    return
+                if group in pending:
+                    cancelled.append(pending[group])
+                pending[group] = key
+
+            return running, pending, cancelled, enter
+
+        def maybe_enqueue_macos(push_label, github_ctx, needs_ctx, enter_job):
+            for job_id in macos_job_ids:
+                job = jobs[job_id]
+                needs = job.get("needs", [])
+                if isinstance(needs, str):
+                    needs = [needs]
+                deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+                ctx = {
+                    "github": github_ctx,
+                    "needs": needs_ctx,
+                    "_success": deps_ok,
+                    "_cancelled": False,
+                }
+                if eval_condition(job.get("if"), ctx):
+                    group = self._eval_concurrency_group(job, github_ctx)
+                    cancel_in_progress = bool(job["concurrency"]["cancel-in-progress"])
+                    enter_job(group, f"{push_label}:{job_id}", cancel_in_progress)
+
+        cases = [
+            (
+                "ref API failure leaves superseded=false",
+                500,
+                {"message": "unavailable"},
+            ),
+            (
+                "stale ref response matching older push leaves superseded=false",
+                200,
+                {"ref": "refs/heads/agent-main", "object": {"sha": push1_sha}},
+            ),
+        ]
+
+        for label, ref_status, ref_payload in cases:
+            with self.subTest(label=label):
+                push1_outputs = run_detect_for_ref(ref_status, ref_payload)
+                self.assertEqual(push1_outputs.get("prose_only"), "false")
+                self.assertEqual(push1_outputs.get("superseded"), "false")
+
+                # 1. Direct job-level late-completion replay: Push 0 running, Push 2 queues first,
+                #    then Push 1 finishes `changes` late with `superseded=false`.
+                running, pending, cancelled, enter_job = new_slot_queue()
+                uncovered_changes = {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false", "superseded": "false"}}}
+                maybe_enqueue_macos("push0", push_ctx(100), uncovered_changes, enter_job)
+                maybe_enqueue_macos("push2", push_ctx(102), uncovered_changes, enter_job)
+                maybe_enqueue_macos("push1", push_ctx(101), {"changes": {"result": "success", "outputs": push1_outputs}}, enter_job)
+
+                self.assertNotIn("push0:macos-scoped", cancelled)
+                self.assertNotIn("push2:macos-scoped", cancelled, "older push completing late displaced newer pending push2 native CI")
+                self.assertIn("push2:macos-scoped", set(running.values()) | set(pending.values()))
+                self.assertIn("push0:macos-scoped", running.values())
+
+                # 2. Combined workflow-level dispatch replay: Push 0 running, Push 1 dispatched then Push 2
+                #    dispatched before Push 0 ends. Push 2 replaces pending Push 1 before Push 1's classifier runs.
+                wf_running, wf_pending, wf_cancelled, enter_wf = new_slot_queue()
+                wf_cancel = bool(eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": push_ctx(100)}))
+                enter_wf(self._eval_workflow_concurrency_group(push_ctx(100)), "push0", wf_cancel)
+                enter_wf(self._eval_workflow_concurrency_group(push_ctx(101)), "push1", wf_cancel)
+                enter_wf(self._eval_workflow_concurrency_group(push_ctx(102)), "push2", wf_cancel)
+                wf_group = "ci-refs/heads/agent-main"
+                self.assertEqual(wf_running.get(wf_group), "push0", "already running agent-main workflow must finish")
+                self.assertEqual(wf_pending.get(wf_group), "push2", "newer agent-main push must replace pending older push at dispatch")
+                self.assertEqual(wf_cancelled, ["push1"])
+
+                # 3. Push 1 already running its classifier when Push 2 arrives: Push 1's late `superseded=false`
+                #    must not cancel pending Push 2 at workflow or job level.
+                wf_running2, wf_pending2, wf_cancelled2, enter_wf2 = new_slot_queue()
+                job_running2, job_pending2, job_cancelled2, enter_job2 = new_slot_queue()
+                enter_wf2(self._eval_workflow_concurrency_group(push_ctx(101)), "push1", wf_cancel)
+                enter_wf2(self._eval_workflow_concurrency_group(push_ctx(102)), "push2", wf_cancel)
+                maybe_enqueue_macos("push1", push_ctx(101), {"changes": {"result": "success", "outputs": push1_outputs}}, enter_job2)
+                self.assertEqual(wf_running2.get(wf_group), "push1")
+                self.assertEqual(wf_pending2.get(wf_group), "push2")
+                self.assertEqual(wf_cancelled2, [])
+                self.assertEqual(job_cancelled2, [])
+                self.assertIn("push1:macos-scoped", job_running2.values())
+                self.assertEqual(job_pending2, {})
 
     def test_ci_prose_excludes_builds_and_tests_and_help_documents_it(self):
         # STD-04 §R32 structural guard: prose-only runs must execute documentation and policy
