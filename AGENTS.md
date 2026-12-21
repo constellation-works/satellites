@@ -40,9 +40,11 @@ crates, published for anyone to use.
   skip macOS while running full Linux `make ci` and release checks. Uncertain or uncovered
   changes, `changes` failures, manual runs (`workflow_dispatch`), release pull requests to
   `main` and pushes to `main` always run full `make ci`, native macOS CI and Linux release
-  checks. On a branch, a newer push replaces a macOS run still waiting for a runner (and an
-  uncovered `agent-main` push already behind the branch tip skips `macos-scoped` and fails
-  closed at `ci (macos-latest)`), while a run already in progress is not cancelled.
+  checks. On `agent-main`, a newer push replaces a pending CI run at workflow level in dispatch
+  order (so a delayed scope check cannot displace a newer pending run; an already-running
+  uncovered push that observes a newer branch tip skips `macos-scoped` and fails closed at
+  `ci (macos-latest)`). On `main`, a newer push replaces a pending `macos-direct` run while
+  Linux stays per commit. Runs already in progress are not cancelled.
 
 ## Tests
 

@@ -7,7 +7,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  # Coalesce integration pushes to agent-main at workflow level in dispatch order
+  # so a delayed `changes` job cannot join a shared branch queue late and displace
+  # a newer pending run. Keep main pushes, release PRs and manual runs isolated
+  # here (main pushes coalesce in macos-direct while Linux stays per commit).
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/agent-main' && github.ref) || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Inspect both sides of the diff. Any uncertainty keeps full CI.
@@ -625,7 +629,9 @@ jobs:
     # waiting on `changes`; none of these paths may narrow.
     name: ci (macos-latest, direct)
     if: ${{ github.event.action != 'closed' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
-    # Coalesce only branch pushes. Keep Linux per commit and isolate release runs.
+    # Coalesce main pushes here and isolate release PRs and manual runs.
+    # Integration pushes to agent-main coalesce at workflow level above so
+    # delayed scope checks cannot reorder the branch queue.
     concurrency:
       group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
       cancel-in-progress: false
@@ -641,9 +647,12 @@ jobs:
     steps: *checks
   macos-scoped:
     # Non-main PRs skip macOS when `changes` proves only portable or prose-only files changed.
-    # Integration pushes to agent-main skip macOS when `changes` proves a covered prose-only
-    # change, or when an uncovered push is already superseded by a newer branch tip (failed
-    # closed in the `macos` gate so a later prose-only push cannot treat it as covered).
+    # Integration pushes to agent-main coalesce at workflow level in dispatch order above;
+    # they skip macOS when `changes` proves a covered prose-only change, or when an
+    # already-running uncovered push observes a newer branch tip (failed closed in the
+    # `macos` gate so a later prose-only push cannot treat it as covered). Job-level
+    # concurrency stays per run so a job behind `needs: changes` can never displace
+    # another run's pending slot.
     name: ci (macos-latest, scoped)
     needs: changes
     if: >-
@@ -656,7 +665,7 @@ jobs:
         )
       }}
     concurrency:
-      group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
+      group: native-ci-${{ github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 30
