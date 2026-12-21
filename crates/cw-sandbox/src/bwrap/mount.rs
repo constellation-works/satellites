@@ -3,7 +3,8 @@
 //! A mount works on one path. A directory the sandbox could also reach
 //! through another mount of the same filesystem would stay readable there
 //! after it was hidden at the first, so a clause that hides a path asks
-//! this table for such an alias and refuses the plan when there is one.
+//! this table for such an alias, of the path and of each mount beneath it,
+//! and refuses the plan when there is one.
 
 #![expect(
     clippy::disallowed_methods,
@@ -11,6 +12,7 @@
               not a file cw-fs owns"
 )]
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
@@ -74,52 +76,78 @@ impl Mounts {
         Self { entries }
     }
 
-    /// Another mount of `target`'s filesystem through which `target`, or
-    /// part of it, is reachable at a different path.
+    /// A path outside `target` at which the child could still reach it,
+    /// part of it, or what a mount beneath it shows.
     ///
-    /// The mount that holds `target` decides its path inside the
+    /// The mount that holds a path decides where that path lies inside the
     /// filesystem. Every other mount of that filesystem whose root is above
-    /// that path shows `target` again beneath its mount point, and one
-    /// whose root is inside `target` shows part of it. Each candidate is
+    /// that place shows the path again beneath its mount point, and one
+    /// whose root is inside the path shows part of it. Each candidate is
     /// confirmed by device and inode, so a mount point that a later mount
-    /// covers is not reported. Mounts beneath `target` are hidden with it.
+    /// covers is not reported. `target` is looked up this way, and so is
+    /// each mount point beneath it, where the last mount listed is the one
+    /// that shows. A path at or beneath `target` is hidden with it and is
+    /// never reported. A mount point beneath `target` that cannot be
+    /// inspected is skipped: what this user cannot reach there, a child
+    /// running as this user cannot either.
     ///
     /// # Errors
     ///
     /// [`Error::Mask`] when `target` cannot be inspected.
     pub fn alias(&self, target: &Path) -> Result<Option<PathBuf>> {
+        if let Some(alias) = self.alias_outside(target, target)? {
+            return Ok(Some(alias));
+        }
+        let beneath: BTreeSet<&Path> = self
+            .entries
+            .iter()
+            .map(|entry| entry.mount_point.as_path())
+            .filter(|point| *point != target && point.starts_with(target))
+            .collect();
+        for point in beneath {
+            if identity(point).is_none() {
+                continue;
+            }
+            if let Some(alias) = self.alias_outside(point, target)? {
+                return Ok(Some(alias));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A path not at or beneath `hidden` that shows `path`, or part of it,
+    /// through another mount.
+    fn alias_outside(&self, path: &Path, hidden: &Path) -> Result<Option<PathBuf>> {
         let Some((holder_index, holder)) = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| target.starts_with(&entry.mount_point))
+            .filter(|(_, entry)| path.starts_with(&entry.mount_point))
             .max_by_key(|(_, entry)| entry.mount_point.components().count())
         else {
             return Ok(None);
         };
-        let Ok(below_holder) = target.strip_prefix(&holder.mount_point) else {
+        let Ok(below_holder) = path.strip_prefix(&holder.mount_point) else {
             return Ok(None);
         };
-        let inside = holder.root.join(below_holder);
-        let target_identity = identity(target).ok_or_else(|| Error::Mask {
-            path: target.to_path_buf(),
+        let inside = below(&holder.root, below_holder);
+        let path_identity = identity(path).ok_or_else(|| Error::Mask {
+            path: path.to_path_buf(),
             reason: "it cannot be inspected for other mounts of it".to_owned(),
         })?;
         for (index, entry) in self.entries.iter().enumerate() {
-            if index == holder_index
-                || entry.device != holder.device
-                || entry.mount_point.starts_with(target)
-            {
+            if index == holder_index || entry.device != holder.device {
                 continue;
             }
             if let Ok(rest) = inside.strip_prefix(&entry.root) {
-                let candidate = entry.mount_point.join(rest);
-                if candidate != target && identity(&candidate) == Some(target_identity) {
+                let candidate = below(&entry.mount_point, rest);
+                if !candidate.starts_with(hidden) && identity(&candidate) == Some(path_identity) {
                     return Ok(Some(candidate));
                 }
             } else if let Ok(rest) = entry.root.strip_prefix(&inside) {
-                let exposed = target.join(rest);
-                if identity(&entry.mount_point).is_some()
+                let exposed = below(path, rest);
+                if !entry.mount_point.starts_with(hidden)
+                    && identity(&entry.mount_point).is_some()
                     && identity(&entry.mount_point) == identity(&exposed)
                 {
                     return Ok(Some(entry.mount_point.clone()));
@@ -127,6 +155,16 @@ impl Mounts {
             }
         }
         Ok(None)
+    }
+}
+
+/// `rest` below `base`. Joining an empty `rest` would end the path in a
+/// slash, which a file cannot be inspected through.
+pub(super) fn below(base: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(rest)
     }
 }
 

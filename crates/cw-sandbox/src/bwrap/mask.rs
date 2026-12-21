@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::mount::Mounts;
+use super::mount::{Mounts, below};
 use super::text;
 use crate::error::{Error, Result};
 use crate::rule::canonical_existing;
@@ -52,23 +52,32 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
             ));
         }
         refuse_alias(out, mounts, &target)?;
+        // Only the topmost directories are mounted: the read-only stand-in
+        // holds no place to mount another beneath it. Each one above has
+        // already passed every check, and `starts_with` compares whole
+        // components.
+        if !masked_dirs.iter().any(|dir| target.starts_with(dir)) {
+            masked_dirs.retain(|dir: &PathBuf| !dir.starts_with(&target));
+            masked_dirs.push(target);
+        }
+    }
+    for dir in &masked_dirs {
         out.extend([
             "--ro-bind".to_owned(),
             text("mask stand-in", &sentinel)?.to_owned(),
-            text("masked directory", &target)?.to_owned(),
+            text("masked directory", dir)?.to_owned(),
         ]);
-        masked_dirs.push(target);
     }
     for file in &mask.files {
         let Some(file) = canonical_file(file)? else {
             continue;
         };
+        refuse_alias(out, mounts, &file)?;
         // A file inside a masked directory is already hidden, and its
         // mount point is gone once the stand-in covers its parent.
         if masked_dirs.iter().any(|dir| file.starts_with(dir)) {
             continue;
         }
-        refuse_alias(out, mounts, &file)?;
         // `--dev-bind`, not `--ro-bind`: Bubblewrap mounts a plain bind
         // `nodev`, and opening a device node on a `nodev` mount fails with
         // `EACCES`, so the file would refuse to open instead of reading
@@ -107,6 +116,8 @@ pub(super) fn hide(
             targets.insert(canonical);
         }
     }
+    // The set yields a directory before anything beneath it.
+    let mut hidden_dirs: Vec<PathBuf> = Vec::new();
     for target in targets {
         if let Some(granted) = granted_inside(out, host_end, &target) {
             return Err(refused(
@@ -118,9 +129,15 @@ pub(super) fn hide(
             ));
         }
         refuse_alias(out, mounts, &target)?;
+        // An empty filesystem over a directory already hides what is beneath
+        // it, and a mount there would create the name it hides.
+        if hidden_dirs.iter().any(|dir| target.starts_with(dir)) {
+            continue;
+        }
         let name = text("hidden path", &target)?.to_owned();
         if target.is_dir() {
             out.extend(["--tmpfs".to_owned(), name]);
+            hidden_dirs.push(target);
         } else {
             out.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), name]);
         }
@@ -138,7 +155,7 @@ pub(super) fn plan_alias(args: &[String], target: &Path) -> Option<PathBuf> {
             let source = Path::new(&triple[1]);
             let destination = Path::new(&triple[2]);
             if let Ok(rest) = target.strip_prefix(source) {
-                Some(destination.join(rest))
+                Some(below(destination, rest))
             } else if source.starts_with(target) {
                 Some(destination.to_path_buf())
             } else {

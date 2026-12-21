@@ -590,6 +590,165 @@ echo "content=$(cat "$TOKEN" 2>/dev/null)"
     assert_eq!(fs::read(&token).expect("unchanged"), b"secret\n");
 }
 
+/// A second stand-in beneath the first would need a mount point on a
+/// read-only filesystem, and the sandbox would not start.
+#[test]
+fn a_mask_of_nested_directories_starts_and_shows_the_stand_in() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_mask_of_nested_directories_starts_and_shows_the_stand_in")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    let inner = home.join("inner");
+    fs::create_dir(&sentinel).expect("the stand-in");
+    fs::create_dir_all(&inner).expect("the masked directories");
+    fs::write(inner.join("key"), b"secret\n").expect("a file in them");
+
+    for targets in [
+        vec![home.clone(), inner.clone()],
+        vec![inner.clone(), home.clone()],
+    ] {
+        let mut plan = Plan::host_readonly(wrapper.clone()).expect("the host view");
+        plan.mask(
+            &Mask {
+                sentinel: sentinel.clone(),
+                targets: targets.clone(),
+                files: Vec::new(),
+            },
+            &Mounts::host().expect("the mount table"),
+        )
+        .expect("mask");
+
+        let ran = run(
+            &plan,
+            r#"echo "entries=$(ls -A "$MASKED" | wc -l)""#,
+            &[("MASKED", &home)],
+        );
+
+        assert_eq!(results(&ran), ["entries=0"], "{targets:?}: {}", ran.stderr);
+    }
+}
+
+#[test]
+fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
+    let Some(wrapper) =
+        wrapper_or_skip("a_hidden_directory_does_not_name_what_is_hidden_beneath_it")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let config = root.join("config");
+    let (inner, token) = (config.join("inner"), config.join("token"));
+    fs::create_dir_all(&inner).expect("the hidden directories");
+    fs::write(&token, b"secret\n").expect("a hidden file");
+
+    for directories in [
+        [config.clone(), inner.clone()],
+        [inner.clone(), config.clone()],
+    ] {
+        let mut plan = Plan::host_readonly(wrapper.clone()).expect("the host view");
+        plan.hide(
+            &directories,
+            std::slice::from_ref(&token),
+            &Mounts::host().expect("the mount table"),
+        )
+        .expect("hide");
+
+        let ran = run(
+            &plan,
+            r#"echo "entries=$(ls -A "$CONFIG" | wc -l)""#,
+            &[("CONFIG", &config)],
+        );
+
+        assert_eq!(
+            results(&ran),
+            ["entries=0"],
+            "{directories:?}: {}",
+            ran.stderr
+        );
+    }
+}
+
+/// The kernel's own table: this test runs itself again inside a sandbox
+/// that binds an outside directory beneath the one then hidden.
+#[test]
+fn a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere() {
+    const INNER: &str = "CW_SANDBOX_TEST_HIDE";
+    const NAME: &str = "a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere";
+
+    if let Some(home) = std::env::var_os(INNER) {
+        let mounts = Mounts::host().expect("the mount table");
+        let hidden = Plan::render_only().hide(&[PathBuf::from(home)], &[], &mounts);
+        assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
+        writeln!(io::stdout(), "inner=refused").expect("report the answer");
+        return;
+    }
+    let Some(wrapper) = wrapper_or_skip(NAME) else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (home, source) = (root.join("home"), root.join("source"));
+    fs::create_dir_all(home.join("sub")).expect("the hidden directory");
+    fs::create_dir(&source).expect("the bound directory");
+    let (source_text, sub_text) = (exact(&source), exact(&home.join("sub")));
+    let mut plan = Plan::host_readonly(wrapper).expect("the host view");
+    plan.raw(["--bind", source_text.as_str(), sub_text.as_str()]);
+    let program = std::env::current_exe().expect("this test binary");
+    let mut command = plan
+        .confine(&program, ["--exact", NAME, "--nocapture"])
+        .expect("the trusted wrapper");
+    command.env(INNER, &home);
+
+    let ran = finish(command);
+
+    assert_eq!(ran.status, Some(0), "{}\n{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("inner=refused"), "{}", ran.stdout);
+}
+
+/// As above, where the other path is a mount of the hidden file alone.
+#[test]
+fn a_real_mount_of_one_file_is_checked_elsewhere() {
+    const INNER: &str = "CW_SANDBOX_TEST_HIDE_FILE";
+    const NAME: &str = "a_real_mount_of_one_file_is_checked_elsewhere";
+
+    if let Some(home) = std::env::var_os(INNER) {
+        let home = PathBuf::from(home);
+        let mounts = Mounts::host().expect("the mount table");
+        let file = Plan::render_only().hide(&[], &[home.join("file")], &mounts);
+        assert!(matches!(file, Err(Error::Mask { .. })), "{file:?}");
+        let directory = Plan::render_only().hide(&[home], &[], &mounts);
+        assert!(
+            matches!(directory, Err(Error::Mask { .. })),
+            "{directory:?}"
+        );
+        writeln!(io::stdout(), "inner=refused").expect("report the answer");
+        return;
+    }
+    let Some(wrapper) = wrapper_or_skip(NAME) else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (home, outside) = (root.join("home"), root.join("outside"));
+    fs::create_dir(&home).expect("the hidden directory");
+    fs::write(home.join("file"), b"secret\n").expect("the hidden file");
+    fs::write(&outside, b"").expect("the mount point");
+    let (file_text, outside_text) = (exact(&home.join("file")), exact(&outside));
+    let mut plan = Plan::host_readonly(wrapper).expect("the host view");
+    plan.raw(["--bind", file_text.as_str(), outside_text.as_str()]);
+    let program = std::env::current_exe().expect("this test binary");
+    let mut command = plan
+        .confine(&program, ["--exact", NAME, "--nocapture"])
+        .expect("the trusted wrapper");
+    command.env(INNER, &home);
+
+    let ran = finish(command);
+
+    assert_eq!(ran.status, Some(0), "{}\n{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("inner=refused"), "{}", ran.stdout);
+}
+
 /// A descriptor names the object that was opened. Replacing the path
 /// afterwards does not change what the child writes to.
 #[test]

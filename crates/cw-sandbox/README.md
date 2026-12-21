@@ -289,8 +289,9 @@ Bubblewrap's:
   mount, or matches a dangling link. `Unmountable::Defer` returns the matches the
   mounts were made from.
 - **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when
-  the child would still reach the path through a bind of the plan or another mount
-  of the same filesystem, and `hide` when the plan grants a path inside it.
+  the child would still reach the path, or what a mount beneath it shows, through a
+  bind of the plan or another mount of the same filesystem, and `hide` when the
+  plan grants a path inside it.
 - **A descriptor mounts the object that was opened.** `bind_by_descriptor`, `pin`
   and `hold_at` put an open object in place of a path, so replacing the path
   afterwards changes nothing, and `Plan::evidence` names the object mounted.

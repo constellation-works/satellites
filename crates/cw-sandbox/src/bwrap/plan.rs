@@ -368,7 +368,7 @@ impl Plan {
                     push_mount(&mut plan.args, "--ro-bind", file)?;
                 }
             }
-            for path in readable {
+            for path in readable.iter().filter(|path| !path.starts_with("/dev")) {
                 if !under(path, &bound) && path.exists() {
                     push_mount(&mut plan.args, "--ro-bind", path)?;
                 }
@@ -433,7 +433,9 @@ impl Plan {
 
     /// Put the mask's stand-in over each of its directories and
     /// `/dev/null` over each of its files. Placed after every other mount,
-    /// so none shows a masked path again.
+    /// so none shows a masked path again. A directory or file beneath a
+    /// listed directory is covered by that one's mount and gets none of its
+    /// own.
     ///
     /// # Errors
     ///
@@ -448,7 +450,9 @@ impl Plan {
 
     /// Put an empty private filesystem over each of `directories` and
     /// `/dev/null` over each of `files`, in path order. Placed last, so
-    /// nothing shows a hidden path again.
+    /// nothing shows a hidden path again. A path beneath a hidden directory
+    /// is checked like the others and gets no mount of its own, so the
+    /// empty filesystem over that directory does not name it.
     ///
     /// A path that does not resolve is skipped: there is nothing to hide,
     /// and a later one is not hidden. A path of `directories` that is not

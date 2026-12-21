@@ -46,6 +46,146 @@ const START: [&str; 12] = [
     "/",
 ];
 
+/// Where the object whose other appearance matters sits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    /// A plain entry of the outer mount, and itself what is hidden.
+    InHolder,
+    /// A mount point, and itself what is hidden.
+    MountPoint,
+    /// A mount point directly beneath the hidden directory.
+    Beneath,
+    /// A mount point two levels beneath the hidden directory.
+    FurtherBeneath,
+}
+
+/// What the other mount shows, relative to that object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shows {
+    Same,
+    Parent,
+    /// Something inside it. A file has nothing inside it.
+    Inside,
+}
+
+/// One row: a fixture, the mounts in it and the path `alias` reports.
+struct Row {
+    label: String,
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    target: PathBuf,
+    lines: Vec<String>,
+    reported: Option<PathBuf>,
+}
+
+/// The object `s` and what is hidden, built for `place`.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    target: PathBuf,
+    object: PathBuf,
+    /// The device and in-filesystem parent of `object`.
+    device: &'static str,
+    base: &'static str,
+    lines: Vec<String>,
+}
+
+impl Fixture {
+    fn new(is_file: bool, place: Place) -> Self {
+        let (dir, root) = self::root();
+        let (target, object) = match place {
+            Place::InHolder | Place::MountPoint => (root.join("p/s"), root.join("p/s")),
+            Place::Beneath => (root.join("t"), root.join("t/s")),
+            Place::FurtherBeneath => (root.join("t"), root.join("t/a/s")),
+        };
+        fs::create_dir_all(object.parent().expect("a parent")).expect("the parents");
+        if is_file {
+            fs::write(&object, b"x").expect("the file");
+        } else {
+            fs::create_dir_all(object.join("sub")).expect("the directory");
+        }
+        fs::create_dir(root.join("empty")).expect("the stand-in");
+        let (device, base) = if place == Place::InHolder {
+            ("8:1", "/p")
+        } else {
+            ("8:2", "/d")
+        };
+        let mut fixture = Self {
+            _dir: dir,
+            root,
+            target,
+            object,
+            device,
+            base,
+            lines: Vec::new(),
+        };
+        if place != Place::InHolder {
+            let inside = format!("{base}/s");
+            let object = fixture.object.clone();
+            fixture.mount(device, &inside, &object);
+        }
+        fixture
+    }
+
+    /// The directory of the filesystem a mount showing `shows` has as root.
+    fn inside(&self, shows: Shows) -> String {
+        match shows {
+            Shows::Same => format!("{}/s", self.base),
+            Shows::Parent => self.base.to_owned(),
+            Shows::Inside => format!("{}/s/sub", self.base),
+        }
+    }
+
+    /// Add a table line mounting `inside` of `device` at `point`.
+    fn mount(&mut self, device: &str, inside: &str, point: &Path) {
+        let id = 31 + self.lines.len();
+        let point = format!(
+            "ROOT/{}",
+            point
+                .strip_prefix(&self.root)
+                .expect("in the root")
+                .display()
+        );
+        self.lines.push(format!(
+            "{id} 30 {device} {inside} {point} rw - ext4 /dev/x rw"
+        ));
+    }
+
+    /// Make `at`, a mount point, show `shows` of the object, and add its
+    /// line with `device`. Returns where the object, or its part, appears.
+    fn show(&mut self, at: &Path, shows: Shows, device: &str) -> PathBuf {
+        let (stands_for, appears) = match shows {
+            Shows::Same => (self.object.clone(), at.to_path_buf()),
+            Shows::Inside => (self.object.join("sub"), at.to_path_buf()),
+            Shows::Parent => (
+                self.object.parent().expect("a parent").to_path_buf(),
+                at.join("s"),
+            ),
+        };
+        let inside = self.inside(shows);
+        // Links stand in for the mounts: each names what the mount shows.
+        symlink(stands_for, at).expect("the mount");
+        self.mount(device, &inside, at);
+        appears
+    }
+
+    /// Mount something else over `point`, so it no longer shows the object.
+    fn cover(&mut self, point: &Path) {
+        self.mount("8:7", "/", point);
+    }
+
+    fn row(self, label: String, reported: Option<PathBuf>) -> Row {
+        Row {
+            label,
+            _dir: self._dir,
+            root: self.root,
+            target: self.target,
+            lines: self.lines,
+            reported,
+        }
+    }
+}
+
 /// A temporary root, as the filesystem resolves it.
 fn root() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("temporary root");
@@ -586,6 +726,63 @@ fn refuse_mode_allows_an_absent_deny_no_writable_mount_reaches() {
     assert_eq!(added(&plan), ["--bind", &workspace, &workspace]);
 }
 
+/// A re-allow that a later deny covers is never bound, so it is not writable
+/// and does not stand between an absent or wildcard deny and the plan.
+#[test]
+fn a_shadowed_reallow_is_not_a_writable_root() {
+    let (_dir, root) = root();
+    let state = root.join("workspace/.state");
+    let shadowed = state.join("shadowed");
+    fs::create_dir_all(&shadowed).expect("the shadowed directory");
+    let denies = [
+        deny(&exact(&shadowed.join("absent"))),
+        deny(&format!("{}/*.key", shadowed.display())),
+    ];
+
+    for absent_or_wildcard in &denies {
+        let modify = [
+            deny(&subtree(&state)),
+            subtree(&shadowed),
+            deny(&subtree(&shadowed)),
+            absent_or_wildcard.clone(),
+        ];
+        let rules = Rules::expand(&modify, None).expect("expand the rules");
+        assert!(rules.writable_roots().is_empty(), "{modify:?}");
+        let mut plan = Plan::render_only();
+        plan.rules(&rules, Unmountable::Refuse)
+            .expect("nothing writable reaches the deny");
+        assert!(!added(&plan).contains(&"--bind"), "{:?}", added(&plan));
+    }
+
+    // With another writable mount over it, the same deny is still refused.
+    let workspace = root.join("workspace");
+    for absent_or_wildcard in &denies {
+        let modify = [
+            subtree(&workspace),
+            deny(&subtree(&state)),
+            subtree(&shadowed),
+            deny(&subtree(&shadowed)),
+            absent_or_wildcard.clone(),
+        ];
+        let rules = Rules::expand(&modify, None).expect("expand the rules");
+        assert_eq!(rules.writable_roots(), std::slice::from_ref(&workspace));
+        let (error, plan) = refused(&modify, Unmountable::Refuse);
+        assert!(matches!(error, Error::Deny { .. }), "{error:?}");
+        assert!(added(&plan).is_empty());
+
+        // So it is by a writable bind the caller wrote itself.
+        let mut plan = Plan::render_only();
+        let text = exact(&workspace);
+        let raw = ["--bind", text.as_str(), text.as_str()];
+        plan.raw(raw);
+        let modify = &modify[1..];
+        let rules = Rules::expand(modify, None).expect("expand the rules");
+        let result = plan.rules(&rules, Unmountable::Refuse);
+        assert!(matches!(result, Err(Error::Deny { .. })), "{result:?}");
+        assert_eq!(added(&plan), raw);
+    }
+}
+
 /// A caller that compares the expansion after the child ends gets the same
 /// mounts for what exists, and the matches to compare with.
 #[test]
@@ -863,6 +1060,132 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     assert!(matches!(reached, Err(Error::Mask { .. })), "{reached:?}");
 }
 
+/// The stand-in is read-only, so Bubblewrap could not create a mount point
+/// for a directory beneath one it already covers.
+#[test]
+fn a_mask_mounts_only_the_topmost_of_nested_directories() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    let (inner, deep) = (home.join("inner"), home.join("inner/deep"));
+    let beside = root.join("home-old");
+    for directory in [&sentinel, &deep, &beside] {
+        fs::create_dir_all(directory).expect("a directory");
+    }
+    symlink(&inner, root.join("view")).expect("a second spelling of a covered directory");
+    let (sentinel_text, home_text, beside_text) = (exact(&sentinel), exact(&home), exact(&beside));
+
+    for targets in [
+        vec![home.clone(), beside.clone(), inner.clone(), deep.clone()],
+        vec![deep.clone(), beside.clone(), inner.clone(), home.clone()],
+        vec![
+            inner.clone(),
+            beside.clone(),
+            home.clone(),
+            home.clone(),
+            root.join("view"),
+        ],
+    ] {
+        let mask = Mask {
+            sentinel: sentinel.clone(),
+            targets: targets.clone(),
+            files: Vec::new(),
+        };
+        let mut plan = Plan::render_only();
+        plan.mask(&mask, &Mounts::parse(b"")).expect("mask");
+
+        assert_eq!(added(&plan).len(), 6, "{targets:?}: {:?}", added(&plan));
+        for target in [&home_text, &beside_text] {
+            assert!(
+                added(&plan)
+                    .chunks(3)
+                    .any(|mount| mount == ["--ro-bind", &sentinel_text, target]),
+                "{targets:?}: {:?}",
+                added(&plan)
+            );
+        }
+    }
+}
+
+/// A directory another one covers is still checked like any other.
+#[test]
+fn a_mask_refuses_a_covered_directory_that_is_not_one() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    fs::create_dir(&sentinel).expect("the stand-in");
+    fs::create_dir(&home).expect("the masked directory");
+    fs::write(home.join("key"), b"secret\n").expect("a file inside it");
+
+    for name in ["key", "absent"] {
+        let inside = home.join(name);
+        for targets in [[&home, &inside], [&inside, &home]] {
+            let mut plan = Plan::render_only();
+            let result = plan.mask(
+                &Mask {
+                    sentinel: sentinel.clone(),
+                    targets: targets.iter().map(|&path| path.clone()).collect(),
+                    files: Vec::new(),
+                },
+                &Mounts::parse(b""),
+            );
+            assert!(
+                matches!(result, Err(Error::Mask { .. } | Error::Unresolved { .. })),
+                "{targets:?}: {result:?}"
+            );
+            assert!(added(&plan).is_empty(), "{targets:?}");
+        }
+    }
+}
+
+/// A hidden directory is a writable empty filesystem, so a mount beneath it
+/// would be created there and would name what was hidden.
+#[test]
+fn a_hide_mounts_nothing_beneath_a_hidden_directory() {
+    let (_dir, root) = root();
+    let (config, beside) = (root.join("config"), root.join("config-old"));
+    let (inner, token) = (config.join("inner"), config.join("token"));
+    let deep = inner.join("deep");
+    fs::create_dir_all(&inner).expect("the directories");
+    fs::create_dir(&beside).expect("a directory beside them");
+    fs::write(&token, b"secret\n").expect("a file inside");
+    fs::write(&deep, b"secret\n").expect("a file further inside");
+    let (config_text, beside_text) = (exact(&config), exact(&beside));
+    let none = Mounts::parse(b"");
+
+    for (directories, files) in [
+        (
+            vec![config.clone(), inner.clone(), beside.clone()],
+            vec![token.clone(), deep.clone()],
+        ),
+        (
+            vec![inner.clone(), beside.clone(), config.clone()],
+            vec![deep.clone(), token.clone()],
+        ),
+        (
+            vec![beside.clone()],
+            vec![token.clone(), config.clone(), inner.clone(), config.clone()],
+        ),
+    ] {
+        let mut plan = Plan::render_only();
+        plan.hide(&directories, &files, &none).expect("hide");
+        assert_eq!(
+            added(&plan),
+            ["--tmpfs", &config_text, "--tmpfs", &beside_text],
+            "{directories:?} {files:?}"
+        );
+    }
+
+    // A grant inside a covered directory still refuses the plan.
+    let grant_text = exact(&inner.join("deep"));
+    let grant = ["--bind", grant_text.as_str(), grant_text.as_str()];
+    for directories in [[&config, &inner], [&inner, &config]] {
+        let mut plan = Plan::render_only();
+        plan.raw(grant);
+        let result = plan.hide(&directories.map(Clone::clone), &[], &none);
+        assert!(matches!(result, Err(Error::Mask { .. })), "{result:?}");
+        assert_eq!(added(&plan), grant);
+    }
+}
+
 /// The host view's own top-level binds are not a caller's grant: hiding
 /// such a directory succeeds unless the caller granted a path at or
 /// inside it.
@@ -1012,7 +1335,12 @@ fn a_runtime_table_binds_what_exists_and_keeps_a_link_a_link() {
             root.join("absent.conf"),
             PathBuf::from("/dev/null"),
         ],
-        &[cert.clone(), lib.join("libc.so"), root.join("absent.pem")],
+        &[
+            cert.clone(),
+            lib.join("libc.so"),
+            root.join("absent.pem"),
+            PathBuf::from("/dev/null"),
+        ],
     )
     .expect("the runtime table");
 
@@ -1245,6 +1573,484 @@ fn a_mount_table_shows_where_else_a_path_is_reachable() {
     assert_eq!(unseen.expect("no table, nothing to inspect"), None);
     let absent = table(&[holder]).alias(&root.join("absent"));
     assert!(matches!(absent, Err(Error::Mask { .. })), "{absent:?}");
+}
+
+/// A mount table whose lines name the fixture root as `ROOT`.
+fn table_under(root: &Path, lines: &[&str]) -> Mounts {
+    let text: String = std::iter::once("30 1 8:1 / ROOT rw - ext4 /dev/a rw")
+        .chain(lines.iter().copied())
+        .map(|line| line.replace("ROOT", &table_text(root)) + "\n")
+        .collect();
+    Mounts::parse(text.as_bytes())
+}
+
+/// Whether `mask` and `hide` each refuse `home` with `files`, leaving the
+/// plan as it was, or both accept it.
+fn mask_and_hide_refuse(
+    sentinel: &Path,
+    home: &Path,
+    files: &[PathBuf],
+    mounts: &Mounts,
+    expected: bool,
+    case: &str,
+) {
+    let mask = Mask {
+        sentinel: sentinel.to_path_buf(),
+        targets: vec![home.to_path_buf()],
+        files: files.to_vec(),
+    };
+    let mut masked = Plan::render_only();
+    let mut hidden = Plan::render_only();
+    for (clause, result, plan) in [
+        ("mask", masked.mask(&mask, mounts), &masked),
+        (
+            "hide",
+            hidden.hide(&[home.to_path_buf()], files, mounts),
+            &hidden,
+        ),
+    ] {
+        if expected {
+            assert!(
+                matches!(result, Err(Error::Mask { .. })),
+                "{case}, {clause}: {result:?}"
+            );
+            assert!(added(plan).is_empty(), "{case}, {clause}");
+        } else {
+            assert!(result.is_ok(), "{case}, {clause}: {result:?}");
+        }
+    }
+}
+
+/// A file beneath a listed directory is checked for other mounts of it like
+/// any other listed file.
+#[test]
+fn a_listed_file_under_a_listed_directory_is_checked_for_other_mounts() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home/sub", "vault", "view"] {
+        fs::create_dir_all(root.join(directory)).expect("a directory");
+    }
+    let (token, nested) = (home.join("token"), home.join("sub/token"));
+    fs::write(&token, b"secret\n").expect("a listed file");
+    fs::write(&nested, b"secret\n").expect("a listed file further down");
+    // Links stand in for the second mounts: each names the same file.
+    fs::hard_link(&token, root.join("vault/token")).expect("the first file again");
+    fs::hard_link(&nested, root.join("view/token")).expect("the second file again");
+
+    let own_mount = table_under(
+        &root,
+        &[
+            "31 30 8:2 /token ROOT/home/token rw - ext4 /dev/b rw",
+            "32 30 8:2 / ROOT/vault rw - ext4 /dev/b rw",
+        ],
+    );
+    mask_and_hide_refuse(
+        &sentinel,
+        &home,
+        &[token],
+        &own_mount,
+        true,
+        "its own mount",
+    );
+
+    // Only the file, not the directory that holds it, shows at `view`.
+    let shown = table_under(
+        &root,
+        &["31 30 8:1 /home/sub ROOT/view rw - ext4 /dev/a rw"],
+    );
+    mask_and_hide_refuse(&sentinel, &home, &[nested], &shown, true, "a second mount");
+}
+
+/// A mount beneath a hidden directory is hidden with it, but what it shows
+/// may also be reachable outside.
+#[test]
+fn what_a_mount_beneath_a_hidden_directory_shows_is_checked_elsewhere() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home/sub", "home/linked", "src"] {
+        fs::create_dir_all(root.join(directory)).expect("a directory");
+    }
+    // Links stand in for the mounts: each names the same directory.
+    symlink(home.join("sub"), root.join("view")).expect("a second mount");
+    fs::remove_dir(home.join("linked")).expect("make room for the link");
+    symlink(root.join("src"), home.join("linked")).expect("a bind of an outer path");
+
+    let cases = [
+        (
+            "a second mount",
+            table_under(
+                &root,
+                &[
+                    "31 30 8:2 /data ROOT/home/sub rw - ext4 /dev/b rw",
+                    "32 30 8:2 /data ROOT/view rw - ext4 /dev/b rw",
+                ],
+            ),
+            root.join("view"),
+        ),
+        (
+            "a plain path of the outer mount",
+            table_under(
+                &root,
+                &["31 30 8:1 /src ROOT/home/linked rw - ext4 /dev/a rw"],
+            ),
+            root.join("src"),
+        ),
+    ];
+    for (case, mounts, outside) in cases {
+        assert_eq!(
+            mounts.alias(&home).expect("inspect"),
+            Some(outside),
+            "{case}"
+        );
+        mask_and_hide_refuse(&sentinel, &home, &[], &mounts, true, case);
+    }
+}
+
+#[test]
+fn a_mount_beneath_a_hidden_directory_with_no_path_outside_is_accepted() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home/sub", "home/other"] {
+        fs::create_dir_all(root.join(directory)).expect("a directory");
+    }
+    symlink(home.join("sub"), root.join("view")).expect("a second mount");
+    symlink(home.join("other"), home.join("linked")).expect("a bind inside the directory");
+
+    let cases = [
+        (
+            "no other path",
+            table_under(
+                &root,
+                &["31 30 8:2 /data ROOT/home/sub rw - ext4 /dev/b rw"],
+            ),
+        ),
+        (
+            "the other path is inside the directory",
+            table_under(
+                &root,
+                &["31 30 8:1 /home/other ROOT/home/linked rw - ext4 /dev/a rw"],
+            ),
+        ),
+        (
+            "only a covered mount has another path",
+            table_under(
+                &root,
+                &[
+                    "31 30 8:2 /data ROOT/home/sub rw - ext4 /dev/b rw",
+                    "32 31 8:3 / ROOT/home/sub rw - ext4 /dev/c rw",
+                    "33 30 8:2 /data ROOT/view rw - ext4 /dev/b rw",
+                ],
+            ),
+        ),
+        (
+            "a mount point that cannot be inspected",
+            table_under(
+                &root,
+                &["31 30 8:2 /data ROOT/home/absent rw - ext4 /dev/b rw"],
+            ),
+        ),
+    ];
+    for (case, mounts) in cases {
+        assert_eq!(mounts.alias(&home).expect("inspect"), None, "{case}");
+        mask_and_hide_refuse(&sentinel, &home, &[], &mounts, false, case);
+    }
+}
+
+/// Both clauses refuse `files` and `directories`, leaving the plan as it was.
+fn each_clause_refuses(
+    sentinel: &Path,
+    directories: &[PathBuf],
+    files: &[PathBuf],
+    mounts: &Mounts,
+) {
+    let mask = Mask {
+        sentinel: sentinel.to_path_buf(),
+        targets: directories.to_vec(),
+        files: files.to_vec(),
+    };
+    let mut masked = Plan::render_only();
+    let result = masked.mask(&mask, mounts);
+    assert!(
+        matches!(result, Err(Error::Mask { .. })),
+        "mask: {result:?}"
+    );
+    assert!(added(&masked).is_empty(), "mask");
+    let mut hidden = Plan::render_only();
+    let result = hidden.hide(directories, files, mounts);
+    assert!(
+        matches!(result, Err(Error::Mask { .. })),
+        "hide: {result:?}"
+    );
+    assert!(added(&hidden).is_empty(), "hide");
+}
+
+/// A mount of one file, with nothing below the mount's root.
+#[test]
+fn a_second_mount_of_a_single_file_is_checked() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    for directory in ["empty", "home", "outside"] {
+        fs::create_dir(root.join(directory)).expect("a directory");
+    }
+    let (file, outside) = (home.join("secret"), root.join("outside/secret"));
+    fs::write(&file, b"secret\n").expect("the file");
+    // A link stands in for the second mount: it names the same file.
+    fs::hard_link(&file, &outside).expect("the file again");
+
+    let direct = table_under(
+        &root,
+        &["31 30 8:1 /home/secret ROOT/outside/secret rw - ext4 /dev/a rw"],
+    );
+    let alias = direct.alias(&file).expect("inspect");
+    assert_eq!(
+        alias.as_ref().and_then(|path| path.to_str()),
+        outside.to_str()
+    );
+    each_clause_refuses(&sentinel, &[], std::slice::from_ref(&file), &direct);
+
+    // Mounted at its own path too, and reached only through the directory
+    // above it.
+    let beneath = table_under(
+        &root,
+        &[
+            "31 30 8:2 /secret ROOT/home/secret rw - ext4 /dev/b rw",
+            "32 30 8:2 /secret ROOT/outside/secret rw - ext4 /dev/b rw",
+        ],
+    );
+    let alias = beneath.alias(&home).expect("inspect");
+    assert_eq!(
+        alias.as_ref().and_then(|path| path.to_str()),
+        outside.to_str()
+    );
+    each_clause_refuses(&sentinel, std::slice::from_ref(&home), &[], &beneath);
+}
+
+/// `PathBuf` equality ignores a trailing slash, so these compare the text.
+#[test]
+fn a_reported_path_does_not_end_in_a_slash() {
+    let (_dir, root) = root();
+    let real = root.join("real");
+    fs::create_dir(&real).expect("a directory");
+    symlink(&real, root.join("view")).expect("a second mount");
+
+    let mounts = table_under(&root, &["31 30 8:1 /real ROOT/view rw - ext4 /dev/a rw"]);
+    let alias = mounts.alias(&real).expect("inspect");
+    assert_eq!(
+        alias.as_ref().and_then(|path| path.to_str()),
+        root.join("view").to_str()
+    );
+
+    let mut plan = Plan::render_only();
+    let text = exact(&real);
+    plan.raw(["--ro-bind", text.as_str(), "/elsewhere"]);
+    let refused = plan.hide(std::slice::from_ref(&real), &[], &Mounts::parse(b""));
+    assert!(
+        matches!(&refused, Err(Error::Mask { reason, .. }) if reason.ends_with("`/elsewhere`")),
+        "{refused:?}"
+    );
+}
+
+/// Every combination that can occur. Left out: something inside a file; a
+/// path inside the hidden directory when a file is itself what is hidden;
+/// stacking and a second, plain path of an object that is a plain entry of
+/// the outer mount; and something inside an object for a plain path, which
+/// is the same path one level down.
+fn mount_rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    let places = [
+        Place::InHolder,
+        Place::MountPoint,
+        Place::Beneath,
+        Place::FurtherBeneath,
+    ];
+    for is_file in [true, false] {
+        for place in places {
+            let kind = if is_file { "file" } else { "directory" };
+            let at = format!("{kind}, {place:?}");
+            let shown: &[Shows] = if is_file {
+                &[Shows::Same, Shows::Parent]
+            } else {
+                &[Shows::Same, Shows::Parent, Shows::Inside]
+            };
+            // A file that is itself hidden has no hidden directory for
+            // another path to be in.
+            let has_hidden_directory =
+                !is_file || matches!(place, Place::Beneath | Place::FurtherBeneath);
+            for &shows in shown {
+                let mut fixture = Fixture::new(is_file, place);
+                let view = fixture.root.join("view");
+                let device = fixture.device;
+                let outside = fixture.show(&view, shows, device);
+                rows.push(fixture.row(format!("{at}, {shows:?}, outside"), Some(outside)));
+                if !has_hidden_directory {
+                    continue;
+                }
+
+                // A parent of a plain entry, mounted inside it, is itself a
+                // plain path outside it, and is reported.
+                let mut fixture = Fixture::new(is_file, place);
+                let within = fixture.target.join("x");
+                let device = fixture.device;
+                fixture.show(&within, shows, device);
+                let reported = (place == Place::InHolder && shows == Shows::Parent)
+                    .then(|| fixture.root.join("p"));
+                rows.push(fixture.row(format!("{at}, {shows:?}, inside"), reported));
+
+                let mut fixture = Fixture::new(is_file, place);
+                let within = fixture.target.join("x");
+                let view = fixture.root.join("view");
+                let device = fixture.device;
+                fixture.show(&within, shows, device);
+                let outside = fixture.show(&view, shows, device);
+                rows.push(fixture.row(format!("{at}, {shows:?}, both"), Some(outside)));
+            }
+
+            for &shows in shown {
+                let at = format!("{at}, {shows:?}");
+
+                let mut fixture = Fixture::new(is_file, place);
+                let view = fixture.root.join("view");
+                let device = fixture.device;
+                fixture.show(&view, shows, device);
+                fs::remove_file(&view).expect("unlink");
+                fs::create_dir(&view).expect("what covers it");
+                fs::write(view.join("s"), b"other").expect("something else in it");
+                fixture.cover(&view);
+                rows.push(fixture.row(format!("{at}, other mount point covered"), None));
+
+                let mut fixture = Fixture::new(is_file, place);
+                let gone = fixture.root.join("gone");
+                let inside = fixture.inside(shows);
+                let device = fixture.device;
+                fixture.mount(device, &inside, &gone);
+                rows.push(fixture.row(format!("{at}, other mount point absent"), None));
+
+                let mut fixture = Fixture::new(is_file, place);
+                let view = fixture.root.join("view");
+                fixture.show(&view, shows, "8:9");
+                rows.push(fixture.row(format!("{at}, another filesystem, same root text"), None));
+
+                // Stacking needs the object to be a mount point.
+                if place == Place::InHolder {
+                    continue;
+                }
+                // Mounted twice at one path: only the top one counts.
+                for top_has_path in [true, false] {
+                    let mut fixture = Fixture::new(is_file, place);
+                    let object = fixture.object.clone();
+                    fixture.mount("8:3", "/e/s", &object);
+                    let view = fixture.root.join("view");
+                    let (device, base) = if top_has_path {
+                        ("8:3", "/e")
+                    } else {
+                        ("8:2", "/d")
+                    };
+                    fixture.base = base;
+                    let outside = fixture.show(&view, shows, device);
+                    rows.push(fixture.row(
+                        format!("{at}, stacked, top has the path: {top_has_path}"),
+                        top_has_path.then_some(outside),
+                    ));
+                }
+            }
+
+            // A plain entry of the outer mount is its own plain path.
+            if place == Place::InHolder {
+                continue;
+            }
+
+            // The object is a bind of a plain path of the outer mount.
+            let mut fixture = Fixture::new(is_file, place);
+            fixture.lines.clear();
+            let plain = fixture.root.join("outer");
+            symlink(&fixture.object, &plain).expect("the plain path");
+            let object = fixture.object.clone();
+            fixture.mount("8:1", "/outer", &object);
+            rows.push(fixture.row(
+                format!("{at}, plain path of the outer mount, outside"),
+                Some(plain),
+            ));
+
+            if has_hidden_directory {
+                let mut fixture = Fixture::new(is_file, place);
+                fixture.lines.clear();
+                let plain = fixture.target.join("x");
+                symlink(&fixture.object, &plain).expect("the plain path");
+                let inside = format!(
+                    "/{}",
+                    plain
+                        .strip_prefix(&fixture.root)
+                        .expect("in the root")
+                        .display()
+                );
+                let object = fixture.object.clone();
+                fixture.mount("8:1", &inside, &object);
+                rows.push(
+                    fixture.row(format!("{at}, plain path of the outer mount, inside"), None),
+                );
+            }
+        }
+    }
+
+    // A mount point beneath the directory that does not exist is skipped.
+    let mut fixture = Fixture::new(false, Place::InHolder);
+    let gone = fixture.target.join("gone");
+    let view = fixture.root.join("view");
+    fixture.mount("8:2", "/d/s", &gone);
+    fixture.show(&view, Shows::Same, "8:2");
+    fixture.lines.pop();
+    fixture.mount("8:2", "/d/s", &view);
+    rows.push(fixture.row("directory, absent mount point beneath".to_owned(), None));
+
+    rows
+}
+
+/// Every way the other path can relate to what is hidden, through `alias`
+/// and then both clauses.
+#[test]
+fn every_kind_of_mount_is_reported_or_accepted() {
+    let mut wrong = Vec::new();
+    for row in mount_rows() {
+        let lines: Vec<&str> = row.lines.iter().map(String::as_str).collect();
+        let mounts = table_under(&row.root, &lines);
+        let text = |path: &Path| exact(path).replace(&exact(&row.root), "ROOT");
+        let reported = mounts.alias(&row.target).expect("inspect");
+        let (got, want) = (
+            reported.as_deref().map(text),
+            row.reported.as_deref().map(text),
+        );
+        if got != want {
+            wrong.push(format!("{}: got {got:?}, want {want:?}", row.label));
+        }
+
+        let target = std::slice::from_ref(&row.target);
+        let (directories, files): (&[PathBuf], &[PathBuf]) = if row.target.is_file() {
+            (&[], target)
+        } else {
+            (target, &[])
+        };
+        let mask = Mask {
+            sentinel: row.root.join("empty"),
+            targets: directories.to_vec(),
+            files: files.to_vec(),
+        };
+        let mut masked = Plan::render_only();
+        let mut hidden = Plan::render_only();
+        for (clause, result, plan) in [
+            ("mask", masked.mask(&mask, &mounts), &masked),
+            ("hide", hidden.hide(directories, files, &mounts), &hidden),
+        ] {
+            let right = match &result {
+                Err(Error::Mask { .. }) => row.reported.is_some() && added(plan).is_empty(),
+                Ok(()) => row.reported.is_none(),
+                Err(_) => false,
+            };
+            if !right {
+                wrong.push(format!("{}: {clause} gave {result:?}", row.label));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
