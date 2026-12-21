@@ -821,6 +821,41 @@ class CiScopeWorkflowTest(unittest.TestCase):
             "native-ci-203",
         )
 
+    def test_make_help_identifies_both_minimum_graph_checks(self):
+        # STD-04 §R13 structural guard: the `make ci` help claim must name
+        # every distinct minimum-graph command the Linux workflow runs.
+        workflow_commands = []
+        for step in self.workflow["jobs"]["linux"]["steps"]:
+            for line in str(step.get("run", "")).splitlines():
+                command = line.strip()
+                if "scripts/minimum.py" in command:
+                    workflow_commands.append(command)
+        self.assertIn(
+            "python3 -I scripts/minimum.py --deny",
+            workflow_commands,
+            "expected the Linux workflow to run the minimum-graph advisory check",
+        )
+        self.assertIn(
+            "python3 -I scripts/minimum.py",
+            workflow_commands,
+            "expected the Linux workflow to run the minimum-dependency build",
+        )
+        help_text = subprocess.run(
+            ["make", "help"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+        for command in workflow_commands:
+            self.assertIn(
+                command,
+                help_text,
+                f"make help must identify the Linux CI minimum-graph command {command!r} "
+                "so a reader can reproduce it; this protects the STD-04 §R13 help-text claim",
+            )
+
     def test_workflow_event_and_gating_matrix(self):
         all_steps = self.workflow["jobs"]["linux"]["steps"]
         release_steps = [step for step in all_steps if is_release_step(step)]
