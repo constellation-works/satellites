@@ -448,7 +448,7 @@ class MinimumCliIntegrationTest(unittest.TestCase):
 
             self.assertIn("path", staged)
             self.assertEqual(staged["written"], 11)
-            self.assertEqual(staged["path"].parent, lock_path.parent)
+            self.assertEqual(staged["path"].parent.resolve(), lock_path.parent.resolve())
             self.assertNotEqual(staged["path"], lock_path)
             self.assertEqual(lock_path.read_bytes(), prior)
             after_stat = lock_path.stat()
@@ -475,7 +475,7 @@ class MinimumCliIntegrationTest(unittest.TestCase):
 
                     def fail_replace(src, dst):
                         src_path = Path(src)
-                        self.assertEqual(src_path.parent, lock_path.parent)
+                        self.assertEqual(src_path.parent.resolve(), lock_path.parent.resolve())
                         self.assertNotEqual(src_path, lock_path)
                         self.assertEqual(Path(dst).resolve(), lock_path.resolve())
                         self.assertEqual(
@@ -520,7 +520,7 @@ class MinimumCliIntegrationTest(unittest.TestCase):
             def record_replace(src, dst):
                 src_path = Path(src)
                 dst_path = Path(dst)
-                self.assertEqual(src_path.parent, lock_path.parent)
+                self.assertEqual(src_path.parent.resolve(), lock_path.parent.resolve())
                 self.assertNotEqual(src_path, lock_path)
                 self.assertEqual(dst_path.resolve(), lock_path.resolve())
                 observed["staged_ino"] = src_path.stat().st_ino
