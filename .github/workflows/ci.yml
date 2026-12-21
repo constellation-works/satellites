@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     # A hard wall-clock bound outside the process (STD-03 R22); nextest's
     # per-test timeouts are the inner bound.
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # In CI a missing docs/standards/ vendor is a failure, not a warning.
       # (GitHub also sets CI=true, which makes a missing gate tool fail.)
@@ -113,6 +113,26 @@ jobs:
           test -x /usr/bin/bwrap
           /usr/bin/bwrap --version
       - run: make ci
+      # Keep these steps inside the required Linux check.
+      - if: runner.os == 'Linux'
+        uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172
+        with: { tool: "cargo-semver-checks@0.52.0" }
+      - if: runner.os == 'Linux'
+        run: sh scripts/semver.sh
+      # Keep unpacked archives out of the workspace target cache.
+      - if: runner.os == 'Linux'
+        run: cargo package --workspace --locked --target-dir "$RUNNER_TEMP/packages"
+      - if: runner.os == 'Linux'
+        run: |
+          python3 -I scripts/minimum.py --deny
+          python3 -I scripts/minimum.py
+      - name: Test the declared minimum Rust version
+        if: runner.os == 'Linux'
+        run: |
+          test "$(cargo metadata --locked --no-deps --format-version 1 | jq -r '[.packages[].rust_version] | unique | .[]')" = 1.89
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          cargo +1.89.0 nextest run --workspace --all-targets --locked --no-tests=fail
+          cargo +1.89.0 test --workspace --doc --locked
   macos:
     # Native file handling and process behavior differ from Linux.
     name: ci (macos-latest)

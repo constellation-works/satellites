@@ -27,21 +27,21 @@ cw-mcp = { path = "crates/cw-mcp", version = "0.1.0" }
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }
 clap_complete = "4.6"
 getrandom = "0.4"
-libc = "0.2"
+libc = "0.2.183"
 # cw-sandbox translates path globs with it, with default features, as the rules it ports do.
 regex = "1.13"
 # cw-mcp's MCP SDK and its private runtime. Neither appears in a public signature.
 rmcp = { version = "3.9", default-features = false, features = ["client", "server", "transport-io"] }
 # cw-sqlite builds its own SQLite and re-exports rusqlite, so a project names one version.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 schemars = "1.2"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
+serde_json = "1.0.157"
 tempfile = "3.25"
 thiserror = "2.0.18"
 time = { version = "0.3.47", default-features = false, features = ["std", "formatting", "parsing"] }
-tokio = { version = "1.47", default-features = false }
+tokio = { version = "1.53.3", default-features = false }
 tracing = { version = "0.1.41", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["std", "fmt", "env-filter"] }
 unicode-width = { version = "0.2.2", default-features = false }
