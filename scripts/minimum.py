@@ -9,23 +9,80 @@ import subprocess
 import tempfile
 
 
+def _compatibility_line(parts):
+    major, minor, patch = parts + [0] * (3 - len(parts))
+    if major > 0:
+        return (major,)
+    if minor > 0:
+        return (0, minor)
+    if len(parts) == 3:
+        return (0, 0, patch)
+    # Cargo treats ^0 and ^0.0 as spanning multiple semver-incompatible lines.
+    return None
+
+
+def _unique_key(name, major, minor, patch, used):
+    base = f"{name}-{major}-{minor}-{patch}"
+    key = base
+    suffix = 2
+    while key.replace("-", "_") in used:
+        key = f"{base}-{suffix}"
+        suffix += 1
+    return key
+
+
 def pins(packages):
-    versions = {}
+    requirements = {}
     for package in packages:
         for dep in package["dependencies"]:
             if dep.get("path"):
                 continue
-            match = re.fullmatch(r"\^(\d+(?:\.\d+){0,2})", dep["req"])
-            if not match or not dep["source"].startswith("registry+"):
-                raise ValueError(f"Unsupported minimum for {dep['name']} {dep['req']}")
+            name = dep["name"]
+            req = dep["req"]
+            source = dep.get("source") or ""
+            match = re.fullmatch(r"\^(\d+(?:\.\d+){0,2})", req)
+            if not match or not source.startswith("registry+"):
+                raise ValueError(f"Unsupported minimum for {name} {req}")
             parts = list(map(int, match[1].split(".")))
             version = tuple(parts + [0] * (3 - len(parts)))
-            name = dep["name"]
-            versions[name] = max(version, versions.get(name, ()))
-    return "\n".join(
-        f'"{name}" = {{ version = "={major}.{minor}.{patch}", default-features = false }}'
-        for name, (major, minor, patch) in sorted(versions.items())
-    )
+            line = _compatibility_line(parts)
+            entry = requirements.setdefault(
+                name, {"source": source, "reqs": [], "lines": {}}
+            )
+            if entry["source"] != source:
+                prev_req = entry["reqs"][0]
+                raise ValueError(
+                    f"Conflicting registry sources for {name}: "
+                    f"{prev_req} ({entry['source']}) and {req} ({source})"
+                )
+            entry["reqs"].append(req)
+            entry["lines"][line] = max(version, entry["lines"].get(line, ()))
+
+    for name, entry in sorted(requirements.items()):
+        if None in entry["lines"] and len(entry["reqs"]) > 1:
+            unique_reqs = ", ".join(dict.fromkeys(entry["reqs"]))
+            raise ValueError(
+                f"Cannot pin overlapping minimum requirements for {name}: {unique_reqs}"
+            )
+
+    used = {name.replace("-", "_") for name in requirements}
+    lines_out = []
+    for name, entry in sorted(requirements.items()):
+        entries = entry["lines"]
+        if len(entries) == 1:
+            major, minor, patch = next(iter(entries.values()))
+            lines_out.append(
+                f'"{name}" = {{ version = "={major}.{minor}.{patch}", default-features = false }}'
+            )
+        else:
+            for major, minor, patch in sorted(entries.values()):
+                key = _unique_key(name, major, minor, patch, used)
+                used.add(key.replace("-", "_"))
+                lines_out.append(
+                    f'"{key}" = {{ package = "{name}", version = "={major}.{minor}.{patch}", '
+                    "default-features = false }"
+                )
+    return "\n".join(lines_out)
 
 
 def main():
