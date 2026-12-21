@@ -1,10 +1,13 @@
 """Build libraries and tests against simultaneous direct dependency floors on stable Cargo."""
 
 import argparse
+import contextlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -85,6 +88,56 @@ def pins(packages):
     return "\n".join(lines_out)
 
 
+def _fsync_dir(directory):
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _target_mode(src_file, destination):
+    try:
+        existing = destination.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and stat.S_ISREG(existing.st_mode):
+        return stat.S_IMODE(existing.st_mode)
+    return stat.S_IMODE(os.fstat(src_file.fileno()).st_mode)
+
+
+def _replace_file_atomically(source, destination):
+    parent = destination.parent
+    temp_path = None
+    try:
+        with source.open("rb") as src_file:
+            mode = _target_mode(src_file, destination)
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=parent,
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temp_file:
+                temp_path = Path(temp_file.name)
+                shutil.copyfileobj(src_file, temp_file)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(temp_file.fileno(), mode)
+                else:
+                    os.chmod(temp_path, mode)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+        os.replace(temp_path, destination)
+        temp_path = None
+        _fsync_dir(parent)
+    finally:
+        if temp_path is not None:
+            with contextlib.suppress(OSError):
+                temp_path.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -126,7 +179,7 @@ def main():
             cwd=root, check=True,
         )
         if args.refresh:
-            shutil.copy(root / "Cargo.lock", lock)
+            _replace_file_atomically(root / "Cargo.lock", lock)
 
 
 if __name__ == "__main__":
