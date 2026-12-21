@@ -457,6 +457,25 @@ def is_release_step(step):
     )
 
 
+def _eval_linux_runs_prose_only(steps):
+    return any(step.get("run", "").strip() == "make ci-prose" for step in steps)
+
+
+def _eval_linux_runs_full_ci(steps):
+    return any(step.get("run", "").strip() == "make ci" for step in steps)
+
+
+def _is_full_ci_setup_step(step):
+    uses = step.get("uses", "")
+    run = step.get("run", "")
+    return (
+        "Swatinem/rust-cache" in uses
+        or ("install-action" in uses and "cargo-nextest" in str(step.get("with", {}).get("tool", "")))
+        or "apparmor_restrict_unprivileged_userns" in run
+        or "/usr/bin/bwrap --version" in run
+    )
+
+
 def _git_env(root):
     return {
         "PATH": os.environ["PATH"],
@@ -535,7 +554,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
         changes_failed=False,
         cancelled=False,
         macos_direct_result=None,
-        macos_pr_result=None,
+        macos_scoped_result=None,
     ):
         jobs = self.workflow["jobs"]
         base_github = {
@@ -597,14 +616,14 @@ class CiScopeWorkflowTest(unittest.TestCase):
 
         linux_runs, linux_steps = eval_job("linux", "Linux")
         macos_direct_runs, macos_direct_steps = eval_job("macos-direct", "macOS")
-        macos_pr_runs, macos_pr_steps = eval_job("macos-pr", "macOS")
+        macos_scoped_runs, macos_scoped_steps = eval_job("macos-scoped", "macOS")
 
         if macos_direct_result is None:
             macos_direct_result = "cancelled" if (cancelled and macos_direct_runs) else ("success" if macos_direct_runs else "skipped")
-        if macos_pr_result is None:
-            macos_pr_result = "cancelled" if (cancelled and macos_pr_runs) else ("success" if macos_pr_runs else "skipped")
+        if macos_scoped_result is None:
+            macos_scoped_result = "cancelled" if (cancelled and macos_scoped_runs) else ("success" if macos_scoped_runs else "skipped")
         needs_ctx["macos-direct"] = {"result": macos_direct_result, "outputs": {}}
-        needs_ctx["macos-pr"] = {"result": macos_pr_result, "outputs": {}}
+        needs_ctx["macos-scoped"] = {"result": macos_scoped_result, "outputs": {}}
         macos_gate_runs, macos_gate_steps = eval_job("macos", "Linux")
 
         return {
@@ -614,12 +633,12 @@ class CiScopeWorkflowTest(unittest.TestCase):
             "linux_steps": linux_steps,
             "macos_direct_runs": macos_direct_runs,
             "macos_direct_steps": macos_direct_steps,
-            "macos_pr_runs": macos_pr_runs,
-            "macos_pr_steps": macos_pr_steps,
+            "macos_scoped_runs": macos_scoped_runs,
+            "macos_scoped_steps": macos_scoped_steps,
             "macos_gate_runs": macos_gate_runs,
             "macos_gate_steps": macos_gate_steps,
-            "macos_runs": macos_direct_runs or macos_pr_runs,
-            "macos_steps": macos_direct_steps + macos_pr_steps,
+            "macos_runs": macos_direct_runs or macos_scoped_runs,
+            "macos_steps": macos_direct_steps + macos_scoped_steps,
         }
 
     def test_linux_job_depends_on_changes_and_preserves_required_name(self):
@@ -627,6 +646,7 @@ class CiScopeWorkflowTest(unittest.TestCase):
         self.assertEqual(jobs["linux"]["name"], "ci (ubuntu-latest)")
         self.assertEqual(jobs["linux"].get("needs"), "changes")
         self.assertIn("prose_only", jobs["changes"].get("outputs", {}))
+        self.assertIn("superseded", jobs["changes"].get("outputs", {}))
         self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
         self.assertEqual(
             jobs["changes"].get("permissions"),
@@ -639,12 +659,12 @@ class CiScopeWorkflowTest(unittest.TestCase):
         self.assertEqual(jobs["macos-direct"]["runs-on"], "macos-latest")
         self.assertIs(jobs["macos-direct"]["concurrency"]["cancel-in-progress"], False)
 
-        self.assertEqual(jobs["macos-pr"]["needs"], "changes")
-        self.assertEqual(jobs["macos-pr"]["runs-on"], "macos-latest")
-        self.assertIs(jobs["macos-pr"]["concurrency"]["cancel-in-progress"], False)
+        self.assertEqual(jobs["macos-scoped"]["needs"], "changes")
+        self.assertEqual(jobs["macos-scoped"]["runs-on"], "macos-latest")
+        self.assertIs(jobs["macos-scoped"]["concurrency"]["cancel-in-progress"], False)
 
         self.assertEqual(jobs["macos"]["name"], "ci (macos-latest)")
-        self.assertEqual(jobs["macos"]["needs"], ["macos-direct", "macos-pr"])
+        self.assertEqual(jobs["macos"]["needs"], ["changes", "macos-direct", "macos-scoped"])
         self.assertEqual(jobs["macos"]["runs-on"], "ubuntu-latest")
 
         macos_named = [job_id for job_id, job in jobs.items() if job.get("name") == "ci (macos-latest)"]
@@ -653,47 +673,61 @@ class CiScopeWorkflowTest(unittest.TestCase):
             ["macos"],
             "only the gate job may report the required ci (macos-latest) check name",
         )
-        self.assertEqual(jobs["macos-direct"]["env"], jobs["macos-pr"]["env"])
-        self.assertEqual(jobs["macos-direct"]["steps"], jobs["macos-pr"]["steps"])
+        self.assertEqual(jobs["macos-direct"]["env"], jobs["macos-scoped"]["env"])
+        self.assertEqual(jobs["macos-direct"]["steps"], jobs["macos-scoped"]["steps"])
         self.assertEqual(jobs["macos-direct"]["steps"], jobs["linux"]["steps"])
 
-    def test_macos_gate_fails_closed_on_failure_and_cancellation(self):
+    def test_macos_gate_fails_closed_on_failure_cancellation_and_superseded(self):
         step = self.workflow["jobs"]["macos"]["steps"][0]
         script = step["run"]
 
         # Gate job must evaluate to running whenever either macOS job fails or is cancelled
         # (including job-level concurrency cancellation when the workflow itself is not cancelled).
-        for direct_res, pr_res in (
+        for direct_res, scoped_res in (
             ("failure", "skipped"),
             ("skipped", "failure"),
             ("cancelled", "skipped"),
             ("skipped", "cancelled"),
         ):
-            with self.subTest(gate_if_direct=direct_res, gate_if_pr=pr_res):
+            with self.subTest(gate_if_direct=direct_res, gate_if_scoped=scoped_res):
                 sim = self._simulate(
                     event_name="push",
                     ref="refs/heads/agent-main",
                     ref_type="branch",
                     macos_direct_result=direct_res,
-                    macos_pr_result=pr_res,
+                    macos_scoped_result=scoped_res,
                 )
                 self.assertTrue(sim["macos_gate_runs"])
 
+        # Superseded agent-main push skips macos-scoped but still runs the gate and fails closed
+        # so a later prose-only push cannot treat the superseded commit as covered.
+        superseded_sim = self._simulate(
+            event_name="push",
+            ref="refs/heads/agent-main",
+            ref_type="branch",
+            changes_outputs={"portable": "false", "prose_only": "false", "superseded": "true"},
+        )
+        self.assertFalse(superseded_sim["macos_runs"])
+        self.assertTrue(superseded_sim["macos_gate_runs"])
+
         shell_cases = [
-            ("success", "skipped", 0),
-            ("skipped", "success", 0),
-            ("failure", "skipped", 1),
-            ("skipped", "failure", 1),
-            ("cancelled", "skipped", 1),
-            ("skipped", "cancelled", 1),
-            ("skipped", "skipped", 1),
+            ("success", "skipped", "", 0),
+            ("success", "skipped", "false", 0),
+            ("skipped", "success", "false", 0),
+            ("failure", "skipped", "false", 1),
+            ("skipped", "failure", "false", 1),
+            ("cancelled", "skipped", "false", 1),
+            ("skipped", "cancelled", "false", 1),
+            ("skipped", "skipped", "false", 1),
+            ("skipped", "skipped", "true", 1),
         ]
-        for direct_res, pr_res, expected_rc in shell_cases:
-            with self.subTest(direct_res=direct_res, pr_res=pr_res):
+        for direct_res, scoped_res, superseded, expected_rc in shell_cases:
+            with self.subTest(direct_res=direct_res, scoped_res=scoped_res, superseded=superseded):
                 env = {
                     "PATH": os.environ["PATH"],
                     "DIRECT_RESULT": direct_res,
-                    "PR_RESULT": pr_res,
+                    "SCOPED_RESULT": scoped_res,
+                    "SUPERSEDED": superseded,
                 }
                 proc = subprocess.run(
                     ["bash", "-eu", "-c", script],
@@ -704,50 +738,115 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 if expected_rc == 0:
                     self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
                 else:
-                    self.assertNotEqual(proc.returncode, 0, f"expected failure for {direct_res}/{pr_res}")
+                    self.assertNotEqual(proc.returncode, 0, f"expected failure for {direct_res}/{scoped_res}/superseded={superseded}")
 
-    def test_branch_push_macos_queue_order_independent_of_changes(self):
+    def test_branch_push_macos_queue_order_preserved_with_prose_narrowing(self):
         """Delayed older push `changes` job must not displace newer pending branch-push macOS job."""
         jobs = self.workflow["jobs"]
-        macos_job_ids = ("macos-direct", "macos-pr")
+        macos_job_ids = ("macos-direct", "macos-scoped")
 
         # Model GitHub Actions concurrency group queue (cancel-in-progress: false):
         # one running slot and one pending slot; a new entrant replaces the pending slot.
-        running = {}
-        pending = {}
-        cancelled_jobs = []
-        entered_order = []
+        def run_queue_trace(push1_outputs):
+            running = {}
+            pending = {}
+            cancelled_jobs = []
+            entered_order = []
 
-        def enter_group(group, job_key, cancel_in_progress):
-            entered_order.append((group, job_key))
-            if group not in running:
-                running[group] = job_key
-                return
-            if cancel_in_progress:
-                cancelled_jobs.append(running[group])
-                running[group] = job_key
-                return
-            if group in pending:
-                cancelled_jobs.append(pending[group])
-            pending[group] = job_key
+            def enter_group(group, job_key, cancel_in_progress):
+                entered_order.append((group, job_key))
+                if group not in running:
+                    running[group] = job_key
+                    return
+                if cancel_in_progress:
+                    cancelled_jobs.append(running[group])
+                    running[group] = job_key
+                    return
+                if group in pending:
+                    cancelled_jobs.append(pending[group])
+                pending[group] = job_key
 
-        def maybe_enqueue(push_label, github_ctx, needs_ctx, ready_jobs):
-            for job_id in ready_jobs:
-                job = jobs[job_id]
-                needs = job.get("needs", [])
-                if isinstance(needs, str):
-                    needs = [needs]
-                deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
-                ctx = {
-                    "github": github_ctx,
-                    "needs": needs_ctx,
-                    "_success": deps_ok,
-                    "_cancelled": False,
+            def maybe_enqueue(push_label, github_ctx, needs_ctx, ready_jobs):
+                for job_id in ready_jobs:
+                    job = jobs[job_id]
+                    needs = job.get("needs", [])
+                    if isinstance(needs, str):
+                        needs = [needs]
+                    deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+                    ctx = {
+                        "github": github_ctx,
+                        "needs": needs_ctx,
+                        "_success": deps_ok,
+                        "_cancelled": False,
+                    }
+                    if eval_condition(job.get("if"), ctx):
+                        group = self._eval_concurrency_group(job, github_ctx)
+                        cancel_in_progress = bool(job["concurrency"]["cancel-in-progress"])
+                        enter_group(group, f"{push_label}:{job_id}", cancel_in_progress)
+
+            def push_ctx(run_id, ref="refs/heads/agent-main"):
+                return {
+                    "event_name": "push",
+                    "ref": ref,
+                    "ref_type": "branch",
+                    "base_ref": "",
+                    "run_id": run_id,
+                    "event": {"action": ""},
                 }
-                if eval_condition(job.get("if"), ctx):
-                    group = self._eval_concurrency_group(job, github_ctx)
-                    cancel_in_progress = bool(job["concurrency"]["cancel-in-progress"])
-                    enter_group(group, f"{push_label}:{job_id}", cancel_in_progress)
+
+            immediate_jobs = [jid for jid in macos_job_ids if not jobs[jid].get("needs")]
+            changes_dependent_jobs = [jid for jid in macos_job_ids if jobs[jid].get("needs") == "changes"]
+
+            # Push 0 starts and occupies the running macOS slot.
+            maybe_enqueue("push0", push_ctx(100), {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false", "superseded": "false"}}}, macos_job_ids)
+            # Push 1 (older, prose-only) and Push 2 (newer, code) are dispatched in order.
+            maybe_enqueue("push1", push_ctx(101), {}, immediate_jobs)
+            maybe_enqueue("push2", push_ctx(102), {}, immediate_jobs)
+            # Push 2 finishes `changes` FIRST (no API wait); Push 1 finishes LAST (after API wait).
+            maybe_enqueue(
+                "push2",
+                push_ctx(102),
+                {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false", "superseded": "false"}}},
+                changes_dependent_jobs,
+            )
+            maybe_enqueue(
+                "push1",
+                push_ctx(101),
+                {"changes": {"result": "success", "outputs": push1_outputs}},
+                changes_dependent_jobs,
+            )
+            return running, pending, cancelled_jobs, entered_order
+
+        group = "native-ci-refs/heads/agent-main"
+        # Case 1: older push is proven prose-only -> skips macOS completely; Push 2 stays pending.
+        running, pending, cancelled_jobs, entered_order = run_queue_trace(
+            {"portable": "false", "prose_only": "true", "superseded": "false"}
+        )
+        self.assertEqual(running[group], "push0:macos-scoped")
+        self.assertEqual(pending[group], "push2:macos-scoped")
+        self.assertEqual(cancelled_jobs, [])
+        self.assertEqual(
+            entered_order,
+            [
+                (group, "push0:macos-scoped"),
+                (group, "push2:macos-scoped"),
+            ],
+        )
+
+        # Case 2: older push was uncovered / API failed, then saw Push 2 as branch tip -> superseded skips macOS; Push 2 stays pending.
+        running, pending, cancelled_jobs, entered_order = run_queue_trace(
+            {"portable": "false", "prose_only": "false", "superseded": "true"}
+        )
+        self.assertEqual(running[group], "push0:macos-scoped")
+        self.assertEqual(pending[group], "push2:macos-scoped")
+        self.assertEqual(cancelled_jobs, [])
+        self.assertEqual(
+            entered_order,
+            [
+                (group, "push0:macos-scoped"),
+                (group, "push2:macos-scoped"),
+            ],
+        )
 
         def push_ctx(run_id, ref="refs/heads/agent-main"):
             return {
@@ -758,41 +857,6 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 "run_id": run_id,
                 "event": {"action": ""},
             }
-
-        immediate_jobs = [jid for jid in macos_job_ids if not jobs[jid].get("needs")]
-        changes_dependent_jobs = [jid for jid in macos_job_ids if jobs[jid].get("needs") == "changes"]
-
-        # Push 0 starts and occupies the running macOS slot.
-        maybe_enqueue("push0", push_ctx(100), {}, immediate_jobs)
-        # Push 1 (older, prose-only) and Push 2 (newer, code) are dispatched in order.
-        maybe_enqueue("push1", push_ctx(101), {}, immediate_jobs)
-        maybe_enqueue("push2", push_ctx(102), {}, immediate_jobs)
-        # Push 2 finishes `changes` FIRST (no API wait); Push 1 finishes LAST (after API wait).
-        maybe_enqueue(
-            "push2",
-            push_ctx(102),
-            {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false"}}},
-            changes_dependent_jobs,
-        )
-        maybe_enqueue(
-            "push1",
-            push_ctx(101),
-            {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "true"}}},
-            changes_dependent_jobs,
-        )
-
-        group = "native-ci-refs/heads/agent-main"
-        self.assertEqual(running[group], "push0:macos-direct")
-        self.assertEqual(pending[group], "push2:macos-direct")
-        self.assertEqual(cancelled_jobs, ["push1:macos-direct"])
-        self.assertEqual(
-            entered_order,
-            [
-                (group, "push0:macos-direct"),
-                (group, "push1:macos-direct"),
-                (group, "push2:macos-direct"),
-            ],
-        )
 
         # Release pushes, release PRs, manual runs and non-main PRs stay isolated from agent-main.
         self.assertEqual(
@@ -815,11 +879,46 @@ class CiScopeWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(
             self._eval_concurrency_group(
-                jobs["macos-pr"],
+                jobs["macos-scoped"],
                 {"event_name": "pull_request", "ref": "refs/pull/10/merge", "ref_type": "branch", "base_ref": "agent-main", "run_id": 203, "event": {"action": "synchronize"}},
             ),
             "native-ci-203",
         )
+        self.assertEqual(
+            self._eval_concurrency_group(jobs["macos-scoped"], push_ctx(204, "refs/heads/agent-main")),
+            "native-ci-refs/heads/agent-main",
+        )
+
+    def test_ci_prose_excludes_builds_and_tests_and_help_documents_it(self):
+        # STD-04 §R32 structural guard: prose-only runs must execute documentation and policy
+        # checks without Rust builds, test suites or minimum-test fixture compiles.
+        makefile_text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        match = re.search(r"^ci-prose:\s*(.+)$", makefile_text, re.M)
+        self.assertIsNotNone(match, "Makefile must define a ci-prose target for proven prose-only CI")
+        prose_targets = match.group(1).split()
+        for required in (
+            "standards-check",
+            "architecture-map",
+            "readme-releases-test",
+            "advisor-gate-test",
+            "ci-scope-test",
+        ):
+            self.assertIn(required, prose_targets)
+        for forbidden in ("minimum-test", "ci-lint", "test", "hostile-env-test", "build", "clippy", "doc", "deny"):
+            self.assertNotIn(
+                forbidden,
+                prose_targets,
+                f"ci-prose must exclude build/test target {forbidden!r} (STD-04 §R32)",
+            )
+        help_text = subprocess.run(
+            ["make", "help"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+        self.assertIn("make ci-prose", help_text)
 
     def test_make_help_identifies_both_minimum_graph_checks(self):
         # STD-04 §R13 structural guard: the `make ci` help claim must name
@@ -867,92 +966,121 @@ class CiScopeWorkflowTest(unittest.TestCase):
 
         cases = [
             (
-                "prose-only PR to agent-main skips release steps and macOS, keeps make ci and skip report",
+                "prose-only PR to agent-main runs ci-prose only, skips builds/tests/release steps/macOS, keeps skip report",
                 dict(
                     event_name="pull_request",
                     action="synchronize",
                     base_ref="agent-main",
-                    changes_outputs={"portable": "true", "prose_only": "true"},
+                    changes_outputs={"portable": "true", "prose_only": "true", "superseded": "false"},
                 ),
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=True,
                     release_count=0,
                     skip_notice=True,
                     macos_runs=False,
                     macos_path=None,
+                    macos_gate_runs=False,
                 ),
             ),
             (
-                "proven prose-only integration push to agent-main skips release steps, keeps make ci, skip report and macOS",
+                "proven prose-only integration push to agent-main runs ci-prose only, skips builds/tests/release steps/macOS, keeps skip report",
                 dict(
                     event_name="push",
                     ref="refs/heads/agent-main",
                     ref_type="branch",
-                    changes_outputs={"portable": "false", "prose_only": "true"},
+                    changes_outputs={"portable": "false", "prose_only": "true", "superseded": "false"},
                 ),
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=True,
                     release_count=0,
                     skip_notice=True,
-                    macos_runs=True,
-                    macos_path="direct",
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
                 ),
             ),
             (
-                "portable Rust PR to agent-main keeps all five Linux release steps while skipping macOS",
+                "superseded uncovered integration push to agent-main runs full Linux, skips macos-scoped, fails closed at macos gate",
                 dict(
-                    event_name="pull_request",
-                    action="opened",
-                    base_ref="agent-main",
-                    changes_outputs={"portable": "true", "prose_only": "false"},
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "true"},
                 ),
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=False,
                     macos_path=None,
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "non-prose PR to agent-main keeps full Linux release steps and macOS",
+                "portable Rust PR to agent-main keeps full Linux make ci and release steps while skipping macOS",
                 dict(
                     event_name="pull_request",
                     action="opened",
                     base_ref="agent-main",
-                    changes_outputs={"portable": "false", "prose_only": "false"},
+                    changes_outputs={"portable": "true", "prose_only": "false", "superseded": "false"},
                 ),
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
-                    macos_runs=True,
-                    macos_path="pr",
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
                 ),
             ),
             (
-                "uncovered integration push to agent-main keeps full Linux release steps and macOS",
+                "non-prose PR to agent-main keeps full Linux checks and scoped macOS",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="scoped",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "uncovered integration push to agent-main keeps full Linux checks and scoped macOS",
                 dict(
                     event_name="push",
                     ref="refs/heads/agent-main",
                     ref_type="branch",
-                    changes_outputs={"portable": "false", "prose_only": "false"},
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "false"},
                 ),
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
-                    macos_path="direct",
+                    macos_path="scoped",
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "changes job failure on integration push keeps full Linux release steps and direct macOS",
+                "changes job failure on integration push keeps full Linux checks and scoped macOS",
                 dict(
                     event_name="push",
                     ref="refs/heads/agent-main",
@@ -962,14 +1090,16 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
-                    macos_path="direct",
+                    macos_path="scoped",
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "release PR targeting main bypasses narrowing and runs full Linux and macOS checks",
+                "release PR targeting main bypasses narrowing and runs full Linux and direct macOS checks",
                 dict(
                     event_name="pull_request",
                     action="opened",
@@ -978,14 +1108,16 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=False,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
                     macos_path="direct",
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "release push to main bypasses narrowing and runs full Linux and macOS checks",
+                "release push to main bypasses narrowing and runs full Linux and direct macOS checks",
                 dict(
                     event_name="push",
                     ref="refs/heads/main",
@@ -994,14 +1126,16 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=False,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
                     macos_path="direct",
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "manual workflow_dispatch bypasses narrowing and runs full Linux and macOS checks",
+                "manual workflow_dispatch bypasses narrowing and runs full Linux and direct macOS checks",
                 dict(
                     event_name="workflow_dispatch",
                     ref="refs/heads/agent-main",
@@ -1010,14 +1144,16 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=False,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
                     macos_path="direct",
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "changes job failure on PR falls back to full Linux and PR macOS checks",
+                "changes job failure on PR falls back to full Linux and scoped macOS checks",
                 dict(
                     event_name="pull_request",
                     action="synchronize",
@@ -1027,27 +1163,31 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
-                    macos_path="pr",
+                    macos_path="scoped",
+                    macos_gate_runs=True,
                 ),
             ),
             (
-                "PR with missing base_ref fails closed to PR macOS path",
+                "PR with missing base_ref fails closed to scoped macOS path",
                 dict(
                     event_name="pull_request",
                     action="opened",
                     base_ref="",
-                    changes_outputs={"portable": "false", "prose_only": "false"},
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "false"},
                 ),
                 dict(
                     changes_runs=True,
                     linux_runs=True,
+                    linux_prose_only=False,
                     release_count=5,
                     skip_notice=False,
                     macos_runs=True,
-                    macos_path="pr",
+                    macos_path="scoped",
+                    macos_gate_runs=True,
                 ),
             ),
             (
@@ -1060,10 +1200,12 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=False,
                     linux_runs=False,
+                    linux_prose_only=False,
                     release_count=0,
                     skip_notice=False,
                     macos_runs=False,
                     macos_path=None,
+                    macos_gate_runs=False,
                 ),
             ),
             (
@@ -1077,10 +1219,12 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 dict(
                     changes_runs=False,
                     linux_runs=False,
+                    linux_prose_only=False,
                     release_count=0,
                     skip_notice=False,
                     macos_runs=False,
                     macos_path=None,
+                    macos_gate_runs=False,
                 ),
             ),
         ]
@@ -1092,26 +1236,32 @@ class CiScopeWorkflowTest(unittest.TestCase):
                 self.assertEqual(sim["linux_runs"], expected["linux_runs"])
                 self.assertEqual(sim["macos_runs"], expected["macos_runs"])
                 self.assertEqual(sim["macos_direct_runs"], expected["macos_path"] == "direct")
-                self.assertEqual(sim["macos_pr_runs"], expected["macos_path"] == "pr")
-                self.assertEqual(sim["macos_gate_runs"], expected["macos_runs"])
+                self.assertEqual(sim["macos_scoped_runs"], expected["macos_path"] == "scoped")
+                self.assertEqual(sim["macos_gate_runs"], expected["macos_gate_runs"])
                 if sim["linux_runs"]:
-                    self.assertTrue(
-                        any(step.get("run", "").strip() == "make ci" for step in sim["linux_steps"]),
-                        "required Linux job must still run make ci and its documentation checks",
-                    )
+                    self.assertEqual(_eval_linux_runs_prose_only(sim["linux_steps"]), expected["linux_prose_only"])
+                    self.assertEqual(_eval_linux_runs_full_ci(sim["linux_steps"]), not expected["linux_prose_only"])
+                    setup_steps = [s for s in sim["linux_steps"] if _is_full_ci_setup_step(s)]
+                    if expected["linux_prose_only"]:
+                        self.assertEqual(setup_steps, [], "prose-only Linux job must skip Rust cache, test/deny tool installs, sysctl and bwrap checks")
+                    else:
+                        self.assertEqual(len(setup_steps), 4, "full Linux job must run Rust cache, tool installs, sysctl and bwrap checks")
                 linux_release = [s for s in sim["linux_steps"] if is_release_step(s)]
                 self.assertEqual(len(linux_release), expected["release_count"])
                 has_skip_notice = any(
-                    "skipping linux release checks" in step.get("run", "").lower()
+                    "skipping" in step.get("run", "").lower() and "native macos" in step.get("run", "").lower()
                     for step in sim["linux_steps"]
                 )
                 self.assertEqual(has_skip_notice, expected["skip_notice"])
-                # Linux-only release steps and skip notices must never leak into macOS via *checks.
+                # Linux-only prose/release steps and skip notices must never leak into macOS via *checks.
+                if sim["macos_runs"]:
+                    self.assertTrue(_eval_linux_runs_full_ci(sim["macos_steps"]))
+                    self.assertFalse(_eval_linux_runs_prose_only(sim["macos_steps"]))
                 macos_release = [s for s in sim["macos_steps"] if is_release_step(s)]
                 self.assertEqual(macos_release, [])
                 self.assertFalse(
                     any(
-                        "skipping linux release checks" in step.get("run", "").lower()
+                        "skipping" in step.get("run", "").lower() and "native macos" in step.get("run", "").lower()
                         for step in sim["macos_steps"]
                     )
                 )
@@ -1737,6 +1887,111 @@ class CiScopeClassifierTest(unittest.TestCase):
                 (outputs, _), _ = run_push_with_api(code, payload, extra_env=extra)
                 self.assertEqual(outputs.get("prose_only"), "false")
                 self.assertEqual(outputs.get("portable"), "false")
+
+    def test_integration_push_superseded_detection(self):
+        root, env, base_sha = self._init_repo(self._base_workspace_files())
+        head_sha = self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated prose\n"})
+        newer_sha = "f" * 40
+
+        def run_push_with_routes(routes, *, extra_env=None):
+            def handler(path, _headers):
+                parsed = urllib.parse.urlsplit(path)
+                if parsed.path in routes:
+                    status_code, payload_obj = routes[parsed.path]
+                    return status_code, json.dumps(payload_obj)
+                return 404, json.dumps({"message": "not found"})
+
+            api = MockGitHubAPI(handler)
+            self.addCleanup(api.close)
+            call_env = {
+                "EVENT_NAME": "push",
+                "REF": "refs/heads/agent-main",
+                "PUSH_BEFORE": base_sha,
+                "PUSH_FORCED": "false",
+                "GITHUB_REPOSITORY": "constellation-works/satellites",
+                "GITHUB_API_URL": api.url,
+                "GITHUB_TOKEN": "test-token",
+            }
+            if extra_env:
+                call_env.update(extra_env)
+            return self._run_detect(root, env, call_env)
+
+        runs_path = "/repos/constellation-works/satellites/actions/workflows/ci.yml/runs"
+        ref_path = "/repos/constellation-works/satellites/git/ref/heads/agent-main"
+        cases = [
+            (
+                "uncovered push superseded by newer agent-main tip sets superseded=true",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": newer_sha}}),
+                },
+                {},
+                dict(prose_only="false", superseded="true"),
+            ),
+            (
+                "uncovered push still at agent-main tip sets superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": head_sha}}),
+                },
+                {},
+                dict(prose_only="false", superseded="false"),
+            ),
+            (
+                "proven prose-only push does not set superseded even if tip moved",
+                {
+                    runs_path: (
+                        200,
+                        {
+                            "workflow_runs": [
+                                {
+                                    "head_sha": base_sha,
+                                    "head_branch": "agent-main",
+                                    "event": "push",
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                }
+                            ]
+                        },
+                    ),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": newer_sha}}),
+                },
+                {},
+                dict(prose_only="true", superseded="false"),
+            ),
+            (
+                "ref API failure fails closed to superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (500, {"message": "error"}),
+                },
+                {},
+                dict(prose_only="false", superseded="false"),
+            ),
+            (
+                "missing token fails closed to superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": newer_sha}}),
+                },
+                {"GITHUB_TOKEN": ""},
+                dict(prose_only="false", superseded="false"),
+            ),
+            (
+                "malformed ref SHA fails closed to superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": "not-a-sha"}}),
+                },
+                {},
+                dict(prose_only="false", superseded="false"),
+            ),
+        ]
+        for label, routes, extra, expected in cases:
+            with self.subTest(label=label):
+                outputs, _ = run_push_with_routes(routes, extra_env=extra)
+                self.assertEqual(outputs.get("prose_only"), expected["prose_only"])
+                self.assertEqual(outputs.get("superseded"), expected["superseded"])
 
     def test_manual_release_and_uncertain_event_bypasses(self):
         root, env, base_sha = self._init_repo(self._base_workspace_files())

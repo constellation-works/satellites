@@ -35,10 +35,18 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 ## Development
 
-`make ci` runs the shared checks (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks). CI runs it on Linux for every change and on macOS too, except on a pull request outside `main` that changes only portable files (unshipped Markdown and the Rust sources the [`changes` job](.github/workflows/ci.yml) lists). Release pull requests to `main`, branch pushes and manual runs always include macOS; on a branch, a newer push replaces a macOS run that is still waiting for a runner.
-`make ci-fast` is the pre-handoff gate. It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
+`make ci-prose` runs the documentation and policy checks without Rust builds, test suites, or fixture compiles (`standards-check`, `architecture-map`, `readme-releases-test`, `advisor-gate-test`, `ci-scope-test`, `crate-keywords`, `crate-keywords-test`, `dependency-direction`, `mcp-private-runtime`, `source-style`).
+`make ci-fast` is the pre-handoff gate (`ci-prose`, `minimum-test`, `fmt-check`). It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
+`make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, and the hostile-environment run).
 
-The required Linux job also checks release readiness on stable Rust. On pull requests outside `main` and `agent-main` pushes proven to change only unshipped prose Markdown (with a passing prior CI run on `agent-main`), the Linux job skips the steps below with an explicit notice while still running `make ci` and reporting the required `ci (ubuntu-latest)` result. Build inputs, shipped crate Markdown, uncertain scope, manual runs (`workflow_dispatch`) and `main` release checks always run the full set.
+In [`.github/workflows/ci.yml`](.github/workflows/ci.yml), check selection follows the [`changes` job](.github/workflows/ci.yml):
+
+- On pull requests outside `main` and `agent-main` pushes proven to change only unshipped prose Markdown (excluding build, test and shipped inputs, and requiring a passing prior CI run on `agent-main`), the required `ci (ubuntu-latest)` job runs `make ci-prose` and skips Rust builds, test suites, packaging, the release checks below, and native macOS CI with an explicit notice.
+- On pull requests outside `main` proven to change only portable non-prose files, `ci (macos-latest)` is skipped while `ci (ubuntu-latest)` runs full `make ci` and the release checks below.
+- On `agent-main` pushes that are not proven prose-only, if the commit is already superseded by a newer branch tip when `changes` completes, `macos-scoped` is skipped and the `ci (macos-latest)` gate fails closed so a later prose-only push cannot treat the superseded commit as covered.
+- Build inputs, shipped crate Markdown, uncertain scope, `changes` failures, manual runs (`workflow_dispatch`), release pull requests to `main`, and pushes to `main` always run full `make ci`, native macOS CI, and the Linux release checks below. On a branch, a newer push replaces a macOS run that is still waiting for a runner; a running macOS job is not cancelled.
+
+The Linux release checks on stable Rust are:
 
 - `sh scripts/semver.sh` runs cargo-semver-checks 0.52.0 with no explicit baseline version.
   For each published crate it takes the version from Cargo.toml as a ceiling and chooses

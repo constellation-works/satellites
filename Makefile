@@ -1,4 +1,4 @@
-.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style advisor-gate-test ci-scope-test minimum-test ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
+.PHONY: help build test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style advisor-gate-test ci-scope-test minimum-test ci-prose ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
@@ -32,7 +32,8 @@ endef
 help:
 	@echo "satellites make targets"
 	@echo ""
-	@echo "  make ci-fast          Pre-handoff gate (no workspace build; minimum-test runs offline fixture compiles): fmt, standards-check, architecture-map, crate-keywords, crate-keywords-test, readme-releases-test, advisor-gate-test, ci-scope-test, minimum-test, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-prose         Documentation and policy checks run on proven prose-only changes (no Rust builds or test suites): standards-check, architecture-map, readme-releases-test, advisor-gate-test, ci-scope-test, crate-keywords, crate-keywords-test, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-fast          Pre-handoff gate (no workspace build; minimum-test runs offline fixture compiles): ci-prose, minimum-test, fmt-check"
 	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make hostile-env-test The tests under a hostile HOME, TMPDIR and XDG_*"
@@ -43,13 +44,14 @@ help:
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
 	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + hostile-env-test)"
-	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml), except on pull"
+	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml). On pull"
 	@echo "                        requests outside main and agent-main pushes proven to change only unshipped"
-	@echo "                        prose Markdown (with a passing prior CI run on agent-main): there it skips"
-	@echo "                        these steps with an explicit notice and still runs make ci. Build inputs,"
+	@echo "                        prose Markdown (with a passing prior CI run on agent-main), Linux runs"
+	@echo "                        make ci-prose instead and skips Rust builds, test suites, packaging,"
+	@echo "                        release checks and native macOS CI with an explicit notice. Build inputs,"
 	@echo "                        shipped crate Markdown, uncertain scope, manual runs and main release checks"
-	@echo "                        always run the full set: sh scripts/semver.sh,"
-	@echo "                        cargo package --workspace --locked,"
+	@echo "                        always run make ci, macOS CI, and the full Linux release set:"
+	@echo "                        sh scripts/semver.sh, cargo package --workspace --locked,"
 	@echo "                        python3 -I scripts/minimum.py --deny (minimum-graph advisory check),"
 	@echo "                        python3 -I scripts/minimum.py (minimum-dependency build), and Rust 1.89.0 nextest + doctests"
 	@echo "  make redact-bench     Run the standalone cw-redact baseline (network and builds)"
@@ -196,15 +198,23 @@ ci-scope-test:
 minimum-test:
 	python3 -I -B scripts/tests/minimum_test.py
 
-ci-fast: advisor-gate-test ci-scope-test minimum-test fmt-check standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style
+# Documentation and policy checks run on proven prose-only changes (STD-04 R32):
+# no Rust builds, test suites or fixture compiles.
+ci-prose: standards-check architecture-map readme-releases-test advisor-gate-test ci-scope-test crate-keywords crate-keywords-test dependency-direction mcp-private-runtime source-style
+
+# Pre-handoff gate for agents: no workspace build; minimum-test runs offline
+# fixture compiles (cargo build --locked --workspace --tests in temp
+# workspaces via scripts/minimum.py) (STD-04 R12).
+ci-fast: ci-prose minimum-test fmt-check
 
 ci-lint: clippy doc deny
 
-# Shared check suite. Linux CI adds semver, package, minimum-dependency and
-# Rust 1.89 checks after `make ci` in .github/workflows/ci.yml, except on pull
-# requests outside main and agent-main pushes proven to change only unshipped
-# prose Markdown (with a passing prior CI run on agent-main), where it skips
-# those steps with an explicit notice and still runs `make ci`.
+# Shared check suite. Linux CI runs make ci-prose instead on pull requests
+# outside main and agent-main pushes proven to change only unshipped prose
+# Markdown (with a passing prior CI run on agent-main), skipping Rust builds,
+# test suites, packaging, release checks and native macOS CI with an explicit
+# notice. Otherwise Linux CI adds semver, package, minimum-dependency and Rust
+# 1.89 checks after `make ci` in .github/workflows/ci.yml.
 ci: ci-fast ci-lint test hostile-env-test
 
 redact-bench:
