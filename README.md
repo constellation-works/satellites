@@ -36,7 +36,7 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 ## Development
 
 `make ci` runs the shared checks (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks). CI runs it on Linux for every change and on macOS too, except on a pull request outside `main` that changes only portable files (unshipped Markdown and the Rust sources the [`changes` job](.github/workflows/ci.yml) lists). Release pull requests to `main`, branch pushes and manual runs always include macOS; on a branch, a newer push replaces a macOS run that is still waiting for a runner.
-`make ci-fast` is the pre-handoff gate and does not compile.
+`make ci-fast` is the pre-handoff gate. It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
 
 The required Linux job also checks release readiness on stable Rust. On pull requests outside `main` and `agent-main` pushes proven to change only unshipped prose Markdown (with a passing prior CI run on `agent-main`), the Linux job skips the steps below with an explicit notice while still running `make ci` and reporting the required `ci (ubuntu-latest)` result. Build inputs, shipped crate Markdown, uncertain scope, manual runs (`workflow_dispatch`) and `main` release checks always run the full set.
 
