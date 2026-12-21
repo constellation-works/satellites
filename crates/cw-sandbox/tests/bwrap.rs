@@ -46,6 +46,146 @@ const START: [&str; 12] = [
     "/",
 ];
 
+/// Where the object whose other appearance matters sits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    /// A plain entry of the outer mount, and itself what is hidden.
+    InHolder,
+    /// A mount point, and itself what is hidden.
+    MountPoint,
+    /// A mount point directly beneath the hidden directory.
+    Beneath,
+    /// A mount point two levels beneath the hidden directory.
+    FurtherBeneath,
+}
+
+/// What the other mount shows, relative to that object.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shows {
+    Same,
+    Parent,
+    /// Something inside it. A file has nothing inside it.
+    Inside,
+}
+
+/// One row: a fixture, the mounts in it and the path `alias` reports.
+struct Row {
+    label: String,
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    target: PathBuf,
+    lines: Vec<String>,
+    reported: Option<PathBuf>,
+}
+
+/// The object `s` and what is hidden, built for `place`.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    target: PathBuf,
+    object: PathBuf,
+    /// The device and in-filesystem parent of `object`.
+    device: &'static str,
+    base: &'static str,
+    lines: Vec<String>,
+}
+
+impl Fixture {
+    fn new(is_file: bool, place: Place) -> Self {
+        let (dir, root) = self::root();
+        let (target, object) = match place {
+            Place::InHolder | Place::MountPoint => (root.join("p/s"), root.join("p/s")),
+            Place::Beneath => (root.join("t"), root.join("t/s")),
+            Place::FurtherBeneath => (root.join("t"), root.join("t/a/s")),
+        };
+        fs::create_dir_all(object.parent().expect("a parent")).expect("the parents");
+        if is_file {
+            fs::write(&object, b"x").expect("the file");
+        } else {
+            fs::create_dir_all(object.join("sub")).expect("the directory");
+        }
+        fs::create_dir(root.join("empty")).expect("the stand-in");
+        let (device, base) = if place == Place::InHolder {
+            ("8:1", "/p")
+        } else {
+            ("8:2", "/d")
+        };
+        let mut fixture = Self {
+            _dir: dir,
+            root,
+            target,
+            object,
+            device,
+            base,
+            lines: Vec::new(),
+        };
+        if place != Place::InHolder {
+            let inside = format!("{base}/s");
+            let object = fixture.object.clone();
+            fixture.mount(device, &inside, &object);
+        }
+        fixture
+    }
+
+    /// The directory of the filesystem a mount showing `shows` has as root.
+    fn inside(&self, shows: Shows) -> String {
+        match shows {
+            Shows::Same => format!("{}/s", self.base),
+            Shows::Parent => self.base.to_owned(),
+            Shows::Inside => format!("{}/s/sub", self.base),
+        }
+    }
+
+    /// Add a table line mounting `inside` of `device` at `point`.
+    fn mount(&mut self, device: &str, inside: &str, point: &Path) {
+        let id = 31 + self.lines.len();
+        let point = format!(
+            "ROOT/{}",
+            point
+                .strip_prefix(&self.root)
+                .expect("in the root")
+                .display()
+        );
+        self.lines.push(format!(
+            "{id} 30 {device} {inside} {point} rw - ext4 /dev/x rw"
+        ));
+    }
+
+    /// Make `at`, a mount point, show `shows` of the object, and add its
+    /// line with `device`. Returns where the object, or its part, appears.
+    fn show(&mut self, at: &Path, shows: Shows, device: &str) -> PathBuf {
+        let (stands_for, appears) = match shows {
+            Shows::Same => (self.object.clone(), at.to_path_buf()),
+            Shows::Inside => (self.object.join("sub"), at.to_path_buf()),
+            Shows::Parent => (
+                self.object.parent().expect("a parent").to_path_buf(),
+                at.join("s"),
+            ),
+        };
+        let inside = self.inside(shows);
+        // Links stand in for the mounts: each names what the mount shows.
+        symlink(stands_for, at).expect("the mount");
+        self.mount(device, &inside, at);
+        appears
+    }
+
+    /// Mount something else over `point`, so it no longer shows the object.
+    fn cover(&mut self, point: &Path) {
+        self.mount("8:7", "/", point);
+    }
+
+    fn row(self, label: String, reported: Option<PathBuf>) -> Row {
+        Row {
+            label,
+            _dir: self._dir,
+            root: self.root,
+            target: self.target,
+            lines: self.lines,
+            reported,
+        }
+    }
+}
+
 /// A temporary root, as the filesystem resolves it.
 fn root() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("temporary root");
@@ -1708,6 +1848,209 @@ fn a_reported_path_does_not_end_in_a_slash() {
         matches!(&refused, Err(Error::Mask { reason, .. }) if reason.ends_with("`/elsewhere`")),
         "{refused:?}"
     );
+}
+
+/// Every combination that can occur. Left out: something inside a file; a
+/// path inside the hidden directory when a file is itself what is hidden;
+/// stacking and a second, plain path of an object that is a plain entry of
+/// the outer mount; and something inside an object for a plain path, which
+/// is the same path one level down.
+fn mount_rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    let places = [
+        Place::InHolder,
+        Place::MountPoint,
+        Place::Beneath,
+        Place::FurtherBeneath,
+    ];
+    for is_file in [true, false] {
+        for place in places {
+            let kind = if is_file { "file" } else { "directory" };
+            let at = format!("{kind}, {place:?}");
+            let shown: &[Shows] = if is_file {
+                &[Shows::Same, Shows::Parent]
+            } else {
+                &[Shows::Same, Shows::Parent, Shows::Inside]
+            };
+            // A file that is itself hidden has no hidden directory for
+            // another path to be in.
+            let has_hidden_directory =
+                !is_file || matches!(place, Place::Beneath | Place::FurtherBeneath);
+            for &shows in shown {
+                let mut fixture = Fixture::new(is_file, place);
+                let view = fixture.root.join("view");
+                let device = fixture.device;
+                let outside = fixture.show(&view, shows, device);
+                rows.push(fixture.row(format!("{at}, {shows:?}, outside"), Some(outside)));
+                if !has_hidden_directory {
+                    continue;
+                }
+
+                // A parent of a plain entry, mounted inside it, is itself a
+                // plain path outside it, and is reported.
+                let mut fixture = Fixture::new(is_file, place);
+                let within = fixture.target.join("x");
+                let device = fixture.device;
+                fixture.show(&within, shows, device);
+                let reported = (place == Place::InHolder && shows == Shows::Parent)
+                    .then(|| fixture.root.join("p"));
+                rows.push(fixture.row(format!("{at}, {shows:?}, inside"), reported));
+
+                let mut fixture = Fixture::new(is_file, place);
+                let within = fixture.target.join("x");
+                let view = fixture.root.join("view");
+                let device = fixture.device;
+                fixture.show(&within, shows, device);
+                let outside = fixture.show(&view, shows, device);
+                rows.push(fixture.row(format!("{at}, {shows:?}, both"), Some(outside)));
+            }
+
+            for &shows in shown {
+                let at = format!("{at}, {shows:?}");
+
+                let mut fixture = Fixture::new(is_file, place);
+                let view = fixture.root.join("view");
+                let device = fixture.device;
+                fixture.show(&view, shows, device);
+                fs::remove_file(&view).expect("unlink");
+                fs::create_dir(&view).expect("what covers it");
+                fs::write(view.join("s"), b"other").expect("something else in it");
+                fixture.cover(&view);
+                rows.push(fixture.row(format!("{at}, other mount point covered"), None));
+
+                let mut fixture = Fixture::new(is_file, place);
+                let gone = fixture.root.join("gone");
+                let inside = fixture.inside(shows);
+                let device = fixture.device;
+                fixture.mount(device, &inside, &gone);
+                rows.push(fixture.row(format!("{at}, other mount point absent"), None));
+
+                let mut fixture = Fixture::new(is_file, place);
+                let view = fixture.root.join("view");
+                fixture.show(&view, shows, "8:9");
+                rows.push(fixture.row(format!("{at}, another filesystem, same root text"), None));
+
+                // Stacking needs the object to be a mount point.
+                if place == Place::InHolder {
+                    continue;
+                }
+                // Mounted twice at one path: only the top one counts.
+                for top_has_path in [true, false] {
+                    let mut fixture = Fixture::new(is_file, place);
+                    let object = fixture.object.clone();
+                    fixture.mount("8:3", "/e/s", &object);
+                    let view = fixture.root.join("view");
+                    let (device, base) = if top_has_path {
+                        ("8:3", "/e")
+                    } else {
+                        ("8:2", "/d")
+                    };
+                    fixture.base = base;
+                    let outside = fixture.show(&view, shows, device);
+                    rows.push(fixture.row(
+                        format!("{at}, stacked, top has the path: {top_has_path}"),
+                        top_has_path.then_some(outside),
+                    ));
+                }
+            }
+
+            // A plain entry of the outer mount is its own plain path.
+            if place == Place::InHolder {
+                continue;
+            }
+
+            // The object is a bind of a plain path of the outer mount.
+            let mut fixture = Fixture::new(is_file, place);
+            fixture.lines.clear();
+            let plain = fixture.root.join("outer");
+            symlink(&fixture.object, &plain).expect("the plain path");
+            let object = fixture.object.clone();
+            fixture.mount("8:1", "/outer", &object);
+            rows.push(fixture.row(
+                format!("{at}, plain path of the outer mount, outside"),
+                Some(plain),
+            ));
+
+            if has_hidden_directory {
+                let mut fixture = Fixture::new(is_file, place);
+                fixture.lines.clear();
+                let plain = fixture.target.join("x");
+                symlink(&fixture.object, &plain).expect("the plain path");
+                let inside = format!(
+                    "/{}",
+                    plain
+                        .strip_prefix(&fixture.root)
+                        .expect("in the root")
+                        .display()
+                );
+                let object = fixture.object.clone();
+                fixture.mount("8:1", &inside, &object);
+                rows.push(
+                    fixture.row(format!("{at}, plain path of the outer mount, inside"), None),
+                );
+            }
+        }
+    }
+
+    // A mount point beneath the directory that does not exist is skipped.
+    let mut fixture = Fixture::new(false, Place::InHolder);
+    let gone = fixture.target.join("gone");
+    let view = fixture.root.join("view");
+    fixture.mount("8:2", "/d/s", &gone);
+    fixture.show(&view, Shows::Same, "8:2");
+    fixture.lines.pop();
+    fixture.mount("8:2", "/d/s", &view);
+    rows.push(fixture.row("directory, absent mount point beneath".to_owned(), None));
+
+    rows
+}
+
+/// Every way the other path can relate to what is hidden, through `alias`
+/// and then both clauses.
+#[test]
+fn every_kind_of_mount_is_reported_or_accepted() {
+    let mut wrong = Vec::new();
+    for row in mount_rows() {
+        let lines: Vec<&str> = row.lines.iter().map(String::as_str).collect();
+        let mounts = table_under(&row.root, &lines);
+        let text = |path: &Path| exact(path).replace(&exact(&row.root), "ROOT");
+        let reported = mounts.alias(&row.target).expect("inspect");
+        let (got, want) = (
+            reported.as_deref().map(text),
+            row.reported.as_deref().map(text),
+        );
+        if got != want {
+            wrong.push(format!("{}: got {got:?}, want {want:?}", row.label));
+        }
+
+        let target = std::slice::from_ref(&row.target);
+        let (directories, files): (&[PathBuf], &[PathBuf]) = if row.target.is_file() {
+            (&[], target)
+        } else {
+            (target, &[])
+        };
+        let mask = Mask {
+            sentinel: row.root.join("empty"),
+            targets: directories.to_vec(),
+            files: files.to_vec(),
+        };
+        let mut masked = Plan::render_only();
+        let mut hidden = Plan::render_only();
+        for (clause, result, plan) in [
+            ("mask", masked.mask(&mask, &mounts), &masked),
+            ("hide", hidden.hide(directories, files, &mounts), &hidden),
+        ] {
+            let right = match &result {
+                Err(Error::Mask { .. }) => row.reported.is_some() && added(plan).is_empty(),
+                Ok(()) => row.reported.is_none(),
+                Err(_) => false,
+            };
+            if !right {
+                wrong.push(format!("{}: {clause} gave {result:?}", row.label));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
