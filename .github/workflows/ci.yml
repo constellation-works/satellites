@@ -168,7 +168,7 @@ jobs:
                   except UnicodeDecodeError:
                       continue
                   is_manifest = path == "Cargo.toml" or path.endswith("/Cargo.toml")
-                  is_rust = path.endswith(".rs")
+                  is_rust = path.lower().endswith(".rs")
                   if not (is_manifest or is_rust):
                       continue
                   if obj_type != "blob" or mode not in ("100644", "100755"):
@@ -185,6 +185,7 @@ jobs:
               exact = set()
               patterns = []
               manifest_dirs = {posixpath.dirname(p) for p in manifests}
+              rust_files_lower = {p.lower() for p in rust_files}
               ws_readme = None
               ws_license = None
               if "Cargo.toml" in manifests:
@@ -212,10 +213,17 @@ jobs:
                   if not isinstance(pkg, dict):
                       continue
                   mdir = posixpath.dirname(path)
+                  # Custom Cargo build scripts run arbitrary code and may read Markdown at build time.
+                  if "build" in pkg:
+                      if pkg["build"] is not False:
+                          return None
+                  else:
+                      default_build = normalize_rel(mdir, "build.rs")
+                      if default_build is None or default_build.lower() in rust_files_lower:
+                          return None
                   for key, ws_val, default_name in (
                       ("readme", ws_readme, "README.md"),
                       ("license-file", ws_license, None),
-                      ("build", None, None),
                   ):
                       if key == "readme" and key not in pkg:
                           for implicit in ("README.md", "README.txt", "README"):
