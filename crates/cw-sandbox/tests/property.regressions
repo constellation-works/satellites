@@ -1,0 +1,2 @@
+# Seeds of property failures that are fixed, replayed before new cases.
+# proptest appends here when a case fails; review a new line before committing it.
