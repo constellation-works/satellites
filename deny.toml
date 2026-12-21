@@ -28,8 +28,11 @@ allow = [
 confidence-threshold = 0.9
 
 [bans]
+# syn 2 and 3 serve different proc macros. Keep both until their upstream
+# requirements converge. Re-review 2027-02-24 alongside the advisory above.
 multiple-versions = "allow"
-wildcards = "allow"
+# Require an explicit range for registry dependencies.
+wildcards = "deny"
 
 [sources]
 unknown-registry = "deny"

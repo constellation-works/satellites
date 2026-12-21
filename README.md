@@ -35,8 +35,26 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 ## Development
 
-`make ci` runs everything CI runs (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks). CI runs it on Linux for every change and on macOS too, except on a pull request that changes only portable files (Markdown and the Rust sources the [`changes` job](.github/workflows/ci.yml) lists). Branch pushes and manual runs always include macOS; on a branch, a newer push replaces a macOS run that is still waiting for a runner.
+`make ci` runs the shared checks (fmt, clippy, rustdoc, cargo-deny, tests, doctests, the hostile-environment run, the guard scripts and the STD-12 source-style checks). CI runs it on Linux for every change and on macOS too, except on a pull request that changes only portable files (Markdown and the Rust sources the [`changes` job](.github/workflows/ci.yml) lists). Branch pushes and manual runs always include macOS; on a branch, a newer push replaces a macOS run that is still waiting for a runner.
 `make ci-fast` is the pre-handoff gate and does not compile.
+
+The required Linux job also checks release readiness on stable Rust.
+
+- `sh scripts/semver.sh` uses cargo-semver-checks 0.52.0 against the latest compatible baseline
+  selected from crates.io for each published crate. Only an HTTP 404 for the unpublished
+  cw-sandbox excludes it. A deliberate break needs a migration note in the crate README
+  and Daniel's approval for a breaking version bump (for example, 0.1 to 0.2).
+  The gate reads the version from Cargo.toml. There is no skip label.
+- `cargo package --workspace --locked` builds the unpacked archives, including unreleased crates.
+- Rust 1.89.0 runs nextest across all targets and runs doctests against the committed lockfile.
+- `python3 -I scripts/minimum.py` builds libraries and tests with the lowest simultaneous
+  direct registry versions. A temporary workspace member pins the floors from Cargo metadata.
+  Transitive dependencies use `scripts/minimum.lock`. After changing bounds, run with
+  `--refresh` on Rust 1.96.0, review the lockfile diff and run with `--deny` before committing.
+  Unsupported version requirements fail the check.
+
+The [advisories workflow](.github/workflows/advisories.yml) runs `make deny` and checks
+the minimum graph on agent-main at 06:23 UTC daily. Failures appear in GitHub Actions.
 
 ## License
 
