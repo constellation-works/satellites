@@ -52,7 +52,8 @@ def main():
             'license.workspace = true\npublish = false\n[dependencies]\n' + constraints + "\n"
         )
         members = json.loads(subprocess.check_output(command, cwd=root))["packages"]
-        if {p["name"] for p in members} != {p["name"] for p in packages} | {"minimum"}:
+        expected = {package["name"] for package in packages} | {"minimum"}
+        if {member["name"] for member in members} != expected:
             raise ValueError("Expected every workspace member and the minimum constraints")
         if args.refresh:
             subprocess.run(["cargo", "generate-lockfile"], cwd=root, check=True)
@@ -64,7 +65,7 @@ def main():
             return
         subprocess.run(
             ["cargo", "build", "--locked", "--workspace", "--tests",
-             "--target-dir", str(Path("target/minimum").resolve())],
+             "--target-dir", str(root / "target")],
             cwd=root, check=True,
         )
         if args.refresh:

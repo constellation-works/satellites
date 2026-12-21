@@ -28,8 +28,10 @@ allow = [
 confidence-threshold = 0.9
 
 [bans]
-# syn 2 and 3 serve different proc macros. Keep both until their upstream
-# requirements converge. Re-review 2027-02-24 alongside the advisory above.
+# Both graphs need syn 2 and 3 for different proc macros. The minimum graph
+# also has wasmparser on hashbrown 0.15 and hashlink and indexmap on 0.17,
+# pulling foldhash 0.1 and 0.2. wasip2 and wasip3 need different wit-bindgen
+# versions. Allow these splits until upstream ranges converge. Re-review 2027-02-24.
 multiple-versions = "allow"
 # Require an explicit range for registry dependencies.
 wildcards = "deny"
