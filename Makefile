@@ -42,7 +42,10 @@ help:
 	@echo "  make dependency-direction  Check which kit crates each crate may depend on"
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
-	@echo "  make ci               Everything above; what CI runs"
+	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + hostile-env-test)"
+	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml): sh scripts/semver.sh,"
+	@echo "                        cargo package --workspace --locked, python3 -I scripts/minimum.py (minimum dependencies),"
+	@echo "                        and Rust 1.89.0 nextest + doctests"
 	@echo "  make redact-bench     Run the standalone cw-redact baseline (network and builds)"
 	@echo "  make build | fmt | clean"
 	@echo "  make cleanup-branches          Preview owned targets. PLAN=<fresh file> writes a new plan."
@@ -186,7 +189,8 @@ ci-fast: advisor-gate-test minimum-test fmt-check standards-check architecture-m
 
 ci-lint: clippy doc deny
 
-# Full pass. Keep aligned with .github/workflows/ci.yml.
+# Shared check suite. Linux CI adds semver, package, minimum-dependency and
+# Rust 1.89 checks after `make ci` in .github/workflows/ci.yml.
 ci: ci-fast ci-lint test hostile-env-test
 
 redact-bench:
