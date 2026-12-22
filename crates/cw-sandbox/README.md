@@ -467,8 +467,9 @@ The broker's:
 - The socket's path is not a secret, and there is no token. The random part of a
   run directory's name only avoids collisions.
 - The server puts no time limit on `Handler::call` and no cap on what it returns.
-  It sets `Request::cancelled` when the peer closes or sends more input and when the server
-  shuts down; stopping is the handler's part, and `Server::shutdown` waits for it.
+  It sets `Request::cancelled` when the peer closes or sends more input and when
+  the server shuts down; stopping is the handler's part, and `Server::shutdown`
+  waits for it.
 - `cw-supervise`'s `Run` gives no pid, and `Anchor::for_sandbox` needs one, so a
   run with a broker needs its own runner.
 - On Linux the anchor is a pid namespace, so the broker pairs with a sandbox that

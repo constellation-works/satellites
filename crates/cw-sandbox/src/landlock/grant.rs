@@ -37,6 +37,9 @@ pub enum Grant {
 }
 
 /// One compiled Landlock rule: a path and what the child may do beneath it.
+///
+/// Comparing two grants includes whether each was found by walking a
+/// directory, so two with the same path and rights can differ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathGrant {
     /// The path the rule binds to. It must be canonical: a rule binds an

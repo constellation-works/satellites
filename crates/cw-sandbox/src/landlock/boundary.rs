@@ -233,8 +233,8 @@ pub struct Extra<'a> {
     /// Grants narrowed by the boundary's read restrictions before they are
     /// added, like the boundary's own roots: the runtime and tool state a
     /// child needs, for example. Each is compiled at its physical path and
-    /// must exist: an absent one is refused, unless it is
-    /// found by walking a directory, which then grants nothing.
+    /// must exist: an absent one is refused, unless it was found by walking
+    /// a directory; such a grant then grants nothing.
     pub carved: &'a [PathGrant],
     /// Grants added as they are, after the carved ones. A grant here can
     /// reach a restricted path, so it belongs to paths the caller knows hold
