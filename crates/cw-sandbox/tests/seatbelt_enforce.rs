@@ -18,7 +18,7 @@
 )]
 
 use cw_sandbox::seatbelt::{
-    Network, Probe, Profile, ReadBoundary, escape, probe, probe_fresh, regex_escape,
+    Network, Probe, Profile, ReadBoundary, escape, probe, probe_once, regex_escape,
 };
 use cw_supervise::{Cap, End, Run};
 use std::fs;
@@ -124,7 +124,10 @@ fn the_probe_applies_a_profile_here() {
     if !seatbelt_or_skip("the_probe_applies_a_profile_here") {
         return;
     }
-    assert_eq!(probe_fresh(), Probe::Applied);
+    assert_eq!(probe(), Probe::Applied);
+    let remembered = probe_once();
+    assert_eq!(*remembered, Probe::Applied);
+    assert!(std::ptr::eq(remembered, probe_once()), "asked once");
 }
 
 #[test]

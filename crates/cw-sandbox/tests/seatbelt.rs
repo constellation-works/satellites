@@ -15,8 +15,8 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::seatbelt::{
-    Network, Probe, Profile, ReadBoundary, WriteScope, deny_rule_reaches, escape, literal,
-    probe_fresh, regex_escape, subpath,
+    Network, Probe, Profile, ReadBoundary, WriteScope, deny_rule_reaches, escape, literal, probe,
+    regex_escape, subpath,
 };
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -862,8 +862,8 @@ fn a_mask_and_a_read_boundary_pin_the_directories_above_them() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn off_macos_there_is_no_seatbelt_and_no_command() {
-    assert_eq!(probe_fresh(), Probe::NotMacos);
-    assert!(!probe_fresh().available());
+    assert_eq!(probe(), Probe::NotMacos);
+    assert!(!probe().available());
     let error = Profile::deny_default()
         .confine("/bin/true", [""; 0])
         .expect_err("no sandbox-exec");
@@ -873,7 +873,7 @@ fn off_macos_there_is_no_seatbelt_and_no_command() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_command_is_the_trusted_wrapper_with_the_profile_inline() {
-    assert!(!matches!(probe_fresh(), Probe::NotMacos | Probe::Absent(_)));
+    assert!(!matches!(probe(), Probe::NotMacos | Probe::Absent(_)));
     let mut profile = Profile::empty();
     profile.raw("(version 1)\n(allow default)\n");
 

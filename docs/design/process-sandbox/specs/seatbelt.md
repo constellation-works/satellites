@@ -56,8 +56,8 @@ pub enum Network { None, Loopback, Any }
 pub struct WriteScope<'a> { pub root: &'a Path, pub rules: &'a [String] }
 
 pub enum Probe { Applied, Refused(String), Absent(String), Failed(String), NotMacos }
-pub fn probe() -> &'static Probe;      // once for the process
-pub fn probe_fresh() -> Probe;
+pub fn probe() -> Probe;               // asks now
+pub fn probe_once() -> &'static Probe; // once for the process, a refusal included
 pub const WRAPPER: &str = "/usr/bin/sandbox-exec";
 pub fn wrapper() -> Result<PathBuf, Error>;
 
@@ -130,4 +130,4 @@ Tests named here are in `crates/cw-sandbox/tests/`: `seatbelt.rs` holds the prof
 
 ## 7. Readers and size
 
-The module keeps one value: the probe's answer, once per process. It writes no file and logs nothing. A profile is a string the caller holds; its size is one clause per rule, one per pinned directory and one or two per masked path.
+The module keeps one value: the answer of `probe_once`. It writes no file and logs nothing. A profile is a string the caller holds; its size is one clause per rule, one per pinned directory and one or two per masked path.
