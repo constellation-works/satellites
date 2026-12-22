@@ -1092,19 +1092,23 @@ fn a_hide_empties_what_it_is_given_and_refuses_to_hide_what_the_plan_grants() {
     assert!(matches!(reached, Err(Error::Mask { .. })), "{reached:?}");
 }
 
-/// Neither an empty filesystem nor `/dev/null` can stand in for a socket.
+/// Neither an empty filesystem nor `/dev/null` can stand in for a named pipe.
 #[test]
 fn a_hide_refuses_what_is_neither_a_directory_nor_a_file() {
     let (_dir, root) = root();
-    let (cache, socket) = (root.join("cache"), root.join("socket"));
+    let (cache, pipe) = (root.join("cache"), root.join("pipe"));
     fs::create_dir(&cache).expect("a directory to hide");
-    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    let made = Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo: {made}");
 
     let mut plan = Plan::render_only();
-    let refused = plan.hide(&[cache, socket.clone()], &Mounts::parse(b""));
+    let refused = plan.hide(&[cache, pipe.clone()], &Mounts::parse(b""));
 
     assert!(
-        matches!(&refused, Err(Error::Mask { path, .. }) if *path == socket),
+        matches!(&refused, Err(Error::Mask { path, .. }) if *path == pipe),
         "{refused:?}"
     );
     assert!(added(&plan).is_empty(), "a refused hide adds nothing");
