@@ -1,6 +1,7 @@
 //! The libc boundary for blocking signals across worker thread creation.
 
 use std::io;
+use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::ptr;
 
@@ -11,6 +12,8 @@ use std::ptr;
 /// window where process-directed signals can be delivered to it.
 pub(crate) struct MaskGuard {
     previous: libc::sigset_t,
+    /// A mask is a thread's own, so the guard must drop where it was made.
+    _this_thread: PhantomData<*mut ()>,
 }
 
 impl MaskGuard {
@@ -28,7 +31,10 @@ impl MaskGuard {
         }
         // SAFETY: `pthread_sigmask` initialized `previous` on success.
         let previous = unsafe { previous.assume_init() };
-        Ok(Self { previous })
+        Ok(Self {
+            previous,
+            _this_thread: PhantomData,
+        })
     }
 }
 

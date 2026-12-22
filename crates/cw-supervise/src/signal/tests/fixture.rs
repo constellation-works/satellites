@@ -40,7 +40,8 @@ struct ActionRestore {
 impl Drop for ActionRestore {
     fn drop(&mut self) {
         if let Some(previous) = self.previous {
-            let _ = action::change(self.signal, Some(&previous));
+            // SAFETY: the action libc returned when the fixture replaced it.
+            let _ = unsafe { action::replace(self.signal, &previous) };
         }
     }
 }
@@ -68,13 +69,14 @@ struct WaitTimer {
 impl WaitTimer {
     fn start(wake_signal: Signal, timeout: Duration) -> io::Result<Self> {
         let mask_restore = block_for_spawn(wake_signal)?;
-        let current = action::change(wake_signal, None)?;
+        let current = action::query(wake_signal)?;
         let previous = if current.sa_sigaction == libc::SIG_IGN {
             let mut default = current;
             default.sa_sigaction = libc::SIG_DFL;
             default.sa_flags = libc::SA_RESTART;
             action::empty_mask(&mut default.sa_mask)?;
-            Some(action::change(wake_signal, Some(&default))?)
+            // SAFETY: the action is `SIG_DFL` and runs no handler.
+            Some(unsafe { action::replace(wake_signal, &default) }?)
         } else {
             None
         };
@@ -153,19 +155,22 @@ impl Drop for WaitTimer {
     }
 }
 
+/// Callers pass `SIG_DFL`, `SIG_IGN` or a handler that only stores to an
+/// atomic.
 pub(crate) fn set(signal: Signal, handler: libc::sighandler_t) -> io::Result<()> {
-    let mut new = action::change(signal, None)?;
+    let mut new = action::query(signal)?;
     new.sa_sigaction = handler;
     new.sa_flags = libc::SA_RESTART;
     action::empty_mask(&mut new.sa_mask)?;
     add(&mut new.sa_mask, Signal::USR1)?;
-    action::change(signal, Some(&new))?;
+    // SAFETY: the handler is one of those this function's callers may pass.
+    unsafe { action::replace(signal, &new) }?;
     Ok(())
 }
 
 #[allow(dead_code, reason = "used by the signal integration test target")]
 pub(crate) fn snapshot(signal: Signal) -> io::Result<(libc::sighandler_t, libc::c_int, bool)> {
-    let current = action::change(signal, None)?;
+    let current = action::query(signal)?;
     // SAFETY: the mask is initialized by sigaction and SIGUSR1 is valid.
     let contains = unsafe { libc::sigismember(ptr::from_ref(&current.sa_mask), libc::SIGUSR1) };
     Ok((current.sa_sigaction, current.sa_flags, contains == 1))
@@ -348,7 +353,7 @@ fn change_mask(how: libc::c_int, signal: Signal) -> io::Result<libc::sigset_t> {
 }
 
 fn single_set(signal: Signal) -> io::Result<libc::sigset_t> {
-    let mut mask = action::change(signal, None)?.sa_mask;
+    let mut mask = action::query(signal)?.sa_mask;
     action::empty_mask(&mut mask)?;
     add(&mut mask, signal)?;
     Ok(mask)

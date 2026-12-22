@@ -14,24 +14,24 @@ pub struct Outcome {
     /// What the child wrote to stderr; empty and complete when the run was
     /// [`combined`](crate::Run::combined).
     pub stderr: Captured,
-    /// For a spawned child, the final `SIGKILL` reached the group or no live
-    /// members were found, and the leader was reaped. This is the verification
-    /// result of the cleanup attempt, not a record that cleanup was attempted.
-    /// Also `true` if a held signal prevented the child from starting.
+    /// For a spawned child, nothing but the leader was left in its group, and
+    /// the leader was reaped. This is the verification result of the cleanup
+    /// attempt, not a record that cleanup was attempted. Also `true` if a held
+    /// signal prevented the child from starting.
     ///
-    /// `false` when cleanup failed or could not be verified: the group
-    /// signal was refused (the leader left the group while alive, or a
-    /// member this process may not signal may be alive), or the leader was
-    /// still pending at the final nonblocking wait after up to 2 s.
-    /// The shared collector retains pending leaders. Later collection
-    /// does not change this result.
+    /// On macOS the kernel's list of the group's members decides: the exited,
+    /// unreaped leader must be the only one, within 2 s. A member this process
+    /// may not signal, or a killed one that its own parent outside the group
+    /// has not reaped, makes this `false`. On Linux a `SIGKILL` that the group
+    /// took is enough: the kernel reports it as sent once any member got it, so
+    /// members this process may not signal can be left alive.
     ///
-    /// On macOS an `EPERM` after the leader exits counts as swept only if a
-    /// process-group snapshot confirms the unreaped leader was its sole
-    /// member. An additional member or an inconclusive snapshot leaves
-    /// `swept` false. The kernel reports a group signal as sent once any
-    /// member got it, so a successful signal can leave members alive that
-    /// this process may not signal.
+    /// `false` also when the leader had moved to another group, or was still
+    /// pending at the final nonblocking wait. The shared collector retains
+    /// pending leaders. Later collection does not change this result.
+    ///
+    /// A descendant that left the group, with `setsid` or `setpgid`, is not
+    /// seen and does not make this `false`.
     pub swept: bool,
 }
 

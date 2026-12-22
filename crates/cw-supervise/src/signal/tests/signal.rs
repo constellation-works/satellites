@@ -129,3 +129,16 @@ fn poll_for<T>(
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn a_signal_mask_guard_stays_on_its_thread() {
+    // Each type has one `check` unless it is `Send`, and then the call below
+    // is ambiguous and does not compile.
+    trait StaysPut<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> StaysPut<()> for T {}
+    impl<T: ?Sized + Send> StaysPut<u8> for T {}
+
+    <crate::signal::MaskGuard as StaysPut<_>>::check();
+}
