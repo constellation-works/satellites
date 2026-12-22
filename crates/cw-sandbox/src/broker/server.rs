@@ -111,6 +111,12 @@ pub trait Handler: Send + Sync {
     fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8>;
 
     /// The body sent back for one of the two refusals that are answered.
+    ///
+    /// The [`Refusal::Busy`] body is written by the accept thread itself,
+    /// before it takes another connection. Keep it small, a few hundred
+    /// bytes: one that does not fit the socket's send buffer, sent to a peer
+    /// that does not read, holds up accepting until [`Limits::operation`]
+    /// ends the write.
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
 
     /// A connection was closed without an answer. Nothing is sent; this is
