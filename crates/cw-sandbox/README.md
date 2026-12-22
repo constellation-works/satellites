@@ -45,7 +45,7 @@ Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `path` | Unix | `physical`, where a path that need not exist physically lies; `create_write_root`, which creates a directory there |
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `Source`, a shared open object, for these and for a mount by descriptor; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
-| `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network`, `ReadBoundary` and `WriteScope`; `probe`, `probe_once` (asked once and remembered) and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
+| `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `ReadBoundary`; `probe`, `probe_once` (asked once and remembered) and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
 | `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
 | `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
@@ -57,7 +57,8 @@ clauses is the policy. `Profile` appends each clause where the profile now ends 
 moves nothing, and a caller writes its own lines between them with `raw`.
 
 ```rust,no_run
-# use cw_sandbox::seatbelt::{self, Network, Profile, WriteScope};
+# use cw_sandbox::rule::WriteScope;
+# use cw_sandbox::seatbelt::{self, Network, Profile};
 # fn confine(
 #     read: &[String],
 #     modify: &[String],

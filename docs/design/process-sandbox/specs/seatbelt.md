@@ -53,7 +53,7 @@ impl Profile {
 /// Three lists of one type and opposite meanings, so each is named.
 pub struct ReadBoundary<'a> { pub denied_subpaths: &'a [PathBuf], pub readable_subpaths: &'a [PathBuf], pub readable_files: &'a [PathBuf] }
 pub enum Network { None, Loopback, Any }
-pub struct WriteScope<'a> { pub root: &'a Path, pub rules: &'a [String] }
+// `WriteScope` is `cw_sandbox::rule::WriteScope`, the one Bubblewrap's rules take too.
 
 pub enum Probe { Applied, Refused(String), Absent(String), Failed(String), NotMacos }
 pub fn probe() -> Probe;               // asks now

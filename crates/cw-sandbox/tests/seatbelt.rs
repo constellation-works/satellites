@@ -14,9 +14,10 @@
 )]
 
 use cw_sandbox::Error;
+use cw_sandbox::rule::WriteScope;
 use cw_sandbox::seatbelt::{
-    Network, Probe, Profile, ReadBoundary, WriteScope, deny_rule_reaches, escape, literal, probe,
-    regex_escape, subpath,
+    Network, Probe, Profile, ReadBoundary, deny_rule_reaches, escape, literal, probe, regex_escape,
+    subpath,
 };
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
