@@ -18,8 +18,9 @@ use std::io::{self, Read as _};
 use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::path::Path;
 
-use super::descriptor::{Source, open};
+use super::descriptor::open;
 use crate::error::{Error, Result};
+use crate::fd::Source;
 use crate::rule::canonical_existing;
 
 /// The largest Git pointer file read: one path and its prefix.

@@ -66,7 +66,7 @@ impl Plan {
     pub fn wrapper(&self) -> &Wrapper;
     pub fn evidence(&self) -> &[Evidence];
     /// Descriptors for the child. A mount source on or below a target is
-    /// passed as a copy above every target.
+    /// passed as a copy above every target. The plan and the command hold each source.
     pub fn inherit(&mut self, fds: &[Inherited]);
     /// `<wrapper> <options> -- <program> <args>`, with an empty environment.
     pub fn confine(&self, program, args) -> Result<Command, Error>;
@@ -95,8 +95,7 @@ impl Mounts {
     pub fn alias(&self, target: &Path) -> Result<Option<PathBuf>, Error>;
 }
 
-pub type Source = Arc<dyn AsFd + Send + Sync>;
-pub struct Authority { pub destination: PathBuf, pub source: Source }
+pub struct Authority { pub destination: PathBuf, pub source: fd::Source }
 pub struct Evidence { pub destination: PathBuf, pub source_fd: i32, pub device: u64, pub inode: u64 }
 
 pub enum AnchorKind { File, Directory }
@@ -166,5 +165,5 @@ Tests named here are in `crates/cw-sandbox/tests/`: `bwrap.rs` holds the argumen
 - **The mount table keeps its bytes.** Orbit reads the table as text, replacing what is not UTF-8. The crate parses bytes, so a mount point with such a name is compared as it is.
 - **The probe's environment is empty.** Orbit's probe inherits its process's environment. The trial and the help query run with none, as a confined child does.
 - **Nothing is cached.** Orbit remembers a settled probe for the process. The crate holds no global state; a caller keeps the answer.
-- **A mount source is any open descriptor.** Orbit's authority is an `Arc<File>`. The crate takes `Arc<dyn AsFd + Send + Sync>`, so a caller that opened the directory with another library passes what it holds.
+- **A mount source is any open descriptor.** Orbit's authority is an `Arc<File>`. The crate takes `fd::Source`, an `Arc<dyn AsFd + Send + Sync>`, so a caller that opened the directory with another library passes what it holds.
 - **`Unmountable` replaces a flag.** Orbit's compiler takes `managed_worktree: bool` and builds the post-run guard itself. The crate takes the mode and returns the expansion; the guard stays in Orbit.

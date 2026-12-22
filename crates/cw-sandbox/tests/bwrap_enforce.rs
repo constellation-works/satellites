@@ -696,7 +696,7 @@ fn an_inherited_descriptor_does_not_replace_a_mount_source() {
     .expect("bind by descriptor");
     let number = plan.evidence()[0].source_fd;
     plan.inherit(&[Inherited {
-        source: credential.as_raw_fd(),
+        source: Arc::new(credential),
         target: number,
     }]);
     fs::rename(&workspace, &original).expect("move the workspace aside");
@@ -1113,7 +1113,7 @@ fn a_plans_own_descriptors_release_no_record_lock() {
         if inherited {
             // A target above the source's number, so the plan copies it.
             plan.inherit(&[Inherited {
-                source: opened.as_raw_fd(),
+                source: opened.clone(),
                 target: opened.as_raw_fd() + 100,
             }]);
         }

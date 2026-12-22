@@ -25,6 +25,7 @@ use cw_sandbox::fd::{self, Inherited};
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::process::Command;
+use std::sync::Arc;
 
 /// An `OwnedFd` on a file holding `contents`, so a relocation can be checked
 /// to have carried the open file with it and not opened a new one.
@@ -36,6 +37,14 @@ fn credential(contents: &str) -> (tempfile::TempDir, OwnedFd) {
     drop(file);
     let fd = OwnedFd::from(std::fs::File::open(&path).expect("open"));
     (dir, fd)
+}
+
+/// A mapping onto `target`, for a test that looks at the numbers alone.
+fn onto(target: i32) -> Inherited {
+    Inherited {
+        source: Arc::new(std::fs::File::open("/dev/null").expect("open")),
+        target,
+    }
 }
 
 fn cloexec(fd: &OwnedFd) -> bool {
@@ -54,16 +63,7 @@ fn a_descriptor_on_a_remapped_number_is_lifted_above_every_target() {
     let (_dir, fd) = credential("credential-bytes\n");
     let collision = fd.as_raw_fd();
     let highest = collision + 5;
-    let targets = [
-        Inherited {
-            source: collision,
-            target: collision,
-        },
-        Inherited {
-            source: collision,
-            target: highest,
-        },
-    ];
+    let targets = [onto(collision), onto(highest)];
 
     let after = fd::clear_of(fd, &targets).expect("relocate off the target");
 
@@ -89,10 +89,7 @@ fn a_descriptor_on_a_remapped_number_is_lifted_above_every_target() {
 fn a_descriptor_already_above_every_target_stays_where_it_is() {
     let (_dir, fd) = credential("x");
     let number = fd.as_raw_fd();
-    let targets = [Inherited {
-        source: number,
-        target: number - 1,
-    }];
+    let targets = [onto(number - 1)];
 
     assert_eq!(
         fd::clear_of(fd, &targets).expect("no move").as_raw_fd(),
@@ -124,7 +121,7 @@ fn a_child_reads_an_inherited_descriptor_at_its_target_number() {
     fd::attach(
         &mut command,
         &[Inherited {
-            source: source.as_raw_fd(),
+            source: Arc::new(source),
             target,
         }],
     );
@@ -135,6 +132,60 @@ fn a_child_reads_an_inherited_descriptor_at_its_target_number() {
         String::from_utf8_lossy(&output.stdout),
         "CREDENTIAL_SENTINEL"
     );
+}
+
+/// The command holds the object, so what the caller drops, and what it
+/// opens afterwards, changes nothing for the child.
+#[test]
+fn a_child_gets_the_object_it_was_given_after_the_caller_drops_its_handle() {
+    let (_dir, source) = credential("GIVEN");
+    let (_other_dir, other) = credential("OPENED_LATER");
+    let source = Arc::new(source);
+    let target = source.as_raw_fd() + 20;
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", &format!("cat <&{target}")])
+        .env_clear()
+        .stdin(std::process::Stdio::null());
+    let inherited = [Inherited {
+        source: source.clone(),
+        target,
+    }];
+
+    fd::attach(&mut command, &inherited);
+    drop((source, inherited));
+    let _later = other.try_clone().expect("another descriptor");
+    let output = command.output().expect("run the child");
+
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "GIVEN");
+}
+
+/// The parent's end of a pipe it handed over closes with the command, and
+/// the reader then sees the end.
+#[test]
+fn a_pipe_ends_once_the_child_has_exited_and_the_command_is_dropped() {
+    let (mut reader, writer) = std::io::pipe().expect("a pipe");
+    let target = writer.as_raw_fd() + 20;
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", &format!("echo written >&{target}")])
+        .env_clear()
+        .stdin(std::process::Stdio::null());
+    fd::attach(
+        &mut command,
+        &[Inherited {
+            source: Arc::new(writer),
+            target,
+        }],
+    );
+
+    let status = command.status().expect("run the child");
+    drop(command);
+    let mut read = String::new();
+    reader.read_to_string(&mut read).expect("read to the end");
+
+    assert!(status.success(), "{status}");
+    assert_eq!(read, "written\n");
 }
 
 /// Each target gets what its source named before any mapping ran, so a
@@ -155,11 +206,11 @@ fn an_earlier_target_does_not_overwrite_a_later_source() {
         &mut command,
         &[
             Inherited {
-                source: one,
+                source: Arc::new(first),
                 target: two,
             },
             Inherited {
-                source: two,
+                source: Arc::new(second),
                 target: one,
             },
         ],

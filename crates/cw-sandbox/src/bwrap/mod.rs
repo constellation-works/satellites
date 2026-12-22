@@ -57,7 +57,7 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 
-pub use descriptor::{Authority, Evidence, Source};
+pub use descriptor::{Authority, Evidence};
 pub use grant::{
     AnchorKind, Prepared, Unsatisfied, WriteGrant, prepare_write_grants, write_grants,
 };

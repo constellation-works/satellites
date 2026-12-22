@@ -34,6 +34,7 @@ use std::net::TcpListener;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Set to `1` in CI so a kernel without the needed Landlock ABI fails these
@@ -808,7 +809,7 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
     let guard = Ruleset::new(&compiled.grants, READ_ONLY)
         .expect("build the ruleset")
         .inherit(&[Inherited {
-            source: credential.as_raw_fd(),
+            source: Arc::new(credential),
             target,
         }])
         .confine(&mut command)

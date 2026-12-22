@@ -22,6 +22,7 @@ use std::io::Write as _;
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd as _, RawFd};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// The number the next descriptor opened will take.
 fn lowest_free() -> RawFd {
@@ -50,7 +51,7 @@ fn tcp_connect_only_goes_before_attach() {
     // The number the ruleset takes, and the one the child is handed.
     let target = lowest_free();
     let inherited = [Inherited {
-        source: record.as_raw_fd(),
+        source: Arc::new(record),
         target,
     }];
     let child = || {

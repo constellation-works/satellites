@@ -221,7 +221,8 @@ impl Ruleset {
     }
 
     /// Hand the child `fds` at their fixed numbers as well. They are mapped
-    /// between `fork` and `exec`, before the ruleset is applied.
+    /// between `fork` and `exec`, before the ruleset is applied. The
+    /// command holds their sources open until it is dropped.
     #[must_use]
     pub fn inherit(mut self, fds: &[Inherited]) -> Self {
         self.inherited.extend_from_slice(fds);

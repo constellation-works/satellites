@@ -43,10 +43,10 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 |---|---|---|
 | `rule` | any | `Glob`, the path glob grammar; `List`, an ordered rule list where the last match wins; `expand` and `expand_each`, the existing paths rules match |
 | `path` | Unix | `physical`, where a path that need not exist physically lies; `create_write_root`, which creates a directory there |
-| `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `clear_of`, which moves a descriptor above them |
+| `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `Source`, a shared open object, for these and for a mount by descriptor; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset`, `Guard` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `WriteScope`; `probe`, `probe_fresh` and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
-| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority`, `Evidence` and `Source`, a mount by descriptor |
+| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
 | `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
 | `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
@@ -237,6 +237,9 @@ peer may ask for and what the two answered refusals say are the handler's.
   compiled, so a named one that is absent is refused there.
 - **The ruleset stays out of the way of inherited descriptors.** `Ruleset::confine`
   moves the ruleset above every number the child remaps before either hook runs.
+- **A child gets the object it was handed.** `Inherited` shares ownership of the open
+  object and the command holds it, so nothing the caller closes or opens before the
+  spawn changes what the child finds at the number.
 - **Every descendant is confined.** The child applies the ruleset between `fork` and
   `exec` with `no_new_privs` set, so everything it spawns inherits it.
 - **Deterministic and quiet.** The same inputs on the same filesystem give the same
@@ -394,6 +397,9 @@ The broker's:
   each path again.
 - `landlock::abi` reports a number and applies nothing, so a ruleset can still be
   refused when it is built.
+- A descriptor handed to a child stays open in the parent until the command, and the
+  plan or ruleset it was given to, are dropped. A parent that reads a pipe to its end
+  drops them first when the child holds the other end.
 - A relative path is not resolved against a working directory: the crate reads none.
   `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
   collapses it by name and leaves it relative.

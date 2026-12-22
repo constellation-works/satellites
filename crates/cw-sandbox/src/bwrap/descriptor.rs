@@ -8,17 +8,14 @@
 use std::ffi::CString;
 use std::fmt;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-
-/// An open object a plan mounts. It is shared and stays open for as long as
-/// a plan or a command holds it.
-pub type Source = Arc<dyn AsFd + Send + Sync>;
+use crate::fd::Source;
 
 /// An object the caller validated and opened, to be mounted writable at
 /// `destination`.

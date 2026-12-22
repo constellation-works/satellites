@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use super::descriptor::{Authority, Evidence, Source, another, inherit, prepare, status};
+use super::descriptor::{Authority, Evidence, another, inherit, prepare, status};
 use super::grant::Unsatisfied;
 use super::mask::Mask;
 use super::mount::Mounts;
@@ -15,7 +15,7 @@ use super::rule::{Rules, exact_or_subtree_root, is_exact_or_subtree, overlaps_wr
 use super::wrapper::Wrapper;
 use super::{git, mask, root, text};
 use crate::error::{Error, Result};
-use crate::fd::{self, Inherited};
+use crate::fd::{self, Inherited, Source};
 use crate::path::{below, physical};
 use crate::rule::canonical_existing;
 
@@ -215,7 +215,8 @@ impl Plan {
     /// Hand the child `fds` at their fixed numbers as well. Use this and
     /// not [`crate::fd::attach`] on the command: a mount source of the plan
     /// that sits on or below a target is passed to Bubblewrap as a copy
-    /// above every target, so no mapping overwrites it.
+    /// above every target, so no mapping overwrites it. The plan and each
+    /// command it builds hold the sources open.
     ///
     /// `landlock::tcp_connect_only` on the command [`Self::confine`] returns
     /// runs after this mapping. Its ruleset must not sit on an inherited

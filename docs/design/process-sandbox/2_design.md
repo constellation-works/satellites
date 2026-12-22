@@ -130,6 +130,8 @@ for (key, value) in allowlisted_env {
 
 **Descriptors across spawn.** Where descriptors must stay open until the child starts — a Landlock ruleset descriptor or the mount-source descriptors a `bwrap` argument names — `confine` hands back a guard holding them, and dropping it early is the one misuse the type cannot prevent. Seatbelt needs no descriptor guard.
 
+**Descriptors the child inherits.** `fd::Inherited` pairs an owned, shared handle with the number the child sees it at. The hook that maps it holds the handle, so a number the caller closed can never name another file by the time of the spawn. The price is that the object stays open in the parent until the `Command` is dropped, which a parent reading a pipe to its end has to know.
+
 ### 3.3 What every clause does
 
 | Rule | How |
