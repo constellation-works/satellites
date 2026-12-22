@@ -1187,6 +1187,50 @@ fn carve_out_leaves_the_holding_directory_list_only() {
     assert!(grants.contains(&PathGrant::list_only(root.join("config")).enumerated()));
 }
 
+#[test]
+fn carve_out_resolves_its_root_and_denied_paths_itself() {
+    let (_temp, root) = root();
+    write(&root.join("tree/secret/key"), "TOKEN");
+    write(&root.join("tree/plain"), "PLAIN");
+    symlink(root.join("tree"), root.join("link")).expect("a link to the tree");
+    let denied = BTreeSet::from([
+        root.join("link/secret/key"),
+        root.join("link/secret/not-there-yet"),
+    ]);
+
+    let grants = carve_out(&root.join("link"), &denied).expect("carve");
+
+    assert!(!grants_read(&grants, &root.join("tree/secret/key")));
+    assert!(!grants_read(
+        &grants,
+        &root.join("tree/secret/not-there-yet")
+    ));
+    assert!(grants_read(&grants, &root.join("tree/plain")));
+    assert!(grants.contains(&PathGrant::list_only(root.join("tree"))));
+}
+
+#[test]
+fn carve_out_refuses_a_root_that_does_not_resolve_and_a_relative_path() {
+    let (_temp, root) = root();
+    let absent = root.join("absent");
+
+    let unresolved = carve_out(&absent, &BTreeSet::new());
+    assert!(
+        matches!(&unresolved, Err(Error::Unresolved { path, .. }) if *path == absent),
+        "{unresolved:?}"
+    );
+    let relative = BTreeSet::from([PathBuf::from("private")]);
+    for refused in [
+        carve_out(Path::new("tree"), &BTreeSet::new()),
+        carve_out(&root, &relative),
+    ] {
+        assert!(
+            matches!(refused, Err(Error::Relative { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
 /// A relative deny or exclusion matches no physical path, so it would be
 /// dropped without a word, and a rule with no `/` before its wildcard has no
 /// search root at all. Each is refused, with the path named.

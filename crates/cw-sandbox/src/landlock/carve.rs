@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::grant::{Grant, PathGrant};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, absolute};
+use crate::path::physical;
 
 /// Grant `root` for reading while leaving every path in `denied` without a
 /// readable ancestor.
@@ -22,13 +23,32 @@ use crate::error::{Error, Result};
 /// The directory holding a denied path is granted list-only and each of its
 /// other children is granted in its own right, found by walking it. That
 /// suits a denied file beside readable siblings, where the directory still
-/// has to be listable. `root` and every path in `denied` must be canonical.
+/// has to be listable. `root` and each denied path are resolved first, as
+/// [`Boundary::grants`](super::Boundary::grants) resolves them, so either may
+/// be spelled through a link. A denied path need not exist.
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when an entry of a directory that had to be walked cannot
-/// be read. A directory that cannot be opened at all yields no grant.
+/// [`Error::Relative`] for a path that is not absolute;
+/// [`Error::Unresolved`] when `root` does not resolve; [`Error::Io`] when an
+/// entry of a directory that had to be walked cannot be read. A directory
+/// that cannot be opened at all yields no grant.
 pub fn carve_out(root: &Path, denied: &BTreeSet<PathBuf>) -> Result<Vec<PathGrant>> {
+    absolute("read root", root)?;
+    for path in denied {
+        absolute("read deny", path)?;
+    }
+    let root = root.canonicalize().map_err(|source| Error::Unresolved {
+        what: "carved root",
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let denied = denied.iter().map(|path| physical(path)).collect();
+    carve_resolved(&root, &denied)
+}
+
+/// [`carve_out`] for paths already resolved.
+fn carve_resolved(root: &Path, denied: &BTreeSet<PathBuf>) -> Result<Vec<PathGrant>> {
     carve_out_beneath(root, denied, &mut BTreeSet::new())
 }
 
@@ -109,7 +129,7 @@ fn carve_out_boundary_in(
         return Ok(Vec::new());
     }
     if !unlistable.iter().any(|path| path.starts_with(root)) {
-        return carve_out(root, listable);
+        return carve_resolved(root, listable);
     }
     if !root.is_dir() {
         return Ok(Vec::new());

@@ -218,7 +218,7 @@ peer may ask for and what the two answered refusals say are the handler's.
 - **One answer to where a path is.** `physical` resolves every existing component
   through its links and appends the names that do not exist yet. Grants are compiled
   and queried under that one resolution, so a check and the rule it leads to name the
-  same place.
+  same place. `carve_out` resolves what it is given the same way.
 - **A write root is created where it resolved.** `create_write_root` creates each
   missing component owner-only, inspects each without following it, refuses a link or
   a non-directory in the way, and fails if the result resolves anywhere else. An
