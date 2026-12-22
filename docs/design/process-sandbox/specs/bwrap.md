@@ -168,4 +168,3 @@ Tests named here are in `crates/cw-sandbox/tests/`: `bwrap.rs` holds the argumen
 - **Nothing is cached.** Orbit remembers a settled probe for the process. The crate holds no global state; a caller keeps the answer.
 - **A mount source is any open descriptor.** Orbit's authority is an `Arc<File>`. The crate takes `Arc<dyn AsFd + Send + Sync>`, so a caller that opened the directory with another library passes what it holds.
 - **`Unmountable` replaces a flag.** Orbit's compiler takes `managed_worktree: bool` and builds the post-run guard itself. The crate takes the mode and returns the expansion; the guard stays in Orbit.
-- **An exact alias replay retains the trailing slash.** Joining an empty remainder writes `/alias/`, preserving the original argument spelling.

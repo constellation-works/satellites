@@ -16,21 +16,22 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 
-/// An open object a plan mounts. It is shared, not duplicated, and stays
-/// open for as long as a plan or a command holds it.
+/// An open object a plan mounts. It is shared and stays open for as long as
+/// a plan or a command holds it.
 pub type Source = Arc<dyn AsFd + Send + Sync>;
 
 /// An object the caller validated and opened, to be mounted writable at
 /// `destination`.
-///
-/// The handle is shared, not duplicated: closing a duplicate of a file can
-/// release POSIX locks the caller's process holds on it. An `Arc<File>`
-/// the caller keeps for its own use is such a handle.
 #[derive(Clone)]
 pub struct Authority {
     /// Where the plan binds the object.
     pub destination: PathBuf,
-    /// The open object.
+    /// The open object. Where the plan binds the path more than once, each
+    /// further mount gets a duplicate of this descriptor. Closing a
+    /// duplicate of an ordinary file descriptor releases the POSIX record
+    /// locks this process holds on that file, and one opened with `O_PATH`
+    /// releases none, so a caller that holds such locks passes an `O_PATH`
+    /// descriptor.
     pub source: Source,
 }
 

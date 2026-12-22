@@ -16,7 +16,7 @@ use super::wrapper::Wrapper;
 use super::{git, mask, root, text};
 use crate::error::{Error, Result};
 use crate::fd::{self, Inherited};
-use crate::path::physical;
+use crate::path::{below, physical};
 use crate::rule::canonical_existing;
 
 /// What the rule clause does with a deny that no mount can hold: one with
@@ -474,10 +474,8 @@ impl Plan {
             }
             for (host, inside) in pairs {
                 for (option, source) in &mounts {
-                    // Preserve the trailing slash of an exact replay in the
-                    // caller's argument goldens.
                     let (source, destination) = if let Ok(relative) = source.strip_prefix(&host) {
-                        (source.as_path(), inside.join(relative))
+                        (source.as_path(), below(inside, relative))
                     } else if host.starts_with(source) {
                         (host.as_path(), inside.clone())
                     } else {
@@ -582,10 +580,14 @@ impl Plan {
     /// The descriptor names the object the caller validated even if its
     /// path is replaced afterwards. Every destination must have such a
     /// bind in the plan: an authority that nothing would use is refused.
-    /// [`Self::evidence`] then lists the descriptor and the object's
-    /// device and inode for each. Supply a distinct descriptor for each
-    /// mount and only one writable bind per destination. Bubblewrap
-    /// consumes each descriptor once and refuses a repeated use.
+    /// Every other bind of that path, at its own place or at another such
+    /// as one [`Self::alias`] wrote, is mounted by descriptor too,
+    /// read-only if it was. [`Self::evidence`] then lists the descriptor and the
+    /// object's device and inode for each authority. Supply a distinct
+    /// descriptor for each authority: Bubblewrap consumes a descriptor
+    /// with the mount that names it, so each further mount gets a
+    /// duplicate. Called after the clauses that read pathname
+    /// binds, which must see the path first.
     ///
     /// # Errors
     ///
@@ -607,16 +609,33 @@ impl Plan {
                 )
             })?;
             let rendered = text("sandbox mount", &grant.destination)?;
+            // [`Self::alias`] writes the source as the filesystem resolves it.
+            let resolved = physical(&grant.destination);
             let mut replaced = false;
+            let mut spent = false;
             for index in 0..args.len().saturating_sub(2) {
-                if args[index] == "--bind"
-                    && args[index + 1] == rendered
-                    && args[index + 2] == rendered
-                {
-                    args[index] = "--bind-fd".to_owned();
-                    args[index + 1] = source_fd.to_string();
-                    replaced = true;
+                if args[index + 1] != rendered && Path::new(&args[index + 1]) != resolved {
+                    continue;
                 }
+                // Every bind of the source, keeping its access. Only the
+                // writable one at its own place is what the authority needs.
+                let Some(option) = descriptor_option(&args[index]) else {
+                    continue;
+                };
+                let own = args[index + 2] == rendered && args[index] == "--bind";
+                args[index] = option.to_owned();
+                if spent {
+                    let again = source.as_fd().try_clone_to_owned().map_err(|error| {
+                        Error::io("retain the mount source for", &grant.destination, error)
+                    })?;
+                    let again = prepare(Arc::new(again))?;
+                    args[index + 1] = again.as_fd().as_raw_fd().to_string();
+                    sources.push(again);
+                } else {
+                    args[index + 1] = source_fd.to_string();
+                }
+                spent = true;
+                replaced |= own;
             }
             if !replaced {
                 return Err(Error::NoBind {

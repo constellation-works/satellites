@@ -1297,7 +1297,7 @@ fn an_alias_repeats_the_plans_mounts_beneath_it() {
             "/build",
             "--bind",
             "/cw-golden/user/workspace",
-            "/build/",
+            "/build",
             "--ro-bind",
             "/cw-golden/user/workspace/.state",
             "/build/.state",
@@ -1410,6 +1410,98 @@ fn a_descriptor_replaces_the_writable_bind_of_its_destination() {
     );
     assert_eq!(added(&unbound), ["--ro-bind", &text, &text]);
     assert_eq!(unbound.evidence(), []);
+}
+
+/// A bind of the authority's path at another place is that object too.
+#[test]
+fn a_descriptor_replaces_the_alias_of_its_destination() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).expect("the workspace");
+    let text = exact(&workspace);
+    let opened = Arc::new(fs::File::open(&workspace).expect("open the workspace"));
+
+    let mut plan = Plan::render_only();
+    plan.raw(["--bind", text.as_str(), text.as_str()]);
+    plan.alias(&[(workspace.clone(), PathBuf::from("/view"))])
+        .expect("alias");
+    plan.bind_by_descriptor(vec![Authority {
+        destination: workspace,
+        source: opened,
+    }])
+    .expect("bind by descriptor");
+
+    let args = added(&plan);
+    let numbers = [args[1], args[6], args[9]];
+    assert_eq!(
+        args,
+        [
+            "--bind-fd",
+            numbers[0],
+            &text,
+            "--dir",
+            "/view",
+            "--bind-fd",
+            numbers[1],
+            "/view",
+            "--bind-fd",
+            numbers[2],
+            "/view",
+        ]
+    );
+    let distinct: std::collections::BTreeSet<_> = numbers.iter().collect();
+    assert_eq!(distinct.len(), numbers.len(), "{args:?}");
+}
+
+/// A read-only bind of the authority's path over itself is that object too,
+/// and stays read-only.
+#[test]
+fn a_descriptor_replaces_a_read_only_bind_of_its_destination() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).expect("the workspace");
+    let text = exact(&workspace);
+    let opened = Arc::new(fs::File::open(&workspace).expect("open the workspace"));
+
+    let mut plan = Plan::render_only();
+    plan.raw(["--bind", &text, &text, "--ro-bind", &text, &text]);
+    plan.bind_by_descriptor(vec![Authority {
+        destination: workspace,
+        source: opened,
+    }])
+    .expect("bind by descriptor");
+
+    let args = added(&plan);
+    let (first, second) = (args[1], args[4]);
+    assert_eq!(
+        args,
+        ["--bind-fd", first, &text, "--ro-bind-fd", second, &text]
+    );
+    assert_ne!(first, second, "each mount has its own descriptor");
+}
+
+/// An alias spells its destination one way, so a descriptor held there
+/// replaces every bind at it.
+#[test]
+fn a_held_descriptor_replaces_every_bind_of_an_alias() {
+    let (_dir, root) = root();
+    let state = root.join("state");
+    fs::create_dir(&state).expect("the directory");
+    let text = exact(&state);
+    let opened = fs::File::open(&state).expect("open the directory");
+
+    let mut plan = Plan::render_only();
+    plan.raw(["--bind", text.as_str(), text.as_str()]);
+    plan.alias(&[(state, PathBuf::from("/view"))])
+        .expect("alias");
+    plan.hold_at(Path::new("/view"), opened.as_fd())
+        .expect("hold");
+
+    let pathname_binds = added(&plan)
+        .windows(3)
+        .filter(|args| args[0] == "--bind" && args[2].starts_with("/view"))
+        .count();
+    assert_eq!(pathname_binds, 0, "{:?}", added(&plan));
 }
 
 #[test]
@@ -2249,7 +2341,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
             "/view",
             "--bind",
             &exact(&host),
-            "/view/",
+            "/view",
             "--ro-bind",
             &exact(&state),
             "/view/state",
@@ -2260,7 +2352,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
     assert!(plan.args().ends_with(&[
         "--ro-bind".into(),
         exact(&host.join("state")),
-        "/readonly/".into()
+        "/readonly".into()
     ]));
 }
 
