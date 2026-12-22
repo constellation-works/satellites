@@ -24,7 +24,8 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::broker::{
-    Anchor, Closed, ExchangeError, Handler, Limits, Refusal, RunSocket, Server, Timing, exchange,
+    Anchor, Closed, ExchangeError, Handler, Limits, Refusal, Request, RunSocket, Server, Timing,
+    exchange,
 };
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{FromRawFd as _, OwnedFd};
@@ -112,7 +113,13 @@ impl Recording {
 }
 
 impl Handler for Recording {
-    fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8> {
+    fn call(&self, request: Request) -> Vec<u8> {
+        let Request {
+            body,
+            peer_pid,
+            cancelled,
+            ..
+        } = request;
         self.calls
             .lock()
             .expect("calls")

@@ -8,29 +8,25 @@
 use std::ffi::CString;
 use std::fmt;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-
-/// An open object a plan mounts. It is shared, not duplicated, and stays
-/// open for as long as a plan or a command holds it.
-pub type Source = Arc<dyn AsFd + Send + Sync>;
+use crate::fd::Source;
 
 /// An object the caller validated and opened, to be mounted writable at
 /// `destination`.
-///
-/// The handle is shared, not duplicated: closing a duplicate of a file can
-/// release POSIX locks the caller's process holds on it. An `Arc<File>`
-/// the caller keeps for its own use is such a handle.
 #[derive(Clone)]
 pub struct Authority {
     /// Where the plan binds the object.
     pub destination: PathBuf,
-    /// The open object.
+    /// The open object. The handle itself is shared. Where the plan binds
+    /// the path more than once, each further mount gets an `O_PATH`
+    /// descriptor of the same object, and closing that one releases no
+    /// record lock this process holds on it.
     pub source: Source,
 }
 
@@ -46,6 +42,7 @@ impl fmt::Debug for Authority {
 
 /// What ties a writable destination in a plan to the object mounted there.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Evidence {
     /// Where the object is mounted.
     pub destination: PathBuf,
@@ -65,6 +62,28 @@ pub(super) fn prepare(source: Source) -> Result<Source> {
         return Ok(source);
     }
     Err(Error::Descriptor { fd })
+}
+
+/// Another descriptor for the object `source` has open, at 3 or above. On
+/// Linux it is opened with `O_PATH`, so closing it releases no record lock
+/// this process holds on the object. Elsewhere, where no plan launches, it
+/// is a duplicate.
+pub(super) fn another(source: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        let held = format!("/proc/self/fd/{}", source.as_raw_fd());
+        let opened = open(Path::new(&held), libc::O_PATH, 0)?;
+        if opened.as_raw_fd() >= 3 {
+            return Ok(opened);
+        }
+        // A duplicate of an `O_PATH` descriptor is one too, and std takes a
+        // number above the standard streams for it.
+        opened.try_clone()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        source.try_clone_to_owned()
+    }
 }
 
 /// Keep each of `sources` open across `exec`, at the number it has.

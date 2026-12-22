@@ -20,7 +20,7 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
-    AnchorKind, Authority, Mask, Mounts, Plan, Rules, Unmountable, Wrapper, WriteGrant,
+    Authority, Mask, Mounts, Network, PathKind, Plan, Rules, Unmountable, Wrapper,
     prepare_write_grants, write_grants,
 };
 use cw_sandbox::rule::WriteScope;
@@ -28,6 +28,7 @@ use std::fs;
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 /// What every plan from `Plan::render_only` starts with.
@@ -66,6 +67,17 @@ enum Shows {
     Parent,
     /// Something inside it. A file has nothing inside it.
     Inside,
+}
+
+/// What stands where a Git pointer file is expected.
+#[derive(Debug, Clone, Copy)]
+enum Pointer {
+    /// A link to a pointer that would otherwise be read.
+    Link,
+    /// A fifo, or for `commondir` a directory.
+    NotAFile,
+    /// A pointer padded past the size limit.
+    TooLarge,
 }
 
 /// One row: a fixture, the mounts in it and the path `alias` reports.
@@ -230,10 +242,20 @@ fn mounted(modify: &[String], unmountable: Unmountable) -> (Plan, Vec<String>) {
     let dropped = plan
         .rules(&rules, unmountable)
         .expect("mount the rules")
+        .grants
         .into_iter()
         .map(|unsatisfied| unsatisfied.rule)
         .collect();
     (plan, dropped)
+}
+
+/// Mount `rules` onto `plan`, with nothing left unmounted.
+fn mount_all(plan: &mut Plan, rules: &Rules<'_>) {
+    let unmounted = plan
+        .rules(rules, Unmountable::Refuse)
+        .expect("mount the rules");
+    assert!(unmounted.grants.is_empty(), "{unmounted:?}");
+    assert!(unmounted.denies.is_empty(), "{unmounted:?}");
 }
 
 /// The error the rule clause gives for `modify`, with the plan it left.
@@ -250,7 +272,7 @@ fn refused(modify: &[String], unmountable: Unmountable) -> (Error, Plan) {
 fn a_plan_starts_from_the_namespaces_and_a_private_tmp() {
     assert_eq!(Plan::render_only().args(), START);
     assert_eq!(
-        Plan::empty_root(Wrapper::Host, false).args(),
+        Plan::empty_root(Wrapper::Host, Network::None).args(),
         [
             "--unshare-all",
             "--new-session",
@@ -262,7 +284,7 @@ fn a_plan_starts_from_the_namespaces_and_a_private_tmp() {
         ]
     );
     assert_eq!(
-        Plan::empty_root(Wrapper::Host, true).args(),
+        Plan::empty_root(Wrapper::Host, Network::Host).args(),
         [
             "--unshare-all",
             "--new-session",
@@ -340,7 +362,7 @@ fn a_plan_for_reading_arguments_cannot_launch() {
     let rendered = Plan::render_only().confine("/bin/true", none.clone());
     assert!(matches!(rendered, Err(Error::RenderOnly)), "{rendered:?}");
 
-    let launchable = Plan::empty_root(Wrapper::Host, false).confine("/bin/true", none);
+    let launchable = Plan::empty_root(Wrapper::Host, Network::None).confine("/bin/true", none);
     if cfg!(target_os = "linux") {
         let command = launchable.expect("a command");
         assert_eq!(command.get_program(), "/usr/bin/bwrap");
@@ -353,54 +375,6 @@ fn a_plan_for_reading_arguments_cannot_launch() {
             "{launchable:?}"
         );
     }
-}
-
-/// A candidate wrapper in a directory this user owns is not one a plan
-/// runs.
-#[test]
-fn a_candidate_wrapper_this_user_could_replace_is_refused() {
-    let (_dir, root) = root();
-    let candidate = root.join("bwrap");
-    fs::write(&candidate, b"#!/bin/sh\n").expect("a candidate");
-    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).expect("executable");
-
-    let link = root.join("linked-wrapper");
-    let ancestor = root.join("linked-dir");
-    symlink(&candidate, &link).expect("link to candidate");
-    symlink(&root, &ancestor).expect("link to parent");
-    for path in [
-        PathBuf::from("bwrap"),
-        link,
-        ancestor.join("bwrap"),
-        root.join("../bwrap"),
-    ] {
-        let untrusted = Wrapper::Candidate(path);
-        let check = untrusted.verified();
-        assert!(matches!(check, Err(Error::Untrusted { .. })), "{check:?}");
-        #[cfg(target_os = "linux")]
-        {
-            let plan = Plan::empty_root(untrusted, false);
-            let command = plan.confine("/bin/true", std::iter::empty::<&str>());
-            assert!(
-                matches!(command, Err(Error::Untrusted { .. })),
-                "{command:?}"
-            );
-        }
-    }
-    let wrapper = Wrapper::Candidate(candidate.clone());
-    let verified = wrapper.verified();
-
-    assert_eq!(wrapper.path(), candidate);
-    assert_eq!(Wrapper::Host.path(), Path::new("/usr/bin/bwrap"));
-    if fs::metadata(&candidate).expect("inspect it").uid() == 0 {
-        // Run as root, the file is root's and the check has nothing to
-        // refuse.
-        return;
-    }
-    assert!(
-        matches!(&verified, Err(Error::Untrusted { path, .. }) if *path == candidate),
-        "{verified:?}"
-    );
 }
 
 #[test]
@@ -427,7 +401,7 @@ fn a_deny_is_mounted_after_the_writable_root_above_it() {
         ]
     );
     assert_eq!(dropped, Vec::<String>::new());
-    assert_eq!(plan, again);
+    assert_eq!(plan.args(), again.args());
 }
 
 /// Each writable directory above a mounted deny is bound onto itself, so
@@ -530,19 +504,25 @@ fn write_grants_are_the_narrow_reallows_the_list_still_allows() {
         "!/w/.state/shadowed/**".to_owned(),
     ];
 
+    let grants = write_grants(&modify).expect("the grants");
+    let found: Vec<_> = grants
+        .iter()
+        .map(|grant| (grant.rule.as_str(), grant.path.as_path(), grant.kind))
+        .collect();
+
     assert_eq!(
-        write_grants(&modify).expect("the grants"),
+        found,
         [
-            WriteGrant {
-                rule: "/w/.state/tmp/**".to_owned(),
-                anchor: PathBuf::from("/w/.state/tmp"),
-                kind: AnchorKind::Directory,
-            },
-            WriteGrant {
-                rule: "/w/.state/config.d".to_owned(),
-                anchor: PathBuf::from("/w/.state/config.d"),
-                kind: AnchorKind::File,
-            },
+            (
+                "/w/.state/tmp/**",
+                Path::new("/w/.state/tmp"),
+                PathKind::Directory
+            ),
+            (
+                "/w/.state/config.d",
+                Path::new("/w/.state/config.d"),
+                PathKind::File
+            ),
         ]
     );
 }
@@ -572,7 +552,7 @@ fn preparing_grants_creates_what_is_absent_inside_the_root_and_nothing_outside()
     assert_eq!(mode(&cache), 0o700);
     assert_eq!(mode(&workspace.join(".state/deep")), 0o700);
     assert_eq!(prepared.unsatisfied.len(), 1);
-    assert_eq!(prepared.unsatisfied[0].anchor, foreign);
+    assert_eq!(prepared.unsatisfied[0].path, foreign);
     assert!(!foreign.exists());
     assert_eq!(again.created, Vec::<PathBuf>::new());
 }
@@ -604,7 +584,7 @@ fn preparing_grants_refuses_a_path_a_link_redirects() {
     ] {
         let prepared = prepare_write_grants(&grant(rule.clone()), &workspace);
         assert!(
-            matches!(prepared, Err(Error::WriteAnchor { .. })),
+            matches!(prepared, Err(Error::WritePath { .. })),
             "{rule}: {prepared:?}"
         );
     }
@@ -646,6 +626,21 @@ fn refuse_mode_refuses_a_deny_no_mount_can_hold() {
             plan.args(),
             START,
             "a refused clause leaves the plan as it was"
+        );
+
+        // The other mode lists the same deny with the same reason.
+        let rules = Rules::expand(&modify, None).expect("expand the rules");
+        let deferred = Plan::render_only()
+            .rules(&rules, Unmountable::Defer)
+            .expect("mount what exists");
+        let listed: Vec<_> = deferred
+            .denies
+            .iter()
+            .map(|deny| (&deny.rule, &deny.reason))
+            .collect();
+        assert!(
+            matches!(&error, Error::Deny { rule, reason } if listed == [(rule, reason)]),
+            "{denied}: {error:?}, {deferred:?}"
         );
     }
     assert!(!workspace.join("Cargo.lock").exists() && !workspace.join("secrets").exists());
@@ -724,6 +719,13 @@ fn refuse_mode_allows_an_absent_deny_no_writable_mount_reaches() {
 
     let workspace = exact(&workspace);
     assert_eq!(added(&plan), ["--bind", &workspace, &workspace]);
+
+    // It needs no mount, so the other mode has nothing to report either.
+    let rules = Rules::expand(&modify, None).expect("expand the rules");
+    let deferred = Plan::render_only()
+        .rules(&rules, Unmountable::Defer)
+        .expect("mount what exists");
+    assert!(deferred.denies.is_empty(), "{deferred:?}");
 }
 
 /// A re-allow that a later deny covers is never bound, so it is not writable
@@ -749,8 +751,7 @@ fn a_shadowed_reallow_is_not_a_writable_root() {
         let rules = Rules::expand(&modify, None).expect("expand the rules");
         assert!(rules.writable_roots().is_empty(), "{modify:?}");
         let mut plan = Plan::render_only();
-        plan.rules(&rules, Unmountable::Refuse)
-            .expect("nothing writable reaches the deny");
+        mount_all(&mut plan, &rules);
         assert!(!added(&plan).contains(&"--bind"), "{:?}", added(&plan));
     }
 
@@ -803,8 +804,17 @@ fn defer_mode_mounts_what_exists_and_gives_the_expansion_to_compare() {
 
     let rules = Rules::expand(&modify, None).expect("expand the rules");
     let mut plan = Plan::render_only();
-    plan.rules(&rules, Unmountable::Defer)
+    let unmounted = plan
+        .rules(&rules, Unmountable::Defer)
         .expect("mount what exists");
+    let listed: Vec<_> = unmounted
+        .denies
+        .iter()
+        .map(|deny| deny.rule.as_str())
+        .collect();
+    let denied: Vec<_> = modify[1..].iter().map(|rule| &rule[1..]).collect();
+    assert_eq!(listed, denied);
+    assert!(unmounted.grants.is_empty(), "{unmounted:?}");
 
     let (workspace_text, app, existing_text) = (
         exact(&workspace),
@@ -836,6 +846,26 @@ fn defer_mode_mounts_what_exists_and_gives_the_expansion_to_compare() {
     fs::write(workspace.join(".env"), b"").expect("a later match");
     let later = Rules::expand(&modify, None).expect("expand again");
     assert_ne!(later.expansion(), rules.expansion());
+}
+
+#[test]
+fn a_deferred_deny_that_cannot_be_inspected_is_listed_with_the_systems_cause() {
+    let (_dir, root) = root();
+    fs::write(root.join("file"), b"not a directory").expect("a file");
+    let modify = [deny(&exact(&root.join("file/beneath")))];
+    let rules = Rules::expand(&modify, None).expect("expand the rules");
+    let cause = fs::symlink_metadata(root.join("file/beneath"))
+        .expect_err("a path through a file")
+        .to_string();
+
+    let unmounted = Plan::render_only()
+        .rules(&rules, Unmountable::Defer)
+        .expect("defer the deny");
+
+    let [deny] = unmounted.denies.as_slice() else {
+        panic!("one deny: {unmounted:?}");
+    };
+    assert!(deny.reason.ends_with(&cause), "{deny}");
 }
 
 #[test]
@@ -1018,7 +1048,7 @@ fn a_mask_the_child_could_get_around_is_refused() {
 }
 
 #[test]
-fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
+fn a_hide_empties_what_it_is_given_and_refuses_to_hide_what_the_plan_grants() {
     let (_dir, root) = root();
     let (home, cache, token) = (root.join("home"), root.join("cache"), root.join("token"));
     fs::create_dir_all(home.join("project")).expect("the directories");
@@ -1027,12 +1057,14 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     let none = Mounts::parse(b"");
 
     let mut plan = Plan::render_only();
-    plan.hide(
-        &[cache.clone(), root.join("absent"), token.clone()],
-        &[token.clone(), root.join("gone")],
-        &none,
-    )
-    .expect("hide");
+    let (absent, gone) = (root.join("absent"), root.join("gone/file"));
+    let skipped = plan
+        .hide(
+            &[token.clone(), absent.clone(), cache.clone(), gone.clone()],
+            &none,
+        )
+        .expect("hide");
+    assert_eq!(skipped, [absent, gone]);
 
     let (cache_text, token_text) = (exact(&cache), exact(&token));
     assert_eq!(
@@ -1050,14 +1082,36 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     let grant = ["--bind", project.as_str(), project.as_str()];
     let mut granted = Plan::render_only();
     granted.raw(grant);
-    let inside = granted.hide(std::slice::from_ref(&home), &[], &none);
+    let inside = granted.hide(std::slice::from_ref(&home), &none);
     assert!(matches!(inside, Err(Error::Mask { .. })), "{inside:?}");
     assert_eq!(added(&granted), grant);
 
     let mut aliased = Plan::render_only();
     aliased.raw(["--ro-bind", cache_text.as_str(), "/elsewhere"]);
-    let reached = aliased.hide(&[cache], &[], &none);
+    let reached = aliased.hide(&[cache], &none);
     assert!(matches!(reached, Err(Error::Mask { .. })), "{reached:?}");
+}
+
+/// Neither an empty filesystem nor `/dev/null` can stand in for a named pipe.
+#[test]
+fn a_hide_refuses_what_is_neither_a_directory_nor_a_file() {
+    let (_dir, root) = root();
+    let (cache, pipe) = (root.join("cache"), root.join("pipe"));
+    fs::create_dir(&cache).expect("a directory to hide");
+    let made = Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo: {made}");
+
+    let mut plan = Plan::render_only();
+    let refused = plan.hide(&[cache, pipe.clone()], &Mounts::parse(b""));
+
+    assert!(
+        matches!(&refused, Err(Error::Mask { path, .. }) if *path == pipe),
+        "{refused:?}"
+    );
+    assert!(added(&plan).is_empty(), "a refused hide adds nothing");
 }
 
 /// The stand-in is read-only, so Bubblewrap could not create a mount point
@@ -1151,27 +1205,19 @@ fn a_hide_mounts_nothing_beneath_a_hidden_directory() {
     let (config_text, beside_text) = (exact(&config), exact(&beside));
     let none = Mounts::parse(b"");
 
-    for (directories, files) in [
-        (
-            vec![config.clone(), inner.clone(), beside.clone()],
-            vec![token.clone(), deep.clone()],
-        ),
-        (
-            vec![inner.clone(), beside.clone(), config.clone()],
-            vec![deep.clone(), token.clone()],
-        ),
-        (
-            vec![beside.clone()],
-            vec![token.clone(), config.clone(), inner.clone(), config.clone()],
-        ),
+    for paths in [
+        [&config, &inner, &beside, &token, &deep],
+        [&deep, &token, &inner, &beside, &config],
+        [&config, &beside, &token, &config, &inner],
     ] {
         let mut plan = Plan::render_only();
-        plan.hide(&directories, &files, &none).expect("hide");
+        let skipped = plan.hide(&paths.map(Clone::clone), &none).expect("hide");
         assert_eq!(
             added(&plan),
             ["--tmpfs", &config_text, "--tmpfs", &beside_text],
-            "{directories:?} {files:?}"
+            "{paths:?}"
         );
+        assert!(skipped.is_empty(), "{skipped:?}");
     }
 
     // A grant inside a covered directory still refuses the plan.
@@ -1180,7 +1226,7 @@ fn a_hide_mounts_nothing_beneath_a_hidden_directory() {
     for directories in [[&config, &inner], [&inner, &config]] {
         let mut plan = Plan::render_only();
         plan.raw(grant);
-        let result = plan.hide(&directories.map(Clone::clone), &[], &none);
+        let result = plan.hide(&directories.map(Clone::clone), &none);
         assert!(matches!(result, Err(Error::Mask { .. })), "{result:?}");
         assert_eq!(added(&plan), grant);
     }
@@ -1224,7 +1270,7 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
 
     let mut plan = Plan::host_readonly(Wrapper::Host).expect("the host view");
     let before = plan.args().len();
-    plan.hide(std::slice::from_ref(&target), &[], &none)
+    plan.hide(std::slice::from_ref(&target), &none)
         .expect("hide an ungranted top-level directory");
     assert_eq!(plan.args()[before..], ["--tmpfs", target_text.as_str()]);
 
@@ -1232,7 +1278,7 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
     let grant = ["--bind", inside.as_str(), inside.as_str()];
     let mut granted = Plan::host_readonly(Wrapper::Host).expect("the host view");
     granted.raw(grant);
-    let refused = granted.hide(std::slice::from_ref(&target), &[], &none);
+    let refused = granted.hide(std::slice::from_ref(&target), &none);
     assert!(
         matches!(&refused, Err(Error::Mask { path, .. }) if *path == target),
         "{refused:?}"
@@ -1246,7 +1292,7 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
     let at = ["--ro-bind", target_text.as_str(), target_text.as_str()];
     let mut granted_at = Plan::host_readonly(Wrapper::Host).expect("the host view");
     granted_at.raw(at);
-    let refused = granted_at.hide(std::slice::from_ref(&target), &[], &none);
+    let refused = granted_at.hide(std::slice::from_ref(&target), &none);
     assert!(
         matches!(&refused, Err(Error::Mask { path, .. }) if *path == target),
         "{refused:?}"
@@ -1297,7 +1343,7 @@ fn an_alias_repeats_the_plans_mounts_beneath_it() {
             "/build",
             "--bind",
             "/cw-golden/user/workspace",
-            "/build/",
+            "/build",
             "--ro-bind",
             "/cw-golden/user/workspace/.state",
             "/build/.state",
@@ -1320,7 +1366,7 @@ fn a_runtime_table_binds_what_exists_and_keeps_a_link_a_link() {
     fs::write(lib.join("libc.so"), b"").expect("a file under a bound directory");
     fs::write(&cert, b"").expect("a readable path");
 
-    let mut plan = Plan::empty_root(Wrapper::Host, false);
+    let mut plan = Plan::empty_root(Wrapper::Host, Network::None);
     let before = plan.args().len();
     plan.runtime(
         &[
@@ -1410,6 +1456,98 @@ fn a_descriptor_replaces_the_writable_bind_of_its_destination() {
     );
     assert_eq!(added(&unbound), ["--ro-bind", &text, &text]);
     assert_eq!(unbound.evidence(), []);
+}
+
+/// A bind of the authority's path at another place is that object too.
+#[test]
+fn a_descriptor_replaces_the_alias_of_its_destination() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).expect("the workspace");
+    let text = exact(&workspace);
+    let opened = Arc::new(fs::File::open(&workspace).expect("open the workspace"));
+
+    let mut plan = Plan::render_only();
+    plan.raw(["--bind", text.as_str(), text.as_str()]);
+    plan.alias(&[(workspace.clone(), PathBuf::from("/view"))])
+        .expect("alias");
+    plan.bind_by_descriptor(vec![Authority {
+        destination: workspace,
+        source: opened,
+    }])
+    .expect("bind by descriptor");
+
+    let args = added(&plan);
+    let numbers = [args[1], args[6], args[9]];
+    assert_eq!(
+        args,
+        [
+            "--bind-fd",
+            numbers[0],
+            &text,
+            "--dir",
+            "/view",
+            "--bind-fd",
+            numbers[1],
+            "/view",
+            "--bind-fd",
+            numbers[2],
+            "/view",
+        ]
+    );
+    let distinct: std::collections::BTreeSet<_> = numbers.iter().collect();
+    assert_eq!(distinct.len(), numbers.len(), "{args:?}");
+}
+
+/// A read-only bind of the authority's path over itself is that object too,
+/// and stays read-only.
+#[test]
+fn a_descriptor_replaces_a_read_only_bind_of_its_destination() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).expect("the workspace");
+    let text = exact(&workspace);
+    let opened = Arc::new(fs::File::open(&workspace).expect("open the workspace"));
+
+    let mut plan = Plan::render_only();
+    plan.raw(["--bind", &text, &text, "--ro-bind", &text, &text]);
+    plan.bind_by_descriptor(vec![Authority {
+        destination: workspace,
+        source: opened,
+    }])
+    .expect("bind by descriptor");
+
+    let args = added(&plan);
+    let (first, second) = (args[1], args[4]);
+    assert_eq!(
+        args,
+        ["--bind-fd", first, &text, "--ro-bind-fd", second, &text]
+    );
+    assert_ne!(first, second, "each mount has its own descriptor");
+}
+
+/// An alias spells its destination one way, so a descriptor held there
+/// replaces every bind at it.
+#[test]
+fn a_held_descriptor_replaces_every_bind_of_an_alias() {
+    let (_dir, root) = root();
+    let state = root.join("state");
+    fs::create_dir(&state).expect("the directory");
+    let text = exact(&state);
+    let opened = fs::File::open(&state).expect("open the directory");
+
+    let mut plan = Plan::render_only();
+    plan.raw(["--bind", text.as_str(), text.as_str()]);
+    plan.alias(&[(state, PathBuf::from("/view"))])
+        .expect("alias");
+    plan.hold_at(Path::new("/view"), opened.as_fd())
+        .expect("hold");
+
+    let pathname_binds = added(&plan)
+        .windows(3)
+        .filter(|args| args[0] == "--bind" && args[2].starts_with("/view"))
+        .count();
+    assert_eq!(pathname_binds, 0, "{:?}", added(&plan));
 }
 
 #[test]
@@ -1599,15 +1737,13 @@ fn mask_and_hide_refuse(
         targets: vec![home.to_path_buf()],
         files: files.to_vec(),
     };
+    let mut listed = vec![home.to_path_buf()];
+    listed.extend_from_slice(files);
     let mut masked = Plan::render_only();
     let mut hidden = Plan::render_only();
     for (clause, result, plan) in [
         ("mask", masked.mask(&mask, mounts), &masked),
-        (
-            "hide",
-            hidden.hide(&[home.to_path_buf()], files, mounts),
-            &hidden,
-        ),
+        ("hide", hidden.hide(&listed, mounts).map(drop), &hidden),
     ] {
         if expected {
             assert!(
@@ -1776,7 +1912,7 @@ fn each_clause_refuses(
     );
     assert!(added(&masked).is_empty(), "mask");
     let mut hidden = Plan::render_only();
-    let result = hidden.hide(directories, files, mounts);
+    let result = hidden.hide(&[directories, files].concat(), mounts);
     assert!(
         matches!(result, Err(Error::Mask { .. })),
         "hide: {result:?}"
@@ -1843,7 +1979,7 @@ fn a_reported_path_does_not_end_in_a_slash() {
     let mut plan = Plan::render_only();
     let text = exact(&real);
     plan.raw(["--ro-bind", text.as_str(), "/elsewhere"]);
-    let refused = plan.hide(std::slice::from_ref(&real), &[], &Mounts::parse(b""));
+    let refused = plan.hide(std::slice::from_ref(&real), &Mounts::parse(b""));
     assert!(
         matches!(&refused, Err(Error::Mask { reason, .. }) if reason.ends_with("`/elsewhere`")),
         "{refused:?}"
@@ -2038,7 +2174,7 @@ fn every_kind_of_mount_is_reported_or_accepted() {
         let mut hidden = Plan::render_only();
         for (clause, result, plan) in [
             ("mask", masked.mask(&mask, &mounts), &masked),
-            ("hide", hidden.hide(directories, files, &mounts), &hidden),
+            ("hide", hidden.hide(target, &mounts).map(drop), &hidden),
         ] {
             let right = match &result {
                 Err(Error::Mask { .. }) => row.reported.is_some() && added(plan).is_empty(),
@@ -2085,7 +2221,7 @@ fn a_listed_path_is_checked_against_the_listed_directory_around_it() {
             let case = format!("{directories:?} {files:?}, refused: {refused}");
             let masked = Plan::render_only().mask(&mask, &mounts);
             assert_eq!(masked.is_err(), refused, "mask {case}: {masked:?}");
-            let hidden = Plan::render_only().hide(&directories, &files, &mounts);
+            let hidden = Plan::render_only().hide(&[directories, files].concat(), &mounts);
             assert_eq!(hidden.is_err(), refused, "hide {case}: {hidden:?}");
         }
     }
@@ -2118,6 +2254,53 @@ fn a_scoped_rule_with_a_dot_in_its_path_is_refused() {
             "{tail}: {result:?}"
         );
     }
+}
+
+/// A rule for the entries of a directory grants each of them and not the
+/// directory itself, scoped or not.
+#[test]
+fn a_rule_for_the_entries_of_a_directory_does_not_name_it() {
+    let (_dir, root) = root();
+    let data = root.join("data");
+    fs::create_dir_all(data.join("sub")).expect("a directory in it");
+    fs::write(data.join("file"), b"").expect("a file in it");
+    let rules = [format!("{}/*", data.display())];
+
+    for scope in [
+        None,
+        Some(WriteScope {
+            root: &root,
+            rules: &rules,
+        }),
+    ] {
+        let rules = Rules::expand(&rules, scope).expect("expand");
+        let mut plan = Plan::render_only();
+        mount_all(&mut plan, &rules);
+
+        assert_eq!(
+            rules.writable_roots(),
+            [data.join("file"), data.join("sub")]
+        );
+    }
+}
+
+/// A deny for the entries of a link that names one writable file names no
+/// path at all.
+#[test]
+fn a_deny_for_the_entries_of_a_link_to_a_file_names_nothing() {
+    let (_dir, root) = root();
+    let file = root.join("file");
+    fs::write(&file, b"").expect("a file");
+    symlink(&file, root.join("alias")).expect("a link to it");
+    let modify = [
+        exact(&file),
+        deny(&format!("{}/*", root.join("alias").display())),
+    ];
+
+    let rules = Rules::expand(&modify, None).expect("expand");
+    let mut plan = Plan::render_only();
+
+    mount_all(&mut plan, &rules);
 }
 
 #[test]
@@ -2165,7 +2348,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
     fs::create_dir_all(&state).expect("state");
     symlink(&host, &link).expect("host link");
     let pairs = [(link, PathBuf::from("/view"))];
-    let mut readonly = Plan::empty_root(Wrapper::Host, false);
+    let mut readonly = Plan::empty_root(Wrapper::Host, Network::None);
     let before = readonly.args().len();
     readonly.alias(&pairs).expect("alias");
     assert_eq!(
@@ -2181,7 +2364,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
     };
     let masked = readonly.mask(&mask, &Mounts::parse(b""));
     assert!(matches!(masked, Err(Error::Mask { .. })), "{masked:?}");
-    let hidden = readonly.hide(std::slice::from_ref(&state), &[], &Mounts::parse(b""));
+    let hidden = readonly.hide(std::slice::from_ref(&state), &Mounts::parse(b""));
     assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
 
     let (mut plan, _) = mounted(
@@ -2200,7 +2383,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
             "/view",
             "--bind",
             &exact(&host),
-            "/view/",
+            "/view",
             "--ro-bind",
             &exact(&state),
             "/view/state",
@@ -2211,7 +2394,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
     assert!(plan.args().ends_with(&[
         "--ro-bind".into(),
         exact(&host.join("state")),
-        "/readonly/".into()
+        "/readonly".into()
     ]));
 }
 
@@ -2238,12 +2421,13 @@ fn rules_cover_an_earlier_writable_identity_bind() {
             let refusal = plan.rules(&rules, Unmountable::Refuse);
             assert!(matches!(refusal, Err(Error::Deny { .. })), "{refusal:?}");
             assert_eq!(plan.args(), before);
-            plan.rules(&rules, Unmountable::Defer).expect("guarded");
+            let unmounted = plan.rules(&rules, Unmountable::Defer).expect("guarded");
+            assert_eq!(unmounted.denies.len(), 1, "{unmounted:?}");
             assert_eq!(plan.args(), before);
         }
         let modify = [deny(&exact(&key))];
         let rules = Rules::expand(&modify, None).expect("rules");
-        plan.rules(&rules, Unmountable::Refuse).expect("mounted");
+        mount_all(&mut plan, &rules);
         assert!(plan.args().ends_with(&[
             "--bind".into(),
             exact(&parent),
@@ -2330,9 +2514,7 @@ fn a_deny_parent_covered_by_a_broader_bind_is_reanchored() {
     from_raw.raw(["--bind".to_owned(), exact(&parent), exact(&parent)]);
     let modify = [subtree(&workspace), deny(&exact(&key))];
     let rules = Rules::expand(&modify, None).expect("expand the rules");
-    from_raw
-        .rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut from_raw, &rules);
 
     let (workspace, parent, key) = (exact(&workspace), exact(&parent), exact(&key));
     let expected = [
@@ -2351,4 +2533,78 @@ fn a_deny_parent_covered_by_a_broader_bind_is_reanchored() {
     ];
     assert_eq!(added(&from_rules), expected);
     assert_eq!(added(&from_raw), expected);
+}
+
+/// Put `pointer` at `path`, where `text` would be a good pointer.
+fn write_pointer(path: &Path, pointer: Pointer, text: &str) {
+    match pointer {
+        Pointer::Link => {
+            let target = path.with_extension("real");
+            fs::write(&target, text).expect("the linked pointer");
+            symlink(&target, path).expect("the link");
+        }
+        Pointer::NotAFile if path.ends_with("commondir") => {
+            fs::create_dir(path).expect("a directory for a pointer");
+        }
+        Pointer::NotAFile => {
+            let made = Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .expect("run mkfifo");
+            assert!(made.success(), "mkfifo: {made}");
+        }
+        Pointer::TooLarge => {
+            let padded = format!("{text}{}", " ".repeat(8 * 1024));
+            fs::write(path, padded).expect("the large pointer");
+        }
+    }
+}
+
+#[test]
+fn a_git_pointer_that_is_not_a_small_regular_file_is_refused() {
+    for name in [".git", "commondir"] {
+        for pointer in [Pointer::Link, Pointer::NotAFile, Pointer::TooLarge] {
+            let (_dir, root) = root();
+            let (worktree, metadata) = (root.join("worktree"), root.join("metadata"));
+            fs::create_dir(&worktree).expect("the worktree");
+            fs::create_dir(&metadata).expect("the Git directory");
+            let path = if name == ".git" {
+                write_pointer(&worktree.join(name), pointer, "gitdir: ../metadata\n");
+                worktree.join(name)
+            } else {
+                fs::write(worktree.join(".git"), "gitdir: ../metadata\n").expect("the pointer");
+                write_pointer(&metadata.join(name), pointer, ".\n");
+                metadata.join(name)
+            };
+            let mut plan = Plan::render_only();
+
+            let refused = plan.git_metadata(&worktree);
+
+            assert!(
+                matches!(&refused, Err(Error::Io { path: at, .. }) if *at == path),
+                "{name} {pointer:?}: {refused:?}"
+            );
+            assert_eq!(plan.args(), START, "{name} {pointer:?}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_git_directory_under_tmp_without_head_is_refused() {
+    let dir = tempfile::tempdir_in("/tmp").expect("a root under /tmp");
+    let root = dir.path().canonicalize().expect("resolve the root");
+    let (worktree, metadata) = (root.join("worktree"), root.join("metadata"));
+    fs::create_dir(&worktree).expect("the worktree");
+    fs::create_dir(&metadata).expect("a directory without HEAD");
+    fs::write(worktree.join(".git"), "gitdir: ../metadata\n").expect("the pointer");
+    let mut plan = Plan::render_only();
+
+    let refused = plan.git_metadata(&worktree);
+
+    assert!(
+        matches!(&refused, Err(Error::Git { path, .. }) if *path == metadata),
+        "{refused:?}"
+    );
+    assert_eq!(plan.args(), START);
 }

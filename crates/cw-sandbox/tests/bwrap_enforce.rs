@@ -23,7 +23,7 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
-    Authority, Mask, Mounts, Plan, Probe, Rules, Unmountable, Wrapper, probe, probe_as,
+    Authority, Mask, Mounts, Network, Plan, Probe, Rules, Unmountable, Wrapper, probe, probe_as,
 };
 use cw_sandbox::fd::Inherited;
 use cw_supervise::{Cap, End, Run};
@@ -102,12 +102,20 @@ fn deny(rule: &str) -> String {
     format!("!{rule}")
 }
 
+/// Mount `rules` onto `plan`, with nothing left unmounted.
+fn mount_all(plan: &mut Plan, rules: &Rules<'_>) {
+    let unmounted = plan
+        .rules(rules, Unmountable::Refuse)
+        .expect("mount the rules");
+    assert!(unmounted.grants.is_empty(), "{unmounted:?}");
+    assert!(unmounted.denies.is_empty(), "{unmounted:?}");
+}
+
 /// The host read-only, with the rule clause applied.
 fn host_with_rules(wrapper: Wrapper, modify: &[String]) -> Plan {
     let rules = Rules::expand(modify, None).expect("expand the rules");
     let mut plan = Plan::host_readonly(wrapper).expect("the host view");
-    plan.rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut plan, &rules);
     plan
 }
 
@@ -169,10 +177,7 @@ fn the_probe_finds_a_wrapper_that_confines_a_child() {
     };
 
     assert_eq!(*wrapper, Wrapper::Host);
-    assert_eq!(
-        wrapper.verified().expect("the host wrapper"),
-        Path::new("/usr/bin/bwrap")
-    );
+    assert_eq!(wrapper.path(), Path::new("/usr/bin/bwrap"));
     let version = version.as_deref().expect("a version");
     assert!(
         version.starts_with(|first: char| first.is_ascii_digit()),
@@ -327,7 +332,7 @@ fn a_directory_above_a_deny_cannot_be_renamed_aside() {
     plan.raw(["--bind".to_owned(), exact(&workspace), exact(&workspace)]);
     let modify = [deny(&exact(&key))];
     let rules = Rules::expand(&modify, None).expect("expand");
-    plan.rules(&rules, Unmountable::Refuse).expect("mount");
+    mount_all(&mut plan, &rules);
 
     let ran = run(
         &plan,
@@ -421,9 +426,7 @@ fn a_deny_parent_covered_by_a_broader_bind_cannot_be_renamed_aside() {
     from_raw.raw(["--bind".to_owned(), exact(&parent), exact(&parent)]);
     let modify = [subtree(&workspace), deny(&exact(&key))];
     let rules = Rules::expand(&modify, None).expect("expand the rules");
-    from_raw
-        .rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut from_raw, &rules);
 
     for (case, plan) in [("narrow positive rule", from_rules), ("raw bind", from_raw)] {
         let ran = run(
@@ -473,9 +476,7 @@ try planted sh -c 'mkdir "$1/workspace" && printf x > "$1/workspace/key"' sh "$R
     restored
         .restore_scratch(&rules)
         .expect("restore the parents");
-    restored
-        .rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut restored, &rules);
     let ran = run(&restored, script, &[("ROOT", &root)]);
     assert_eq!(
         results(&ran),
@@ -487,8 +488,7 @@ try planted sh -c 'mkdir "$1/workspace" && printf x > "$1/workspace/key"' sh "$R
     // The same rules without the restore: the parent moves, and a file is
     // planted where the denied one was.
     let mut bare = Plan::host_readonly(wrapper).expect("the host view");
-    bare.rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut bare, &rules);
     let ran = run(&bare, script, &[("ROOT", &root)]);
     assert_eq!(
         results(&ran),
@@ -566,8 +566,7 @@ fn a_hidden_directory_is_empty_and_what_is_written_there_stays_inside() {
     fs::write(&token, b"secret\n").expect("the hidden file");
     let mut plan = Plan::host_readonly(wrapper).expect("the host view");
     plan.hide(
-        std::slice::from_ref(&cache),
-        std::slice::from_ref(&token),
+        &[cache.clone(), token.clone()],
         &Mounts::host().expect("the mount table"),
     )
     .expect("hide");
@@ -646,17 +645,13 @@ fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
     fs::create_dir_all(&inner).expect("the hidden directories");
     fs::write(&token, b"secret\n").expect("a hidden file");
 
-    for directories in [
-        [config.clone(), inner.clone()],
-        [inner.clone(), config.clone()],
+    for paths in [
+        [config.clone(), inner.clone(), token.clone()],
+        [token.clone(), inner.clone(), config.clone()],
     ] {
         let mut plan = Plan::host_readonly(wrapper.clone()).expect("the host view");
-        plan.hide(
-            &directories,
-            std::slice::from_ref(&token),
-            &Mounts::host().expect("the mount table"),
-        )
-        .expect("hide");
+        plan.hide(&paths, &Mounts::host().expect("the mount table"))
+            .expect("hide");
 
         let ran = run(
             &plan,
@@ -664,12 +659,7 @@ fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
             &[("CONFIG", &config)],
         );
 
-        assert_eq!(
-            results(&ran),
-            ["entries=0"],
-            "{directories:?}: {}",
-            ran.stderr
-        );
+        assert_eq!(results(&ran), ["entries=0"], "{paths:?}: {}", ran.stderr);
     }
 }
 
@@ -696,7 +686,7 @@ fn an_inherited_descriptor_does_not_replace_a_mount_source() {
     .expect("bind by descriptor");
     let number = plan.evidence()[0].source_fd;
     plan.inherit(&[Inherited {
-        source: credential.as_raw_fd(),
+        source: Arc::new(credential),
         target: number,
     }]);
     fs::rename(&workspace, &original).expect("move the workspace aside");
@@ -731,7 +721,7 @@ fn a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere() {
 
     if let Some(home) = std::env::var_os(INNER) {
         let mounts = Mounts::host().expect("the mount table");
-        let hidden = Plan::render_only().hide(&[PathBuf::from(home)], &[], &mounts);
+        let hidden = Plan::render_only().hide(&[PathBuf::from(home)], &mounts);
         assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
         writeln!(io::stdout(), "inner=refused").expect("report the answer");
         return;
@@ -767,9 +757,9 @@ fn a_real_mount_of_one_file_is_checked_elsewhere() {
     if let Some(home) = std::env::var_os(INNER) {
         let home = PathBuf::from(home);
         let mounts = Mounts::host().expect("the mount table");
-        let file = Plan::render_only().hide(&[], &[home.join("file")], &mounts);
+        let file = Plan::render_only().hide(&[home.join("file")], &mounts);
         assert!(matches!(file, Err(Error::Mask { .. })), "{file:?}");
-        let directory = Plan::render_only().hide(&[home], &[], &mounts);
+        let directory = Plan::render_only().hide(&[home], &mounts);
         assert!(
             matches!(directory, Err(Error::Mask { .. })),
             "{directory:?}"
@@ -959,14 +949,14 @@ fn an_empty_root_holds_only_the_runtime_and_no_network() {
     ]
     .map(PathBuf::from)
     .into();
-    let build = |share_net| {
-        let mut plan = Plan::empty_root(wrapper.clone(), share_net);
+    let build = |network| {
+        let mut plan = Plan::empty_root(wrapper.clone(), network);
         plan.runtime(&runtime, &[], &[]).expect("the runtime table");
         plan
     };
 
     let ran = run(
-        &build(false),
+        &build(Network::None),
         &format!("try etc test -e /etc\ntry home test -e /home\ntry usr test -d /usr\n{LINKS}"),
         &[],
     );
@@ -982,7 +972,7 @@ fn an_empty_root_holds_only_the_runtime_and_no_network() {
         .lines()
         .filter(|line| line.contains(':'))
         .count();
-    let ran = run(&build(true), LINKS, &[]);
+    let ran = run(&build(Network::Host), LINKS, &[]);
     assert_eq!(results(&ran), [format!("links={host}")], "{}", ran.stderr);
 }
 
@@ -1036,4 +1026,93 @@ try direct put "$WORKSPACE/.state/new"
         ran.stderr
     );
     assert!(workspace.join("allowed").exists() && !state.join("new").exists());
+}
+
+/// Take a write record lock on all of `file` for this process.
+fn lock_record(file: &fs::File) {
+    let lock = write_lock();
+    // SAFETY: `file` is open for the call and `lock` is a valid `flock`.
+    let taken = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &raw const lock) };
+    assert_eq!(taken, 0, "{}", io::Error::last_os_error());
+}
+
+/// A write lock over a whole file, as `fcntl` takes it.
+fn write_lock() -> libc::flock {
+    // SAFETY: an all-zero `flock` is a valid value: from offset 0, any length.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK.try_into().expect("the lock type");
+    lock.l_whence = libc::SEEK_SET.try_into().expect("the origin");
+    lock
+}
+
+/// Whether a second process finds `file` locked. A record lock belongs to
+/// the process that took it, so only another one can see it.
+fn another_process_finds_a_lock(file: &fs::File) -> bool {
+    let mut lock = write_lock();
+    // SAFETY: the child calls only `fcntl` and `_exit`, which are
+    // async-signal-safe.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "{}", io::Error::last_os_error());
+    if child == 0 {
+        // SAFETY: as above; `file` is open in the child and `lock` is valid.
+        unsafe {
+            let asked = libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock);
+            let held = i32::from(lock.l_type) != libc::F_UNLCK;
+            libc::_exit(if asked != 0 { 2 } else { i32::from(held) });
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `child` is this process's child and `status` a valid out pointer.
+    let waited = unsafe { libc::waitpid(child, &raw mut status, 0) };
+    assert_eq!(waited, child, "{}", io::Error::last_os_error());
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) < 2);
+    libc::WEXITSTATUS(status) == 1
+}
+
+/// A plan that binds one file twice opens a second descriptor for it, and
+/// dropping the plan leaves the caller's record lock in place. So does the
+/// copy made for a source on an inherited number, at launch.
+#[test]
+fn a_plans_own_descriptors_release_no_record_lock() {
+    let Some(wrapper) = wrapper_or_skip("a_plans_own_descriptors_release_no_record_lock") else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (file, seen) = (root.join("locked"), root.join("seen"));
+    fs::write(&file, b"x").expect("the file");
+    fs::write(&seen, b"").expect("the second destination");
+    let opened = Arc::new(
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&file)
+            .expect("open the file"),
+    );
+    lock_record(&opened);
+    assert!(another_process_finds_a_lock(&opened), "the lock is taken");
+
+    for inherited in [false, true] {
+        let mut plan = Plan::empty_root(wrapper.clone(), Network::Host);
+        let (text, elsewhere) = (exact(&file), exact(&seen));
+        plan.raw(["--bind", &text, &text, "--ro-bind", &text, &elsewhere]);
+        plan.bind_by_descriptor(vec![Authority {
+            destination: file.clone(),
+            source: opened.clone(),
+        }])
+        .expect("bind by descriptor");
+        if inherited {
+            // A target above the source's number, so the plan copies it.
+            plan.inherit(&[Inherited {
+                source: opened.clone(),
+                target: opened.as_raw_fd() + 100,
+            }]);
+        }
+        let command = plan.confine("/bin/true", [""; 0]).expect("the command");
+        drop((plan, command));
+
+        assert!(
+            another_process_finds_a_lock(&opened),
+            "inherited: {inherited}"
+        );
+    }
 }

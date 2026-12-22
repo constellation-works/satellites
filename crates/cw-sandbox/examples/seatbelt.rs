@@ -67,8 +67,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 4. Ask whether a child can be confined here before building on it.
-    if !probe().available() {
-        println!("not run: {:?}", probe());
+    let found = probe();
+    if !found.available() {
+        println!("not run: {found:?}");
         return Ok(());
     }
     // 5. The command is the wrapper, with an empty environment.

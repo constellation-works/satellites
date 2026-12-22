@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::filter::{allow_filter, deny_filter, escape, physical_text, text};
-use super::pin::pins;
+use super::pin::{holder_pins, pins};
 use super::probe::wrapper;
 use crate::error::Result;
 use crate::rule::WriteScope;
@@ -19,8 +19,20 @@ pub enum Network {
     /// Only endpoints on the loopback interface, and Unix sockets the
     /// profile has not masked.
     Loopback,
-    /// Whatever the profile already allows: nothing is added.
-    Any,
+}
+
+/// What [`Profile::read_boundary`] denies and what it re-allows.
+///
+/// The three lists have one type and opposite meanings, so each is named
+/// where it is filled, and there is no default to leave one out by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadBoundary<'a> {
+    /// The directories the child must not read beneath.
+    pub denied_subpaths: &'a [PathBuf],
+    /// The directories readable again, with everything beneath them.
+    pub readable_subpaths: &'a [PathBuf],
+    /// The single files readable again.
+    pub readable_files: &'a [PathBuf],
 }
 
 /// A Seatbelt profile being written.
@@ -74,7 +86,8 @@ impl Profile {
     }
 
     /// A profile with nothing in it, for a caller that writes its own
-    /// start with [`Self::raw`]. It is not a valid profile until then.
+    /// start with [`Self::raw`]. It denies nothing until the caller has
+    /// written that start, and it is not a valid profile until then.
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -82,7 +95,9 @@ impl Profile {
         }
     }
 
-    /// The profile as written so far.
+    /// The profile as written so far, for reading and comparing. Handing
+    /// this text to `sandbox-exec` by hand loses what [`Self::confine`]
+    /// does: the check of the wrapper and the empty environment.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -129,7 +144,8 @@ impl Profile {
     }
 
     /// Append `text` as it is. A line the caller writes is the caller's:
-    /// the crate neither checks nor escapes it.
+    /// the crate neither checks nor escapes it. SBPL takes the last clause
+    /// that matches, so a line written here can undo an earlier deny.
     pub fn raw(&mut self, text: &str) {
         self.text.push_str(text);
     }
@@ -242,6 +258,9 @@ impl Profile {
 
     /// Append the network clause.
     ///
+    /// A caller that wants nothing added, leaving the network to what the
+    /// profile already allows, does not call this.
+    ///
     /// [`Network::Loopback`] denies the network and re-allows loopback
     /// addresses and Unix sockets. Every `(deny network-outbound ...)`
     /// clause already in the profile, as [`Self::mask_subpaths`] writes
@@ -254,7 +273,6 @@ impl Profile {
     /// form goes after this call.
     pub fn network(&mut self, network: Network) {
         match network {
-            Network::Any => {}
             Network::None => self.text.push_str("(deny network*)\n"),
             Network::Loopback => {
                 let socket_denies: Vec<String> = clauses(&self.text)
@@ -280,7 +298,9 @@ impl Profile {
 
     /// Deny every read, every write and every outbound Unix-socket
     /// connection beneath each of `subpaths`. Placed last, the denial is
-    /// final: no earlier grant reaches back into these trees.
+    /// final: no earlier grant reaches back into these trees. Each
+    /// directory that exists above one gets a write deny on itself alone,
+    /// so the tree stays where its mask is.
     ///
     /// # Errors
     ///
@@ -288,9 +308,13 @@ impl Profile {
     /// [`Error::NotText`](crate::Error::NotText). Nothing is appended on an
     /// error.
     pub fn mask_subpaths(&mut self, subpaths: &[PathBuf]) -> Result<()> {
-        let mut clauses = String::new();
-        for path in subpaths {
-            let path = escape(&physical_text("masked directory", path)?);
+        let masked: Vec<String> = subpaths
+            .iter()
+            .map(|path| physical_text("masked directory", path))
+            .collect::<Result<_>>()?;
+        let mut clauses = holder_pins(&masked)?;
+        for path in &masked {
+            let path = escape(path);
             clauses.push_str(&format!(
                 "(deny file-read* file-write* (subpath \"{path}\"))\n\
                  (deny network-outbound (remote unix-socket (subpath \"{path}\")))\n"
@@ -302,26 +326,30 @@ impl Profile {
 
     /// Deny every read and write of exactly each of `files`. A file that
     /// does not exist yet is denied all the same, so one created during the
-    /// run stays hidden.
+    /// run stays hidden. The directories above it are held as for
+    /// [`Self::mask_subpaths`].
     ///
     /// # Errors
     ///
     /// As [`Self::mask_subpaths`].
     pub fn mask_files(&mut self, files: &[PathBuf]) -> Result<()> {
-        let mut clauses = String::new();
-        for path in files {
+        let masked: Vec<String> = files
+            .iter()
+            .map(|path| physical_text("masked file", path))
+            .collect::<Result<_>>()?;
+        let mut clauses = holder_pins(&masked)?;
+        for path in &masked {
             clauses.push_str(&format!(
                 "(deny file-read* file-write* (literal \"{}\"))\n",
-                escape(&physical_text("masked file", path)?)
+                escape(path)
             ));
         }
         self.text.push_str(&clauses);
         Ok(())
     }
 
-    /// Deny reads beneath each of `denied_subpaths`, then re-allow the
-    /// trees in `readable_subpaths` and the single files in
-    /// `readable_files`.
+    /// Deny reads beneath each of the boundary's denied directories, then
+    /// re-allow its readable directories and files.
     ///
     /// A re-allowed path inside a denied tree is reached through
     /// directories that stay denied. Each of those gets a metadata read on
@@ -337,27 +365,20 @@ impl Profile {
     /// else beneath a denied tree, a re-allowed file included, can be
     /// written where a write rule allows and not removed or renamed.
     ///
-    /// The hold covers a denied tree and what is beneath it, not what is
-    /// above it. A denied tree under a writable directory moves when that
-    /// directory is renamed: pin it with [`Self::pin_denied_ancestors`],
-    /// given a deny rule for the tree.
+    /// The directories above a denied tree are held as for
+    /// [`Self::mask_subpaths`].
     ///
     /// # Errors
     ///
     /// As [`Self::mask_subpaths`].
-    pub fn read_boundary(
-        &mut self,
-        denied_subpaths: &[PathBuf],
-        readable_subpaths: &[PathBuf],
-        readable_files: &[PathBuf],
-    ) -> Result<()> {
+    pub fn read_boundary(&mut self, boundary: ReadBoundary<'_>) -> Result<()> {
         let resolve = |what, paths: &[PathBuf]| -> Result<Vec<String>> {
             paths.iter().map(|path| physical_text(what, path)).collect()
         };
-        let denied = resolve("denied directory", denied_subpaths)?;
-        let trees = resolve("readable directory", readable_subpaths)?;
-        let leaves = resolve("readable file", readable_files)?;
-        let mut clauses = String::new();
+        let denied = resolve("denied directory", boundary.denied_subpaths)?;
+        let trees = resolve("readable directory", boundary.readable_subpaths)?;
+        let leaves = resolve("readable file", boundary.readable_files)?;
+        let mut clauses = holder_pins(&denied)?;
         for path in &denied {
             let filter = format!("(subpath \"{}\")", escape(path));
             let kept: String = trees

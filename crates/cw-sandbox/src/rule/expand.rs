@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 
 use super::glob::{self, Glob};
 use crate::error::{Error, Result};
+use crate::path::below;
 
 /// The existing paths each rule matches, keyed by the rule as it was given.
 pub type Matches<'a> = BTreeMap<&'a str, BTreeSet<Match>>;
 
 /// One existing path a rule matches.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub struct Match {
     /// The directory entry that matched, as the walk found it.
     pub entry: PathBuf,
@@ -114,7 +116,7 @@ pub fn expand_each<'a>(rules: impl IntoIterator<Item = &'a str>) -> Result<Match
             // Canonicalize a candidate at most once, however many rules it hits.
             let mut canonical: Option<Target> = None;
             for (rule, glob, display_root) in &matchers {
-                if glob.matches_text(&rendered) || glob.matches(&display_root.join(relative)) {
+                if glob.matches_text(&rendered) || glob.matches(&below(display_root, relative)) {
                     let path = match &canonical {
                         Some(path) => path,
                         None => canonical.insert(match_target(&candidate)?),

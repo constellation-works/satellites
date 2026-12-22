@@ -7,17 +7,27 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use super::descriptor::{Authority, Evidence, Source, inherit, prepare, status};
+use super::descriptor::{Authority, Evidence, another, inherit, prepare, status};
 use super::grant::Unsatisfied;
 use super::mask::Mask;
 use super::mount::Mounts;
-use super::rule::{Rules, exact_or_subtree_root, is_exact_or_subtree, overlaps_writable_root};
+use super::rule::{Rules, exact_or_subtree_root};
+use super::unmounted::{Unmounted, UnmountedDeny, unheld};
 use super::wrapper::Wrapper;
 use super::{git, mask, root, text};
 use crate::error::{Error, Result};
-use crate::fd::{self, Inherited};
-use crate::path::physical;
+use crate::fd::{self, Inherited, Source};
+use crate::path::{below, physical};
 use crate::rule::canonical_existing;
+
+/// What a plan that starts from an empty root may reach over the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// The host's network.
+    Host,
+    /// No network: the child's namespace is new and nothing is added to it.
+    None,
+}
 
 /// What the rule clause does with a deny that no mount can hold: one with
 /// a wildcard other than a trailing `/**`, one whose path does not exist
@@ -27,9 +37,12 @@ pub enum Unmountable {
     /// Refuse the plan when such a deny can name a path under a writable
     /// mount. For a caller that checks nothing after the child ends.
     Refuse,
-    /// Mount what exists and go on. For a caller that expands the denies
-    /// again after the child ends and compares the result with
-    /// [`Rules::expansion`], in a tree only this child writes.
+    /// Mount what exists and go on, listing each such deny in
+    /// [`Unmounted::denies`]. For a caller that expands the denies again
+    /// after the child ends and compares the result with
+    /// [`Rules::expansion`], in a tree only this child writes. The
+    /// expansion holds wildcard rules only, so a listed deny with no
+    /// wildcard is one whose own path that caller looks at.
     Defer,
 }
 
@@ -40,9 +53,6 @@ pub enum Unmountable {
 /// The order is the caller's: its own options go between the clauses with
 /// [`Self::raw`]. A clause that returns an error leaves the plan as it
 /// was.
-///
-/// Equality compares the options and the wrapper, not the open mount
-/// sources.
 pub struct Plan {
     wrapper: Wrapper,
     args: Vec<String>,
@@ -86,12 +96,12 @@ impl Plan {
     }
 
     /// Start from an empty root with `/proc` and `/dev` and nothing of the
-    /// host. Every path the child may see is added by a later clause. With
-    /// `share_net` the network is the host's; without it the child has
-    /// none. To seal the root itself, append `--remount-ro /` after the binds.
+    /// host. Every path the child may see is added by a later clause.
+    /// `network` says whether it has the host's network. To seal the root
+    /// itself, append `--remount-ro /` after the binds.
     #[must_use]
-    pub fn empty_root(wrapper: Wrapper, share_net: bool) -> Self {
-        Self::start(wrapper, root::empty_root(share_net), true, 0)
+    pub fn empty_root(wrapper: Wrapper, network: Network) -> Self {
+        Self::start(wrapper, root::empty_root(network), true, 0)
     }
 
     /// [`Self::host_readonly`] with the host's entries left out, so the
@@ -115,7 +125,10 @@ impl Plan {
         }
     }
 
-    /// The options so far, without the wrapper, the `--` and the program.
+    /// The options so far, without the wrapper, the `--` and the program,
+    /// for reading and comparing. Running them by hand loses what
+    /// [`Self::confine`] does: the check of the wrapper, the empty
+    /// environment and the open descriptors the options name.
     #[must_use]
     pub fn args(&self) -> &[String] {
         &self.args
@@ -195,9 +208,7 @@ impl Plan {
             if self.inherited.iter().all(|mapped| mapped.target < number) {
                 continue;
             }
-            let copy = source
-                .as_fd()
-                .try_clone_to_owned()
+            let copy = another(source.as_fd())
                 .map_err(|error| Error::io("retain the mount source", "/proc/self/fd", error))?;
             let copy = fd::clear_of(copy, &self.inherited)?;
             let (old, new) = (number.to_string(), copy.as_raw_fd().to_string());
@@ -217,7 +228,8 @@ impl Plan {
     /// Hand the child `fds` at their fixed numbers as well. Use this and
     /// not [`crate::fd::attach`] on the command: a mount source of the plan
     /// that sits on or below a target is passed to Bubblewrap as a copy
-    /// above every target, so no mapping overwrites it.
+    /// above every target, so no mapping overwrites it. The plan and each
+    /// command it builds hold the sources open.
     ///
     /// `landlock::tcp_connect_only` on the command [`Self::confine`] returns
     /// runs after this mapping. Its ruleset must not sit on an inherited
@@ -309,9 +321,10 @@ impl Plan {
     /// override it.
     ///
     /// A positive rule that is not a narrow re-allow must match a path
-    /// that exists. A narrow re-allow with no path on disk is returned,
-    /// not dropped in silence. A deny mounts only what exists:
-    /// `unmountable` says what happens to the rest. Earlier writable
+    /// that exists. A narrow re-allow with no path on disk is returned in
+    /// [`Unmounted::grants`]. A deny mounts only what exists:
+    /// `unmountable` says whether the rest refuses the plan or is returned
+    /// in [`Unmounted::denies`]. Earlier writable
     /// `--bind PATH PATH` mounts also count when checking overlap and
     /// anchoring the directories above a deny.
     ///
@@ -321,11 +334,7 @@ impl Plan {
     /// [`Error::Deny`] under [`Unmountable::Refuse`]; [`Error::Scope`] for
     /// a scoped rule whose path a link redirects; [`Error::Unresolved`] and
     /// [`Error::NotText`] for a path that cannot be written.
-    pub fn rules(
-        &mut self,
-        rules: &Rules<'_>,
-        unmountable: Unmountable,
-    ) -> Result<Vec<Unsatisfied>> {
+    pub fn rules(&mut self, rules: &Rules<'_>, unmountable: Unmountable) -> Result<Unmounted> {
         self.transact(|plan| {
             let mut mounts = identity_mounts(&plan.args);
             let mut writable = rules.writable_roots.clone();
@@ -344,12 +353,22 @@ impl Plan {
                     mounts.push(("--bind", path));
                 }
             }
-            let mut dropped = Vec::new();
+            let (mut grants, mut denies) = (Vec::new(), Vec::new());
             for (index, rule) in rules.modify.iter().enumerate() {
                 if let Some(denied) = rule.strip_prefix('!') {
                     let paths = rules.mount_paths(denied, false, false)?;
-                    if unmountable == Unmountable::Refuse {
-                        refuse_unmountable(rules, denied, &paths, &writable)?;
+                    let reason = match (unheld(rules, denied, &paths, &writable), unmountable) {
+                        (Ok(reason), _) => reason,
+                        (Err(error), Unmountable::Refuse) => return Err(error),
+                        // What cannot be inspected is not known to be held.
+                        (Err(error), Unmountable::Defer) => Some(with_cause(&error)),
+                    };
+                    if let Some(reason) = reason {
+                        let rule = denied.to_owned();
+                        match unmountable {
+                            Unmountable::Refuse => return Err(Error::Deny { rule, reason }),
+                            Unmountable::Defer => denies.push(UnmountedDeny { rule, reason }),
+                        }
                     }
                     for path in paths {
                         anchor_deny_parents(&mut plan.args, &mut mounts, &path)?;
@@ -357,17 +376,17 @@ impl Plan {
                         mounts.push(("--ro-bind", path));
                     }
                 } else if rules.is_narrow_reallow(index) {
-                    let Some(anchor) = exact_or_subtree_root(rule) else {
+                    let Some(path) = exact_or_subtree_root(rule) else {
                         continue;
                     };
-                    if !rules.list.allows(&anchor) {
+                    if !rules.list.allows(&path) {
                         continue;
                     }
                     let paths = rules.mount_paths(rule, false, true)?;
                     if paths.is_empty() {
-                        dropped.push(Unsatisfied {
+                        grants.push(Unsatisfied {
                             rule: rule.clone(),
-                            anchor,
+                            path,
                             reason: "no path on disk matches the rule, so there is nothing to \
                                      bind and the grant stays under the read-only mount around it"
                                 .to_owned(),
@@ -380,7 +399,7 @@ impl Plan {
                     }
                 }
             }
-            Ok(dropped)
+            Ok(Unmounted { grants, denies })
         })
     }
 
@@ -474,10 +493,8 @@ impl Plan {
             }
             for (host, inside) in pairs {
                 for (option, source) in &mounts {
-                    // Preserve the trailing slash of an exact replay in the
-                    // caller's argument goldens.
                     let (source, destination) = if let Ok(relative) = source.strip_prefix(&host) {
-                        (source.as_path(), inside.join(relative))
+                        (source.as_path(), below(inside, relative))
                     } else if host.starts_with(source) {
                         (host.as_path(), inside.clone())
                     } else {
@@ -498,7 +515,7 @@ impl Plan {
     /// `/dev/null` over each of its files. Placed after every other mount,
     /// so none shows a masked path again. A directory or file beneath a
     /// listed directory is covered by that one's mount and gets none of its
-    /// own.
+    /// own. A file that does not exist is skipped, as [`Mask::files`] says.
     ///
     /// # Errors
     ///
@@ -511,16 +528,16 @@ impl Plan {
         self.transact(|plan| mask::append(&mut plan.args, mask, mounts))
     }
 
-    /// Put an empty private filesystem over each of `directories` and
-    /// `/dev/null` over each of `files`, in path order. Placed last, so
-    /// nothing shows a hidden path again. A path beneath a hidden directory
-    /// is checked like the others and gets no mount of its own, so the
-    /// empty filesystem over that directory does not name it.
+    /// Hide each of `paths` as what it is: an empty private filesystem over
+    /// a directory and `/dev/null` over a file, in path order. Placed last,
+    /// so nothing shows a hidden path again. A path beneath a hidden
+    /// directory is checked like the others and gets no mount of its own,
+    /// so the empty filesystem over that directory does not name it.
     ///
-    /// A path that does not resolve is skipped: there is nothing to hide,
-    /// and a later one is not hidden. A path of `directories` that is not
-    /// a directory is skipped, and a path of `files` that is a directory is
-    /// hidden as one.
+    /// Returns the paths that do not resolve, as given. They are not
+    /// hidden: there is nothing to mount over, and one created later is
+    /// open to the child. A caller that needs such a path hidden creates it
+    /// first, or hides the directory that holds it.
     ///
     /// The host view's own binds on a [`Self::host_readonly`] plan are not
     /// such a grant: hiding a top-level host directory hides the host
@@ -528,30 +545,27 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// [`Error::Mask`] when the plan binds a path onto itself at or inside
-    /// a hidden one, which hiding it would hide as well, or when the child
-    /// would still reach a hidden path through a bind of the plan or
-    /// another mount in `mounts`.
-    pub fn hide(
-        &mut self,
-        directories: &[PathBuf],
-        files: &[PathBuf],
-        mounts: &Mounts,
-    ) -> Result<()> {
-        self.transact(|plan| mask::hide(&mut plan.args, plan.host_end, directories, files, mounts))
+    /// [`Error::Mask`] for a path that is neither a directory nor a regular
+    /// file, when the plan binds a path onto itself at or inside a hidden
+    /// one, which hiding it would hide as well, or when the child would
+    /// still reach a hidden path through a bind of the plan or another
+    /// mount in `mounts`.
+    pub fn hide(&mut self, paths: &[PathBuf], mounts: &Mounts) -> Result<Vec<PathBuf>> {
+        self.transact(|plan| mask::hide(&mut plan.args, plan.host_end, paths, mounts))
     }
 
     /// Mount the open `source` wherever the plan binds a path at
     /// `destination`, in place of that path.
     ///
-    /// Each such bind gets a duplicate of `source`, because Bubblewrap
-    /// uses up a descriptor when it applies the mount. Called after the
+    /// Each such bind gets its own descriptor of the object, opened as
+    /// [`Authority`] describes, because Bubblewrap uses up a descriptor
+    /// when it applies the mount. Called after the
     /// clauses that read pathname binds, which must see the path first.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when `source` cannot be duplicated;
-    /// [`Error::Descriptor`] when a duplicate lands below descriptor 3.
+    /// [`Error::Io`] when another descriptor of `source` cannot be opened;
+    /// [`Error::Descriptor`] when one lands below descriptor 3.
     pub fn hold_at(&mut self, destination: &Path, source: BorrowedFd<'_>) -> Result<()> {
         let destination = text("sandbox mount", destination)?;
         let mut args = self.args.clone();
@@ -563,8 +577,7 @@ impl Plan {
             let Some(option) = descriptor_option(&args[index]) else {
                 continue;
             };
-            let opened = source
-                .try_clone_to_owned()
+            let opened = another(source)
                 .map_err(|error| Error::io("retain the mount source for", destination, error))?;
             let opened = prepare(Arc::new(opened))?;
             args[index] = option.to_owned();
@@ -582,10 +595,14 @@ impl Plan {
     /// The descriptor names the object the caller validated even if its
     /// path is replaced afterwards. Every destination must have such a
     /// bind in the plan: an authority that nothing would use is refused.
-    /// [`Self::evidence`] then lists the descriptor and the object's
-    /// device and inode for each. Supply a distinct descriptor for each
-    /// mount and only one writable bind per destination. Bubblewrap
-    /// consumes each descriptor once and refuses a repeated use.
+    /// Every other bind of that path, at its own place or at another such
+    /// as one [`Self::alias`] wrote, is mounted by descriptor too,
+    /// read-only if it was. [`Self::evidence`] then lists the descriptor and the
+    /// object's device and inode for each authority. Supply a distinct
+    /// descriptor for each authority: Bubblewrap consumes a descriptor
+    /// with the mount that names it, so each further mount gets another of
+    /// the same object. Called after the clauses that read pathname
+    /// binds, which must see the path first.
     ///
     /// # Errors
     ///
@@ -607,16 +624,33 @@ impl Plan {
                 )
             })?;
             let rendered = text("sandbox mount", &grant.destination)?;
+            // [`Self::alias`] writes the source as the filesystem resolves it.
+            let resolved = physical(&grant.destination);
             let mut replaced = false;
+            let mut spent = false;
             for index in 0..args.len().saturating_sub(2) {
-                if args[index] == "--bind"
-                    && args[index + 1] == rendered
-                    && args[index + 2] == rendered
-                {
-                    args[index] = "--bind-fd".to_owned();
-                    args[index + 1] = source_fd.to_string();
-                    replaced = true;
+                if args[index + 1] != rendered && Path::new(&args[index + 1]) != resolved {
+                    continue;
                 }
+                // Every bind of the source, keeping its access. Only the
+                // writable one at its own place is what the authority needs.
+                let Some(option) = descriptor_option(&args[index]) else {
+                    continue;
+                };
+                let own = args[index + 2] == rendered && args[index] == "--bind";
+                args[index] = option.to_owned();
+                if spent {
+                    let again = another(source.as_fd()).map_err(|error| {
+                        Error::io("retain the mount source for", &grant.destination, error)
+                    })?;
+                    let again = prepare(Arc::new(again))?;
+                    args[index + 1] = again.as_fd().as_raw_fd().to_string();
+                    sources.push(again);
+                } else {
+                    args[index + 1] = source_fd.to_string();
+                }
+                spent = true;
+                replaced |= own;
             }
             if !replaced {
                 return Err(Error::NoBind {
@@ -710,14 +744,6 @@ impl fmt::Debug for Plan {
     }
 }
 
-impl PartialEq for Plan {
-    fn eq(&self, other: &Self) -> bool {
-        self.wrapper == other.wrapper && self.args == other.args
-    }
-}
-
-impl Eq for Plan {}
-
 /// Pathname binds onto the same location, in application order. Store the
 /// physical path so an alias and the rules below it use the same spelling.
 fn identity_mounts(args: &[String]) -> Vec<(&'static str, PathBuf)> {
@@ -787,67 +813,16 @@ fn descriptor_option(option: &str) -> Option<&'static str> {
     }
 }
 
-/// Refuse a deny that no mount holds and that nobody checks afterwards.
-fn refuse_unmountable(
-    rules: &Rules<'_>,
-    denied: &str,
-    paths: &[PathBuf],
-    writable: &[PathBuf],
-) -> Result<()> {
-    // Exact and subtree rules bypass wildcard expansion. A dangling link
-    // still has a directory entry even though it has no mount source.
-    if paths.is_empty()
-        && let Some(root) = exact_or_subtree_root(denied)
-    {
-        match root.symlink_metadata() {
-            Ok(metadata) if metadata.is_symlink() => {
-                return Err(Error::Deny {
-                    rule: denied.to_owned(),
-                    reason: format!("it matches dangling link `{}`", root.display()),
-                });
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Error::io("inspect denied path", root, error)),
-        }
-    }
-    // A missing path cannot receive a read-only mount, and a wildcard
-    // names paths that do not exist yet.
-    if (!is_exact_or_subtree(denied) || paths.is_empty())
-        && overlaps_writable_root(denied, writable)
-    {
-        let reason = if paths.is_empty() && is_exact_or_subtree(denied) {
-            "its path does not exist, so nothing can be mounted read-only there, and a \
-             writable mount reaches it"
-        } else {
-            "a mount cannot hold a wildcard for names created later, and a writable mount \
-             reaches it"
-        };
-        return Err(Error::Deny {
-            rule: denied.to_owned(),
-            reason: reason.to_owned(),
-        });
-    }
-    // A dangling match has nothing to mount read-only, and its target can
-    // be created through it.
-    if let Some(dangling) = rules.expanded.get(denied).and_then(|matches| {
-        matches
-            .iter()
-            .find(|entry| entry.target.resolved().is_none())
-    }) {
-        return Err(Error::Deny {
-            rule: denied.to_owned(),
-            reason: format!(
-                "it matches dangling link `{}`, whose target could be created through it",
-                dangling.entry.display()
-            ),
-        });
-    }
-    Ok(())
-}
-
 fn push_mount(args: &mut Vec<String>, option: &str, path: &Path) -> Result<()> {
     let rendered = text("sandbox mount", path)?;
     args.extend([option.to_owned(), rendered.to_owned(), rendered.to_owned()]);
     Ok(())
+}
+
+/// `error`'s sentence, with what the operating system said.
+fn with_cause(error: &Error) -> String {
+    match std::error::Error::source(error) {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    }
 }

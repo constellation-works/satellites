@@ -7,6 +7,7 @@
 //! closed with no reply, so nothing reveals whether the socket belongs to a
 //! live run.
 
+use std::fmt;
 use std::io::{self, Read, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -103,12 +104,9 @@ pub enum Refusal {
 pub trait Handler: Send + Sync {
     /// Perform one authenticated request and return the response body.
     ///
-    /// `peer_pid` is the pid the kernel reported for the caller, checked a
-    /// second time just before this call. `cancelled` turns true when the
-    /// peer closes its end or sends more input, or when the server is
-    /// shutting down. The server puts no time limit on this call: stopping
-    /// is the handler's part.
-    fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8>;
+    /// The server puts no time limit on this call: stopping when
+    /// [`Request::cancelled`] turns true is the handler's part.
+    fn call(&self, request: Request) -> Vec<u8>;
 
     /// The body sent back for one of the two refusals that are answered.
     ///
@@ -123,6 +121,34 @@ pub trait Handler: Send + Sync {
     /// for the caller's log, and the default ignores it.
     fn closed(&self, closed: Closed) {
         let _ = closed;
+    }
+}
+
+/// One authenticated request, as [`Handler::call`] takes it.
+///
+/// Its `Debug` output gives the body's length and none of its bytes: they are
+/// whatever the peer sent.
+#[non_exhaustive]
+#[derive(Clone)]
+pub struct Request {
+    /// The request's bytes, as the peer framed them.
+    pub body: Vec<u8>,
+    /// The pid the kernel reported for the caller, checked a second time
+    /// just before the call.
+    pub peer_pid: u32,
+    /// Turns true when the peer closes its end or sends more input, or when
+    /// the server is shutting down.
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("body_len", &self.body.len())
+            .field("peer_pid", &self.peer_pid)
+            .field("cancelled", &self.cancelled.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
     }
 }
 
@@ -649,7 +675,11 @@ impl Worker {
                 }
             });
             let _finish = Finish(&finished);
-            self.handler.call(body, peer_pid, Arc::clone(&cancelled))
+            self.handler.call(Request {
+                body,
+                peer_pid,
+                cancelled: Arc::clone(&cancelled),
+            })
         })
     }
 

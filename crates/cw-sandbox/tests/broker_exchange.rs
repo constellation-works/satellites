@@ -249,18 +249,6 @@ fn a_full_listener_queue_expires_the_connect_deadline() {
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
 
-/// A server that reads nothing and closes while the request is being sent.
-#[cfg(target_os = "macos")]
-fn closes_mid_request() -> (PathBuf, tempfile::TempDir, thread::JoinHandle<()>) {
-    let (listener, socket, dir) = listener();
-    let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
-        thread::sleep(Duration::from_millis(200));
-        drop(stream);
-    });
-    (socket, dir, server)
-}
-
 /// Darwin refuses a timeout on a socket whose peer has closed. That is the
 /// peer closing, not a bad argument. The close races the client's own setup,
 /// so it is tried many times.
@@ -288,43 +276,4 @@ fn a_peer_that_closes_at_once_is_never_an_invalid_argument() {
         assert!(!bad, "attempt {attempt}: {error:?}");
     }
     server.join().expect("server");
-}
-
-/// On macOS a host that leaves `SIGPIPE` at its default is not killed by a
-/// peer that closes. The exchange runs in a second copy of this test binary,
-/// so the signal's disposition is changed for no other test.
-#[cfg(target_os = "macos")]
-#[test]
-#[expect(
-    unsafe_code,
-    reason = "signal fixture: restores the default disposition the test harness ignores"
-)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "signal fixture: tells the second copy of the binary which part it plays"
-)]
-fn a_peer_that_closes_does_not_signal_the_caller() {
-    const CHILD: &str = "CW_SANDBOX_TEST_SIGPIPE";
-    const NAME: &str = "a_peer_that_closes_does_not_signal_the_caller";
-
-    if std::env::var_os(CHILD).is_some() {
-        // SAFETY: the default disposition installs no handler.
-        unsafe {
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-        }
-        for deadline in [None, Some(Duration::from_secs(10))] {
-            let (socket, _dir, server) = closes_mid_request();
-            exchange(&socket, &vec![b'x'; 4 << 20], timing(deadline)).expect_err("no answer");
-            server.join().expect("server");
-        }
-        return;
-    }
-    let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args(["--exact", NAME])
-        .env(CHILD, "1")
-        .stdout(std::process::Stdio::null())
-        .status()
-        .expect("run the child");
-
-    assert!(status.success(), "{status:?}");
 }

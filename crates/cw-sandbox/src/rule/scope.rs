@@ -19,14 +19,14 @@ pub struct WriteScope<'a> {
 impl WriteScope<'_> {
     /// Whether `rule` is one of the listed rules.
     #[must_use]
-    pub fn lists(&self, rule: &str) -> bool {
+    pub(crate) fn lists(&self, rule: &str) -> bool {
         self.rules.iter().any(|listed| listed == rule)
     }
 
     /// Whether a listed rule's path `entry`, which resolved to `physical`,
     /// kept its place: the two are the same path, under the root.
     #[must_use]
-    pub fn keeps(&self, entry: &Path, physical: &Path) -> bool {
+    pub(crate) fn keeps(&self, entry: &Path, physical: &Path) -> bool {
         entry == physical && physical.starts_with(self.root)
     }
 }

@@ -14,7 +14,6 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::broker::{Kept, RunSocket, Sweep};
-use cw_sandbox::process::start_key;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
@@ -61,8 +60,24 @@ fn empty_parent(root: &tempfile::TempDir) -> PathBuf {
 /// The owner record of this pid with another start time: a process that
 /// has ended, whose pid something else now has.
 fn ended_owner() -> String {
-    let own = start_key(std::process::id()).expect("own start key");
-    format!("{} {}\n", own.pid, own.start + 1)
+    let (pid, start) = own_owner();
+    format!("{pid} {}\n", start + 1)
+}
+
+/// This process's pid and start time, as a run directory of its own records
+/// them.
+fn own_owner() -> (u32, u64) {
+    let root = short_root();
+    let socket = RunSocket::create(&root.path().join("own")).expect("a run socket");
+    let record = fs::read_to_string(socket.dir().join("owner")).expect("owner record");
+    let (pid, start) = record
+        .trim_end()
+        .split_once(' ')
+        .expect("a pid and a start");
+    (
+        pid.parse().expect("a pid"),
+        start.parse().expect("a start time"),
+    )
 }
 
 /// The pid of a process that has exited and been reaped, so the kernel has
@@ -94,10 +109,11 @@ fn a_run_directory_is_private_and_names_its_owner() {
     assert_eq!(mode(socket.dir()), 0o700);
     assert_eq!(socket.path(), socket.dir().join("broker.sock"));
     assert!(!socket.path().exists(), "the socket is bound by the server");
-    let own = start_key(std::process::id()).expect("own start key");
+    let (pid, start) = own_owner();
+    assert_eq!(pid, std::process::id());
     assert_eq!(
         fs::read_to_string(socket.dir().join("owner")).expect("owner record"),
-        format!("{} {}\n", own.pid, own.start)
+        format!("{pid} {start}\n")
     );
 }
 
@@ -269,13 +285,8 @@ fn a_sweep_removes_a_directory_whose_owner_pid_is_gone() {
     let swept = RunSocket::sweep_orphaned(&parent);
 
     assert!(!gone.exists(), "{swept:?}");
-    assert_eq!(
-        swept,
-        Sweep {
-            removed: vec![gone],
-            kept: Vec::new()
-        }
-    );
+    assert_eq!(swept.removed, [gone]);
+    assert_eq!(swept.kept, []);
 }
 
 #[test]
@@ -296,8 +307,8 @@ fn a_sweep_leaves_a_directory_whose_owner_runs_and_does_not_list_it() {
     let root = short_root();
     let parent = root.path().join("broker");
     let live = RunSocket::create(&parent).expect("a live run");
-    let own = start_key(std::process::id()).expect("own start key");
-    let record = format!("{} {}\n", own.pid, own.start);
+    let (pid, start) = own_owner();
+    let record = format!("{pid} {start}\n");
     let other = leftover(&parent, "other", Some(&record));
 
     let swept = RunSocket::sweep_orphaned(&parent);

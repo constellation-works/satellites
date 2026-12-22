@@ -7,12 +7,13 @@
 //! child would still reach the path some other way: through a bind the
 //! plan itself makes, or through another mount the host view carries.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::mount::{Mounts, below};
+use super::mount::Mounts;
 use super::text;
 use crate::error::{Error, Result};
+use crate::path::below;
 use crate::rule::canonical_existing;
 
 /// Paths a confined child must not read or write: directories, each
@@ -20,9 +21,8 @@ use crate::rule::canonical_existing;
 /// replaced by `/dev/null`.
 ///
 /// The stand-in and every directory must exist before the plan is written:
-/// Bubblewrap cannot mount over a path the host view does not hold. A file
-/// that does not exist yet is skipped for the same reason. A Bubblewrap
-/// mount cannot be undone by a process without capabilities, and a nested
+/// Bubblewrap cannot mount over a path the host view does not hold. A
+/// Bubblewrap mount cannot be undone by a process without capabilities, and a nested
 /// user namespace receives it locked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mask {
@@ -30,7 +30,10 @@ pub struct Mask {
     pub sentinel: PathBuf,
     /// The directories hidden from the child.
     pub targets: Vec<PathBuf>,
-    /// The single files hidden from the child.
+    /// The single files hidden from the child. One that does not exist is
+    /// skipped, with no error and no report: nothing is mounted there, and a
+    /// file created at that path later is not hidden. A caller that needs
+    /// it hidden creates it first, or masks the directory that holds it.
     pub files: Vec<PathBuf>,
 }
 
@@ -98,33 +101,34 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
 }
 
 /// Put an empty filesystem over each directory and `/dev/null` over each
-/// file. A path that does not resolve is skipped: what this user cannot
-/// reach, a child running as this user cannot either. A path of
-/// `directories` that is not a directory is skipped, and a path of `files`
-/// that is a directory is hidden as one.
+/// file, and return the paths that do not resolve. Those are skipped: what
+/// this user cannot reach, a child running as this user cannot either.
 pub(super) fn hide(
     out: &mut Vec<String>,
     host_end: usize,
-    directories: &[PathBuf],
-    files: &[PathBuf],
+    paths: &[PathBuf],
     mounts: &Mounts,
-) -> Result<()> {
-    let mut targets = BTreeSet::new();
-    let listed = directories
-        .iter()
-        .map(|path| (path, false))
-        .chain(files.iter().map(|path| (path, true)));
-    for (path, file) in listed {
+) -> Result<Vec<PathBuf>> {
+    let mut skipped = Vec::new();
+    // Whether each path to hide is a directory.
+    let mut targets = BTreeMap::new();
+    for path in paths {
         let Ok(canonical) = path.canonicalize() else {
+            skipped.push(path.clone());
             continue;
         };
-        if canonical.is_dir() || (file && canonical.is_file()) {
-            targets.insert(canonical);
+        let directory = canonical.is_dir();
+        if !directory && !canonical.is_file() {
+            return Err(refused(
+                &canonical,
+                "it is neither a directory nor a regular file",
+            ));
         }
+        targets.insert(canonical, directory);
     }
-    // The set yields a directory before anything beneath it.
+    // The map yields a directory before anything beneath it.
     let mut hidden_dirs: Vec<PathBuf> = Vec::new();
-    for target in targets {
+    for (target, directory) in targets {
         if let Some(granted) = granted_inside(out, host_end, &target) {
             return Err(refused(
                 &target,
@@ -141,14 +145,14 @@ pub(super) fn hide(
             continue;
         }
         let name = text("hidden path", &target)?.to_owned();
-        if target.is_dir() {
+        if directory {
             out.extend(["--tmpfs".to_owned(), name]);
             hidden_dirs.push(target);
         } else {
             out.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), name]);
         }
     }
-    Ok(())
+    Ok(skipped)
 }
 
 /// A bind the plan itself makes from one path to another whose source

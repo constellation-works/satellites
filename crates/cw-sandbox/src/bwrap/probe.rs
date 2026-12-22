@@ -11,7 +11,7 @@ mod linux;
 use std::path::Path;
 
 #[cfg(any(target_os = "linux", test))]
-use super::wrapper::HOST;
+use super::wrapper::WRAPPER;
 use super::wrapper::Wrapper;
 
 /// The wording for a wrapper without descriptor binds.
@@ -22,7 +22,7 @@ pub(super) const NO_DESCRIPTOR_BIND: &str =
 /// Why the host's Bubblewrap was not selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortfall {
-    /// There is no executable file at [`HOST`](super::HOST).
+    /// There is no executable file at [`WRAPPER`](super::WRAPPER).
     Missing,
     /// Its help does not list `--bind-fd` and `--ro-bind-fd`, which mount
     /// an object by its descriptor.
@@ -84,10 +84,10 @@ impl Probe {
 
 /// Try Bubblewrap now, as this user.
 ///
-/// The host's [`HOST`](super::HOST) is selected whenever its help lists both
+/// The host's [`WRAPPER`](super::WRAPPER) is selected whenever its help lists both
 /// descriptor-bind options. Only when it is missing or lacks one is
-/// `candidate` considered, and only if it passes [`Wrapper::verified`] and
-/// lists both itself. The selected wrapper then runs `/bin/true` under
+/// `candidate` considered, and only if it passes the check a candidate
+/// [`Wrapper`] must pass and lists both itself. The selected wrapper then runs `/bin/true` under
 /// [`Plan::host_readonly`](super::Plan::host_readonly)'s start, with an
 /// empty environment, a ten-second deadline and capped output: a wrapper
 /// that is present is not thereby usable, since a host can refuse the user
@@ -111,8 +111,8 @@ pub fn probe(candidate: Option<&Path>) -> Probe {
 ///
 /// The trial drops every supplementary group, then the group, then the
 /// user, in the child and before the wrapper runs, so membership inherited
-/// from root cannot make the answer yes. `uid` and `gid` must come from a
-/// source the caller trusts.
+/// from root cannot make the answer yes. The arguments are `uid` first,
+/// then `gid`, both from a source the caller trusts.
 #[must_use]
 pub fn probe_as(candidate: Option<&Path>, uid: u32, gid: u32) -> Probe {
     #[cfg(target_os = "linux")]
@@ -142,7 +142,7 @@ pub(super) fn select(
         Some(Ok(true)) => return Ok(Wrapper::Host),
         Some(Ok(false)) => (
             Shortfall::NoDescriptorBind,
-            format!("Bubblewrap at {HOST} {NO_DESCRIPTOR_BIND}"),
+            format!("Bubblewrap at {WRAPPER} {NO_DESCRIPTOR_BIND}"),
         ),
         Some(Err(detail)) => {
             return Err(Probe::Failed {
@@ -152,7 +152,7 @@ pub(super) fn select(
         }
         None => (
             Shortfall::Missing,
-            format!("trusted Bubblewrap is not available at {HOST}"),
+            format!("trusted Bubblewrap is not available at {WRAPPER}"),
         ),
     };
     let unselected = |detail: String| Probe::Unselected {

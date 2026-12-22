@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::path::{keeps_place, physical};
+use crate::path::{below, keeps_place, physical};
 use crate::rule::{
     Glob, List, Matches, WriteScope, canonical_existing, expand_each, static_prefix,
 };
@@ -238,7 +238,7 @@ pub(super) fn overlaps_writable_root(rule: &str, roots: &[PathBuf]) -> bool {
                     || (prefix != literal
                         && root
                             .strip_prefix(&prefix)
-                            .is_ok_and(|suffix| glob.matches(&literal.join(suffix))))
+                            .is_ok_and(|suffix| glob.matches(&below(&literal, suffix))))
             });
         }
         true

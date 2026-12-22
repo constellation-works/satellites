@@ -11,7 +11,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::filter::{glob_deny_matcher, rule_anchor};
+use super::filter::{escape, glob_deny_matcher, rule_anchor, text};
 use crate::error::{Error, Result, absolute};
 use crate::path::physical;
 
@@ -52,8 +52,9 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         .collect::<Result<_>>()?;
     // Resolved like every other path of the profile. The entries they are
     // compared with are physical, so a root spelled through a link would
-    // match nothing and its pins would be dropped without a word.
-    let scratch_roots: Vec<PathBuf> = scratch_roots
+    // match nothing and its pins would be dropped without a word. A set,
+    // since two spellings of one root resolve to one directory.
+    let scratch_roots: BTreeSet<PathBuf> = scratch_roots
         .iter()
         .map(|root| absolute("scratch root", root).map(|()| physical(root)))
         .collect::<Result<_>>()?;
@@ -93,14 +94,14 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         };
         // Only a match under a writable directory can be moved, so search
         // the glob's root when it is writable and otherwise only the
-        // positive `modify` roots beneath it. Scratch roots beneath it are
-        // not searched.
-        let search_roots: Vec<PathBuf> = if is_writable(&root) {
-            vec![root.clone()]
+        // positive `modify` roots and the scratch roots at or beneath it.
+        let search_roots: BTreeSet<PathBuf> = if is_writable(&root) {
+            std::iter::once(root.clone()).collect()
         } else {
             writable
                 .iter()
                 .map(|(writable_root, _)| writable_root)
+                .chain(&scratch_roots)
                 .filter(|writable_root| writable_root.starts_with(&root))
                 .cloned()
                 .collect()
@@ -144,6 +145,29 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         }
     }
     Ok(found)
+}
+
+/// The write denies that hold each existing directory above `paths`, which
+/// are physical, so that each keeps the name its clause is written for.
+///
+/// A mask or a read boundary is not told what the profile grants, so every
+/// ancestor but the filesystem root is pinned, writable or not: the clause
+/// changes nothing for one that nothing grants. It covers the directory
+/// entry itself, and names beneath it keep the answer of their own rules.
+pub(super) fn holder_pins(paths: &[String]) -> Result<String> {
+    let holders: BTreeSet<&Path> = paths
+        .iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .filter(|entry| entry.parent().is_some() && entry.symlink_metadata().is_ok())
+        .collect();
+    let mut clauses = String::new();
+    for holder in holders {
+        clauses.push_str(&format!(
+            "(deny file-write* (literal \"{}\"))\n",
+            escape(text("pinned directory", holder)?)
+        ));
+    }
+    Ok(clauses)
 }
 
 /// Append every existing entry strictly beneath `dir`. Links are not

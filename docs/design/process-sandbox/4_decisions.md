@@ -2,7 +2,7 @@
 title: cw-sandbox — Decisions
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-19
+updated_date: 2026-12-22
 status: Accepted
 feature: process-sandbox
 doc_role: decisions
@@ -163,7 +163,7 @@ Cost: a grammar change must be made twice, in two repositories, and the parity t
 
 ### Context
 
-On macOS, `cw_sandbox::seatbelt::probe_fresh` first calls `sandbox_check` on the calling process and then runs `/usr/bin/sandbox-exec -p "(version 1) (allow default)" /usr/bin/true` under `cw-supervise`. Every other outcome is classified from structured data: a missing wrapper (`Probe::Absent`), `status.success()` (`Probe::Applied`), or supervisor errors (`End::TimedOut`, `End::OutputLimit`, `End::Interrupted`, or spawn error -> `Probe::Failed`).
+On macOS, `cw_sandbox::seatbelt::probe` first calls `sandbox_check` on the calling process and then runs `/usr/bin/sandbox-exec -p "(version 1) (allow default)" /usr/bin/true` under `cw-supervise`. Every other outcome is classified from structured data: a missing wrapper (`Probe::Absent`), `status.success()` (`Probe::Applied`), or supervisor errors (`End::TimedOut`, `End::OutputLimit`, `End::Interrupted`, or spawn error -> `Probe::Failed`).
 
 For a non-zero exit of `/usr/bin/sandbox-exec`, the wrapper exposes no dedicated exit code or structured errno channel that uniquely identifies a `sandbox_apply` kernel refusal. Exit `71` is BSD `EX_OSERR`, a general system-error status; `crates/cw-sandbox/src/seatbelt/tests/probe.rs` documents that exit `71` without the `sandbox_apply` diagnostic (for example `"invalid profile"` or empty stderr) classifies as `Probe::Failed`, not `Probe::Refused`.
 

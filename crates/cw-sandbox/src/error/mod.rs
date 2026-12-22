@@ -64,6 +64,16 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// A grant lets the child write, and the ruleset's scope does not
+    /// confine writes. Such a ruleset would leave every path writable.
+    #[error(
+        "landlock grant `{}` allows writes and the scope does not confine them",
+        path.display()
+    )]
+    UnconfinedWrite {
+        /// The path of the grant.
+        path: PathBuf,
+    },
     /// The kernel's Landlock cannot hold a right the caller asked for. No
     /// weaker ruleset is built in its place.
     #[error(
@@ -98,7 +108,7 @@ pub enum Error {
     /// A path that had to exist did not resolve to a physical location.
     #[error("{what} `{}` must exist and resolve canonically", path.display())]
     Unresolved {
-        /// What the path is: "glob search root" or "glob match".
+        /// What the path is, such as "glob search root" or "carved grant".
         what: &'static str,
         /// The path.
         path: PathBuf,
@@ -306,11 +316,11 @@ pub enum Error {
         /// The path that was opened.
         path: PathBuf,
     },
-    /// The anchor of a narrow write grant cannot be used or created.
-    #[error("write grant anchor `{}` (rule `{rule}`) {reason}", anchor.display())]
-    WriteAnchor {
+    /// The path of a narrow write grant cannot be used or created.
+    #[error("write grant path `{}` (rule `{rule}`) {reason}", path.display())]
+    WritePath {
         /// The path that must exist for the rule to become a mount.
-        anchor: PathBuf,
+        path: PathBuf,
         /// The rule that grants it.
         rule: String,
         /// What is wrong with it.
@@ -360,7 +370,8 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Io { .. } | Self::Kernel { .. } | Self::AddRule { .. } => Kind::Io,
-            Self::Unsupported { .. }
+            Self::UnconfinedWrite { .. }
+            | Self::Unsupported { .. }
             | Self::Glob { .. }
             | Self::NoAncestor { .. }
             | Self::Unresolved { .. }
@@ -385,7 +396,7 @@ impl Error {
             | Self::Descriptor { .. }
             | Self::NoBind { .. }
             | Self::Changed { .. }
-            | Self::WriteAnchor { .. }
+            | Self::WritePath { .. }
             | Self::NotLinux { .. }
             | Self::RenderOnly => Kind::Refused,
             Self::Escaped { .. } | Self::Unexpanded { .. } => Kind::Internal,

@@ -62,7 +62,7 @@ pub(super) struct Applied {
 /// # Errors
 ///
 /// [`Error::Wrapper`] when [`WRAPPER`] is not an executable file.
-pub fn wrapper() -> Result<PathBuf> {
+pub(super) fn wrapper() -> Result<PathBuf> {
     let path = Path::new(WRAPPER);
     if is_executable_file(path) {
         Ok(path.to_path_buf())
@@ -72,12 +72,6 @@ pub fn wrapper() -> Result<PathBuf> {
             tried: WRAPPER.to_owned(),
         })
     }
-}
-
-/// [`probe_fresh`], asked once for this process and remembered.
-pub fn probe() -> &'static Probe {
-    static PROBE: OnceLock<Probe> = OnceLock::new();
-    PROBE.get_or_init(probe_fresh)
 }
 
 /// Try Seatbelt now.
@@ -90,7 +84,7 @@ pub fn probe() -> &'static Probe {
 /// capped. Exit 71 with `sandbox_apply` in its error output is a refusal;
 /// any other failure is [`Probe::Failed`].
 #[must_use]
-pub fn probe_fresh() -> Probe {
+pub fn probe() -> Probe {
     #[cfg(target_os = "macos")]
     {
         macos::probe()
@@ -99,6 +93,15 @@ pub fn probe_fresh() -> Probe {
     {
         Probe::NotMacos
     }
+}
+
+/// [`probe`], asked once for this process and remembered.
+///
+/// Every answer is remembered, a refusal or a failure as much as a success:
+/// a caller that wants to ask again calls [`probe`].
+pub fn probe_once() -> &'static Probe {
+    static PROBE: OnceLock<Probe> = OnceLock::new();
+    PROBE.get_or_init(probe)
 }
 
 #[cfg(any(target_os = "macos", test))]

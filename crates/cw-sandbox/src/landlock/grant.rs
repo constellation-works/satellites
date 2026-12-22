@@ -18,8 +18,9 @@ pub enum Grant {
     /// Read and execute one file.
     ReadFile,
     /// Read, execute, and modify anything beneath a directory: create,
-    /// remove, rename, truncate, write. It has an effect only in a ruleset
-    /// that confines writes.
+    /// remove, rename, truncate, write. Like every grant with a write right,
+    /// it needs a scope that confines writes: `Ruleset::new` refuses it
+    /// under any other.
     WriteTree,
     /// Read, write, and truncate one existing file.
     WriteFile,
@@ -36,6 +37,9 @@ pub enum Grant {
 }
 
 /// One compiled Landlock rule: a path and what the child may do beneath it.
+///
+/// Comparing two grants includes whether each was found by walking a
+/// directory, so two with the same path and rights can differ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathGrant {
     /// The path the rule binds to. It must be canonical: a rule binds an
@@ -49,7 +53,7 @@ pub struct PathGrant {
     /// and the open, and its absence grants nothing. A path a caller names
     /// itself never carries it, so a missing named target is refused when
     /// the ruleset is opened.
-    pub allow_vanished: bool,
+    pub(super) allow_vanished: bool,
 }
 
 impl PathGrant {
@@ -124,10 +128,9 @@ impl PathGrant {
     }
 
     /// Mark a grant found by walking a granted directory: it may have
-    /// vanished by the time the ruleset opens it. See
-    /// [`Self::allow_vanished`].
+    /// vanished by the time the ruleset opens it.
     #[must_use]
-    pub fn enumerated(mut self) -> Self {
+    pub(crate) fn enumerated(mut self) -> Self {
         self.allow_vanished = true;
         self
     }

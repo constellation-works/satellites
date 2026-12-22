@@ -76,7 +76,8 @@ impl Glob {
     }
 
     /// The anchored pattern the glob was translated to. Two translations of
-    /// one grammar can be held equal by comparing this text.
+    /// one grammar can be held equal by comparing this text. The text itself
+    /// may change in any release.
     #[must_use]
     pub fn pattern(&self) -> &str {
         self.regex.as_str()

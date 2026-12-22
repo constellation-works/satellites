@@ -29,10 +29,10 @@
 //! binds.
 //!
 //! A plan is text and open files until [`Plan::confine`] hands them to a
-//! trusted wrapper: [`HOST`], or a candidate that [`Wrapper::verified`]
-//! finds root-owned. Ask [`probe`] first: a host can have the wrapper and
-//! still refuse the user namespace, and then there is nothing weaker to
-//! fall back to.
+//! trusted wrapper: [`WRAPPER`], or a candidate [`Wrapper`] that the plan
+//! finds root-owned when it builds the command. Ask [`probe`] first: a
+//! host can have the wrapper and still refuse the user namespace, and then
+//! there is nothing weaker to fall back to.
 //!
 //! The arguments can be written on any Unix. Only Linux launches them.
 
@@ -51,22 +51,22 @@ mod root;
 mod rule;
 #[cfg(test)]
 mod tests;
+mod unmounted;
 mod wrapper;
 
 use std::path::Path;
 
 use crate::error::{Error, Result};
 
-pub use descriptor::{Authority, Evidence, Source};
-pub use grant::{
-    AnchorKind, Prepared, Unsatisfied, WriteGrant, prepare_write_grants, write_grants,
-};
+pub use descriptor::{Authority, Evidence};
+pub use grant::{PathKind, Prepared, Unsatisfied, WriteGrant, prepare_write_grants, write_grants};
 pub use mask::Mask;
 pub use mount::Mounts;
-pub use plan::{Plan, Unmountable};
+pub use plan::{Network, Plan, Unmountable};
 pub use probe::{Probe, Shortfall, probe, probe_as};
 pub use rule::Rules;
-pub use wrapper::{HOST, Wrapper};
+pub use unmounted::{Unmounted, UnmountedDeny};
+pub use wrapper::{WRAPPER, Wrapper};
 
 /// `path` as an argument. An argument list is text here, and another
 /// spelling of a path that is not UTF-8 would name another path.
