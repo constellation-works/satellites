@@ -85,17 +85,23 @@ impl Allow {
         if self.deny.iter().any(starts) {
             return false;
         }
-        self.names.iter().any(|listed| listed == name) || self.pass.iter().any(starts)
+        self.names.iter().any(|listed| listed == name)
+            || self
+                .pass
+                .iter()
+                .any(|prefix| !prefix.is_empty() && starts(prefix))
     }
 
-    /// Also pass every variable whose name starts with `prefix`.
+    /// Also pass every variable whose name starts with `prefix`. An empty
+    /// prefix passes nothing.
     pub fn prefix(mut self, prefix: impl AsRef<OsStr>) -> Self {
         self.pass.push(prefix.as_ref().to_owned());
         self
     }
 
     /// Never pass a variable whose name starts with `prefix`, even a named
-    /// one: a tool's own override variables stay out of its children.
+    /// one: a tool's own override variables stay out of its children. An
+    /// empty prefix denies every variable.
     pub fn deny_prefix(mut self, prefix: impl AsRef<OsStr>) -> Self {
         self.deny.push(prefix.as_ref().to_owned());
         self
