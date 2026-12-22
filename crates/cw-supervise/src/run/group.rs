@@ -33,7 +33,9 @@ const REAP_WAIT: Duration = Duration::from_secs(2);
 /// takes it, dropping the guard sweeps the group and reaps the leader.
 pub(super) struct Group {
     child: Option<Child>,
-    reservation: Reservation,
+    /// The collector's place for a late leader, given up once it is known
+    /// that none will be needed.
+    reservation: Option<Reservation>,
     #[cfg(test)]
     miss_exit: bool,
     #[cfg(test)]
@@ -50,7 +52,7 @@ impl Group {
     pub(super) fn new(child: Child, reservation: Reservation) -> Self {
         Self {
             child: Some(child),
-            reservation,
+            reservation: Some(reservation),
             #[cfg(test)]
             miss_exit: false,
             #[cfg(test)]
@@ -179,8 +181,12 @@ impl Group {
         } else {
             child.try_wait()
         };
-        if !collected(&result) {
-            self.reservation.transfer(child);
+        // Dropped here when the leader is collected: the place is free
+        // while the run drains its output.
+        if let Some(mut reservation) = self.reservation.take()
+            && !collected(&result)
+        {
+            reservation.transfer(child);
         }
         let status = result.transpose();
         let swept = group_swept && matches!(status, Some(Ok(_)));

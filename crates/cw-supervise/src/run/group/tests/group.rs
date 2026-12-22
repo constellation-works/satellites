@@ -13,8 +13,9 @@ use crate::run::group::{Group, Reservation};
 use crate::{Error, Run};
 
 thread_local! {
-    // Reserve the first two slots for the capacity test, including its Run calls.
-    pub(in crate::run::group) static RANGE: Cell<(usize, usize)> = const { Cell::new((2, 64)) };
+    // The first three slots belong to the tests that count places: two to the
+    // capacity test, including its Run calls, and one to the release test.
+    pub(in crate::run::group) static RANGE: Cell<(usize, usize)> = const { Cell::new((3, 64)) };
 }
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -127,6 +128,20 @@ fn missed_exit_still_collects_waitable_leader() -> io::Result<()> {
     assert!(
         matches!(result.and_then(|reaped| reaped.status), Some(Ok(status)) if status.success())
     );
+    Ok(())
+}
+
+#[test]
+fn a_collected_leader_frees_its_place_while_the_group_is_held() -> io::Result<()> {
+    RANGE.set((2, 3));
+    let mut group = fixture(TRUE, &[])?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    assert!(group.reap().is_some_and(|result| result.swept));
+
+    // The guard still exists, as it does while a run drains its output.
+    let next = Reservation::new();
+    assert!(next.is_ok(), "the one place is still taken");
+    drop(group);
     Ok(())
 }
 
