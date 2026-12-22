@@ -381,6 +381,31 @@ fn a_sweep_leaves_and_reports_a_directory_whose_owner_record_is_not_exact() {
     }
 }
 
+/// A new run directory sweeps its siblings, and acts on no owner record it
+/// cannot have written: one too large, or one that is not a regular file.
+#[test]
+fn creating_a_run_socket_leaves_a_directory_whose_owner_record_is_not_a_small_file() {
+    let root = short_root();
+    let parent = empty_parent(&root);
+    let large = leftover(&parent, "a-large", Some(&ended_owner().repeat(64)));
+    let folder = leftover(&parent, "b-folder", None);
+    fs::create_dir(folder.join("owner")).expect("a directory named owner");
+    let pipe = leftover(&parent, "c-pipe", None);
+    let made = Command::new("mkfifo")
+        .arg(pipe.join("owner"))
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "{made:?}");
+
+    let socket = RunSocket::create(&parent).expect("create beside them");
+
+    assert_eq!(socket.swept().removed, Vec::<PathBuf>::new());
+    assert_eq!(
+        socket.swept().kept,
+        [large, folder, pipe].map(|dir| (dir, Kept::BadOwnerRecord))
+    );
+}
+
 /// A link is read as what it is, not as the record it points at.
 #[test]
 fn a_sweep_does_not_read_an_owner_record_through_a_link() {

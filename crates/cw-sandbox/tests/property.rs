@@ -227,13 +227,18 @@ fn table_bytes() -> impl Strategy<Value = Vec<u8>> {
 }
 
 /// What an SBPL string literal holding `text` reads as, or `None` when the
-/// text would end the literal.
+/// text would end the literal or a backslash escapes something `escape`
+/// does not.
 fn read_literal(text: &str) -> Option<String> {
     let mut characters = text.chars();
     let mut out = String::new();
     while let Some(character) = characters.next() {
         match character {
-            '\\' => out.push(characters.next()?),
+            '\\' => out.push(
+                characters
+                    .next()
+                    .filter(|next| matches!(next, '"' | '\\'))?,
+            ),
             '"' => return None,
             _ => out.push(character),
         }
@@ -300,6 +305,42 @@ proptest! {
         // `tail` holds no `/`, so this only shares the text.
         let sibling = format!("{prefix}{tail}");
         prop_assert!(!glob.matches_text(&sibling), "{:?}", sibling);
+    }
+
+    #[test]
+    fn a_leading_bang_is_not_part_of_a_glob((rule, near) in rule_and_near_path()) {
+        // One `!` is dropped, so a rule that starts with its own is not this
+        // property's.
+        if !rule.starts_with('!') {
+            let plain = Glob::new(&rule).expect("a short rule compiles");
+            let marked = Glob::new(&format!("!{rule}")).expect("a short rule compiles");
+            prop_assert_eq!(marked.pattern(), plain.pattern());
+            prop_assert_eq!(marked.matches_text(&near), plain.matches_text(&near));
+        }
+    }
+
+    #[test]
+    fn a_byte_that_is_not_text_is_matched_by_a_wildcard_only(
+        before in text_of(&['a', 'b', '.', '-', 'é'], 0..4),
+        after in text_of(&['a', 'b', '.', '-', 'é'], 0..4),
+        byte in 0x80_u8..,
+    ) {
+        // ASCII on each side of the byte, so it joins no neighbour into text.
+        let mut name = format!("/d/{before}x").into_bytes();
+        name.push(byte);
+        name.extend(format!("x{after}").into_bytes());
+        let path = PathBuf::from(OsString::from_vec(name));
+        let matches =
+            |rule: &str| Glob::new(rule).expect("a short rule compiles").matches(&path);
+        let one_character = format!("/d/{before}x?x{after}");
+        let replacement = format!("/d/{before}x\u{fffd}x{after}");
+        let nothing_there = format!("/d/{before}xx{after}");
+
+        prop_assert!(matches(&one_character));
+        prop_assert!(matches("/d/*"));
+        prop_assert!(matches("/d/**"));
+        prop_assert!(!matches(&replacement));
+        prop_assert!(!matches(&nothing_there));
     }
 
     #[test]
@@ -384,6 +425,7 @@ proptest! {
             text_of(&['a', ' ', '"', '\'', '(', ')', '\\', '\n', ';', 'é'], 1..12),
             1..4,
         ),
+        comment in text_of(&['a', ' ', ';', '(', ')', '"', '#', '\\'], 0..12),
     ) {
         let paths: Vec<PathBuf> = names
             .iter()
@@ -391,6 +433,8 @@ proptest! {
             .collect();
         let mut profile = Profile::deny_default();
         profile.mask_subpaths(&paths).expect("absolute UTF-8 paths");
+        // A caller's comment opens and closes nothing.
+        profile.raw(&format!("; {comment}\n"));
         profile.network(Network::Loopback);
 
         let denies: String = paths

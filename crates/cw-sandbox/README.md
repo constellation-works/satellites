@@ -462,6 +462,9 @@ The broker's:
 - `Server::refuse_all` does not reach back. A connection admitted under an anchor
   set earlier is still checked against that anchor and served; shutting the server
   down is what stops those.
+- With the minimum Rust toolchain on Linux, a client write to a peer that has closed
+  raises `SIGPIPE`. A host keeps the signal ignored, as Rust programs do by
+  default.
 - A peer that closes its connection before a worker reads its request, and is still
   running, is closed unserved on macOS. On Linux its request is dispatched, to a
   call that is cancelled.
