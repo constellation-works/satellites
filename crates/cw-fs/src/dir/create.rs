@@ -7,6 +7,9 @@ use crate::error::{Error, Result};
 /// Create `dir` and every missing parent, each new one `0700`. A directory
 /// that already exists is left as its owner made it.
 ///
+/// The parents of what is created are not flushed, so a crash soon after can
+/// lose a new directory and what was written into it.
+///
 /// # Errors
 ///
 /// [`Error::Io`] when a component cannot be created.

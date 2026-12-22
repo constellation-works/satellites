@@ -25,7 +25,8 @@ use crate::sync::{parent_of, sync_parent};
 ///
 /// [`Error::Symlink`], [`Error::NotRegular`], [`Error::ForeignOwner`] or
 /// [`Error::Permissions`] when the file or its directory is refused;
-/// [`Error::Io`] when a step fails.
+/// [`Error::Io`] when a step fails. An error from the directory flush
+/// ("sync directory") comes after the file is already gone.
 pub fn remove(path: &Path) -> Result<()> {
     if !inspect_dir(parent_of(path))? {
         return Ok(());
