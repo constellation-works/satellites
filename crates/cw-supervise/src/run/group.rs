@@ -10,7 +10,7 @@ mod tests;
 
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
+    Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process, kill_process_group, waitid,
 };
 use std::io;
 use std::process::{Child, ExitStatus};
@@ -82,6 +82,18 @@ impl Group {
             return Err(Errno::PERM);
         }
         kill_process_group(Pid::from_child(child), signal)
+    }
+
+    /// Whether the held leader is now in another group than the one it was
+    /// spawned to lead. A leader that cannot be asked counts as in its own.
+    fn leader_left_the_group(&self) -> bool {
+        if self.reaped_elsewhere {
+            return false;
+        }
+        self.child.as_ref().is_some_and(|child| {
+            let leader = Pid::from_child(child);
+            getpgid(Some(leader)).is_ok_and(|group| group != leader)
+        })
     }
 
     /// Whether the group signal left nothing but the leader. On Linux a fork
@@ -181,13 +193,16 @@ impl Group {
             return false;
         }
         let leader_had_exited = self.leader_exited();
+        // Read before the signal: a leader in another group is not reached
+        // by it, whatever the signal finds in the group it left.
+        let leader_left = self.leader_left_the_group();
         let signalled = self.signal(Signal::KILL);
         if !self.reaped_elsewhere
             && let Some(child) = &self.child
         {
             let _ = kill_process(Pid::from_child(child), Signal::KILL);
         }
-        self.group_cleared(signalled, leader_had_exited, until)
+        !leader_left && self.group_cleared(signalled, leader_had_exited, until)
     }
 
     /// Whether the group comes to hold nothing but its exited leader by
