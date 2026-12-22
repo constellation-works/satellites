@@ -771,6 +771,34 @@ fn a_deny_rule_reaches_a_path_at_or_beneath_its_literal_prefix() {
     assert!(reaches("/cw-golden/lib/Key*", "/cw-golden/lib/other"));
 }
 
+/// A glob deny at or above a scratch root pins what holds its matches there,
+/// as it does beneath a write rule.
+#[test]
+fn what_holds_a_glob_match_beneath_a_scratch_root_is_pinned() {
+    let (_dir, root) = root();
+    let scratch = root.join("scratch");
+    fs::create_dir_all(scratch.join("a/b")).expect("a nested directory");
+    fs::create_dir(scratch.join("c")).expect("a directory with no match");
+    fs::write(scratch.join("a/b/one.key"), b"").expect("the match");
+    for rule_root in [&scratch, &root] {
+        let mut profile = Profile::empty();
+        profile
+            .pin_denied_ancestors(
+                &[format!("!{}/**/*.key", rule_root.display())],
+                &[],
+                std::slice::from_ref(&scratch),
+            )
+            .expect("pins");
+        assert_eq!(
+            profile.text(),
+            format!(
+                "(deny file-write* (literal \"{0}/a\"))\n(deny file-write* (literal \"{0}/a/b\"))\n",
+                scratch.display()
+            )
+        );
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn off_macos_there_is_no_seatbelt_and_no_command() {

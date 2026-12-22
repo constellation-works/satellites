@@ -52,8 +52,9 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         .collect::<Result<_>>()?;
     // Resolved like every other path of the profile. The entries they are
     // compared with are physical, so a root spelled through a link would
-    // match nothing and its pins would be dropped without a word.
-    let scratch_roots: Vec<PathBuf> = scratch_roots
+    // match nothing and its pins would be dropped without a word. A set,
+    // since two spellings of one root resolve to one directory.
+    let scratch_roots: BTreeSet<PathBuf> = scratch_roots
         .iter()
         .map(|root| absolute("scratch root", root).map(|()| physical(root)))
         .collect::<Result<_>>()?;
@@ -93,14 +94,14 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         };
         // Only a match under a writable directory can be moved, so search
         // the glob's root when it is writable and otherwise only the
-        // positive `modify` roots beneath it. Scratch roots beneath it are
-        // not searched.
-        let search_roots: Vec<PathBuf> = if is_writable(&root) {
-            vec![root.clone()]
+        // positive `modify` roots and the scratch roots at or beneath it.
+        let search_roots: BTreeSet<PathBuf> = if is_writable(&root) {
+            std::iter::once(root.clone()).collect()
         } else {
             writable
                 .iter()
                 .map(|(writable_root, _)| writable_root)
+                .chain(&scratch_roots)
                 .filter(|writable_root| writable_root.starts_with(&root))
                 .cloned()
                 .collect()
