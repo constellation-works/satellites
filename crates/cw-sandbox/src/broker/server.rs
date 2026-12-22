@@ -7,6 +7,7 @@
 //! closed with no reply, so nothing reveals whether the socket belongs to a
 //! live run.
 
+use std::fmt;
 use std::io::{self, Read, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -124,8 +125,11 @@ pub trait Handler: Send + Sync {
 }
 
 /// One authenticated request, as [`Handler::call`] takes it.
+///
+/// Its `Debug` output gives the body's length and none of its bytes: they are
+/// whatever the peer sent.
 #[non_exhaustive]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     /// The request's bytes, as the peer framed them.
     pub body: Vec<u8>,
@@ -135,6 +139,17 @@ pub struct Request {
     /// Turns true when the peer closes its end or sends more input, or when
     /// the server is shutting down.
     pub cancelled: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("body_len", &self.body.len())
+            .field("peer_pid", &self.peer_pid)
+            .field("cancelled", &self.cancelled.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
 }
 
 /// The server's bounds.

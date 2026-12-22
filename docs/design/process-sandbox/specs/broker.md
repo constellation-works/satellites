@@ -72,7 +72,8 @@ impl Anchor {
 }
 
 /// One authenticated request. `cancelled` turns true when the peer closes,
-/// sends more input, or the server is shutting down.
+/// sends more input, or the server is shutting down. `Debug` output gives the
+/// body's length and none of its bytes.
 #[non_exhaustive]
 pub struct Request { pub body: Vec<u8>, pub peer_pid: u32, pub cancelled: Arc<AtomicBool> }
 
