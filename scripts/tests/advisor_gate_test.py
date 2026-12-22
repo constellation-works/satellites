@@ -688,27 +688,34 @@ class SubprocessContractTest(unittest.TestCase):
     def timeout_held_until(self, ready, limit=30.0):
         """Stop ``run_cli``'s clock until the child has written ``ready``.
 
-        A short timeout then cannot expire while the child is still starting.
-        Yields a list that receives the time ``ready`` was first seen. After
-        ``limit`` seconds the clock runs anyway, so a child that never reports
-        cannot hang the test.
+        The clock then runs on from where it stood, so all of a timeout passes
+        after the child is ready and its startup counts for none of it. Yields
+        a list that receives the time ``ready`` was first seen. After ``limit``
+        seconds the clock is released anyway and the test fails once
+        ``run_cli`` returns; the release does not interrupt a blocked call.
         """
         real = time.monotonic
         start = real()
         ready_at = []
+        released_at = []
 
         def clock():
             now = real()
-            if not ready_at:
+            if not released_at:
                 if ready.exists():
                     ready_at.append(now)
-                elif now - start < limit:
+                    released_at.append(now)
+                elif now - start >= limit:
+                    released_at.append(now)
+                else:
                     return start
-            return now
+            return start + (now - released_at[0])
 
         held = SimpleNamespace(monotonic=clock, sleep=time.sleep)
         with patch.object(gate, "time", held):
             yield ready_at
+        if not ready_at:
+            self.fail(f"the child never reported ready by writing {ready}")
 
     def wait_for_file(self, path, timeout=3.0):
         deadline = time.monotonic() + timeout
@@ -927,7 +934,6 @@ subprocess.Popen(
 time.sleep(30)
 """,
         )
-        start = time.monotonic()
         with self.timeout_held_until(ready_file) as ready_at:
             with self.assertRaises(gate.GateError) as ctx:
                 gate.run_cli(
@@ -936,7 +942,7 @@ time.sleep(30)
                     timeout=0.35,
                     grace=0.25,
                 )
-        self.assertGreaterEqual(time.monotonic() - start, 0.5)
+        self.assertGreaterEqual(time.monotonic() - ready_at[0], 0.5)
         self.assertLess(time.monotonic() - ready_at[0], 5.0)
         message = str(ctx.exception)
         self.assertIn("gh api timeout-check", message)
