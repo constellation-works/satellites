@@ -127,6 +127,13 @@ environment. The crate ships no list of names.
   not reaped. On Linux a `SIGKILL` that the group took is enough, and a successful signal can
   leave members alive that the supervisor may not signal.
 - A deadline or grace longer than about ten years is treated as ten years.
+- The deadline and the grace are measured on a clock that does not count the time the machine
+  sleeps, on macOS and Linux: a run that spans a sleep ends that much later by the wall clock.
+- Another thread stops a run by sending this process `SIGTERM`. This works only while that
+  signal has its default action. The signal is held for the whole process, so every live run
+  in it stops its child, not only one. When the last live run ends, the signal is sent on to
+  the process, before that run returns, and the default action ends the process: this cannot
+  cancel one run and carry on.
 - Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before starting
   supervised runs. Change those actions only when no runs are live.
 - A host that takes those signals with `sigwait` or `signalfd` keeps them, and runs do

@@ -13,6 +13,12 @@
   already waited for the leader. A caller can see three differences: a member this process
   may not signal now makes `swept` `false`; those 2 s also cover the group; and a killed
   member that its parent outside the group has not reaped counts as remaining.
+- The `Debug` output of a `Run` no longer holds the command's arguments, the values of its
+  variables or the input. It names the program and the variables, and gives counts and lengths.
+- The README and rustdoc state that the deadline and grace do not count the time the machine
+  sleeps.
+- The README and rustdoc state how another thread stops a run with `SIGTERM`, and that the
+  process then ends.
 
 ### Fixed
 
