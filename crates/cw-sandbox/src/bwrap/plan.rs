@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use super::descriptor::{Authority, Evidence, Source, inherit, prepare, status};
+use super::descriptor::{Authority, Evidence, Source, another, inherit, prepare, status};
 use super::grant::Unsatisfied;
 use super::mask::Mask;
 use super::mount::Mounts;
@@ -195,9 +195,7 @@ impl Plan {
             if self.inherited.iter().all(|mapped| mapped.target < number) {
                 continue;
             }
-            let copy = source
-                .as_fd()
-                .try_clone_to_owned()
+            let copy = another(source.as_fd())
                 .map_err(|error| Error::io("retain the mount source", "/proc/self/fd", error))?;
             let copy = fd::clear_of(copy, &self.inherited)?;
             let (old, new) = (number.to_string(), copy.as_raw_fd().to_string());
@@ -542,14 +540,15 @@ impl Plan {
     /// Mount the open `source` wherever the plan binds a path at
     /// `destination`, in place of that path.
     ///
-    /// Each such bind gets a duplicate of `source`, because Bubblewrap
-    /// uses up a descriptor when it applies the mount. Called after the
+    /// Each such bind gets its own descriptor of the object, opened as
+    /// [`Authority`] describes, because Bubblewrap uses up a descriptor
+    /// when it applies the mount. Called after the
     /// clauses that read pathname binds, which must see the path first.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when `source` cannot be duplicated;
-    /// [`Error::Descriptor`] when a duplicate lands below descriptor 3.
+    /// [`Error::Io`] when another descriptor of `source` cannot be opened;
+    /// [`Error::Descriptor`] when one lands below descriptor 3.
     pub fn hold_at(&mut self, destination: &Path, source: BorrowedFd<'_>) -> Result<()> {
         let destination = text("sandbox mount", destination)?;
         let mut args = self.args.clone();
@@ -561,8 +560,7 @@ impl Plan {
             let Some(option) = descriptor_option(&args[index]) else {
                 continue;
             };
-            let opened = source
-                .try_clone_to_owned()
+            let opened = another(source)
                 .map_err(|error| Error::io("retain the mount source for", destination, error))?;
             let opened = prepare(Arc::new(opened))?;
             args[index] = option.to_owned();
@@ -585,8 +583,8 @@ impl Plan {
     /// read-only if it was. [`Self::evidence`] then lists the descriptor and the
     /// object's device and inode for each authority. Supply a distinct
     /// descriptor for each authority: Bubblewrap consumes a descriptor
-    /// with the mount that names it, so each further mount gets a
-    /// duplicate. Called after the clauses that read pathname
+    /// with the mount that names it, so each further mount gets another of
+    /// the same object. Called after the clauses that read pathname
     /// binds, which must see the path first.
     ///
     /// # Errors
@@ -625,7 +623,7 @@ impl Plan {
                 let own = args[index + 2] == rendered && args[index] == "--bind";
                 args[index] = option.to_owned();
                 if spent {
-                    let again = source.as_fd().try_clone_to_owned().map_err(|error| {
+                    let again = another(source.as_fd()).map_err(|error| {
                         Error::io("retain the mount source for", &grant.destination, error)
                     })?;
                     let again = prepare(Arc::new(again))?;

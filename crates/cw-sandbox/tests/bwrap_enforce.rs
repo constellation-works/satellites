@@ -1037,3 +1037,92 @@ try direct put "$WORKSPACE/.state/new"
     );
     assert!(workspace.join("allowed").exists() && !state.join("new").exists());
 }
+
+/// Take a write record lock on all of `file` for this process.
+fn lock_record(file: &fs::File) {
+    let lock = write_lock();
+    // SAFETY: `file` is open for the call and `lock` is a valid `flock`.
+    let taken = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &raw const lock) };
+    assert_eq!(taken, 0, "{}", io::Error::last_os_error());
+}
+
+/// A write lock over a whole file, as `fcntl` takes it.
+fn write_lock() -> libc::flock {
+    // SAFETY: an all-zero `flock` is a valid value: from offset 0, any length.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK.try_into().expect("the lock type");
+    lock.l_whence = libc::SEEK_SET.try_into().expect("the origin");
+    lock
+}
+
+/// Whether a second process finds `file` locked. A record lock belongs to
+/// the process that took it, so only another one can see it.
+fn another_process_finds_a_lock(file: &fs::File) -> bool {
+    let mut lock = write_lock();
+    // SAFETY: the child calls only `fcntl` and `_exit`, which are
+    // async-signal-safe.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "{}", io::Error::last_os_error());
+    if child == 0 {
+        // SAFETY: as above; `file` is open in the child and `lock` is valid.
+        unsafe {
+            let asked = libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock);
+            let held = i32::from(lock.l_type) != libc::F_UNLCK;
+            libc::_exit(if asked != 0 { 2 } else { i32::from(held) });
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `child` is this process's child and `status` a valid out pointer.
+    let waited = unsafe { libc::waitpid(child, &raw mut status, 0) };
+    assert_eq!(waited, child, "{}", io::Error::last_os_error());
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) < 2);
+    libc::WEXITSTATUS(status) == 1
+}
+
+/// A plan that binds one file twice opens a second descriptor for it, and
+/// dropping the plan leaves the caller's record lock in place. So does the
+/// copy made for a source on an inherited number, at launch.
+#[test]
+fn a_plans_own_descriptors_release_no_record_lock() {
+    let Some(wrapper) = wrapper_or_skip("a_plans_own_descriptors_release_no_record_lock") else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (file, seen) = (root.join("locked"), root.join("seen"));
+    fs::write(&file, b"x").expect("the file");
+    fs::write(&seen, b"").expect("the second destination");
+    let opened = Arc::new(
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&file)
+            .expect("open the file"),
+    );
+    lock_record(&opened);
+    assert!(another_process_finds_a_lock(&opened), "the lock is taken");
+
+    for inherited in [false, true] {
+        let mut plan = Plan::empty_root(wrapper.clone(), true);
+        let (text, elsewhere) = (exact(&file), exact(&seen));
+        plan.raw(["--bind", &text, &text, "--ro-bind", &text, &elsewhere]);
+        plan.bind_by_descriptor(vec![Authority {
+            destination: file.clone(),
+            source: opened.clone(),
+        }])
+        .expect("bind by descriptor");
+        if inherited {
+            // A target above the source's number, so the plan copies it.
+            plan.inherit(&[Inherited {
+                source: opened.as_raw_fd(),
+                target: opened.as_raw_fd() + 100,
+            }]);
+        }
+        let command = plan.confine("/bin/true", [""; 0]).expect("the command");
+        drop((plan, command));
+
+        assert!(
+            another_process_finds_a_lock(&opened),
+            "inherited: {inherited}"
+        );
+    }
+}
