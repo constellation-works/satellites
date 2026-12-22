@@ -495,7 +495,7 @@ impl Plan {
     /// `/dev/null` over each of its files. Placed after every other mount,
     /// so none shows a masked path again. A directory or file beneath a
     /// listed directory is covered by that one's mount and gets none of its
-    /// own.
+    /// own. A file that does not exist is skipped, as [`Mask::files`] says.
     ///
     /// # Errors
     ///
@@ -508,16 +508,16 @@ impl Plan {
         self.transact(|plan| mask::append(&mut plan.args, mask, mounts))
     }
 
-    /// Put an empty private filesystem over each of `directories` and
-    /// `/dev/null` over each of `files`, in path order. Placed last, so
-    /// nothing shows a hidden path again. A path beneath a hidden directory
-    /// is checked like the others and gets no mount of its own, so the
-    /// empty filesystem over that directory does not name it.
+    /// Hide each of `paths` as what it is: an empty private filesystem over
+    /// a directory and `/dev/null` over a file, in path order. Placed last,
+    /// so nothing shows a hidden path again. A path beneath a hidden
+    /// directory is checked like the others and gets no mount of its own,
+    /// so the empty filesystem over that directory does not name it.
     ///
-    /// A path that does not resolve is skipped: there is nothing to hide,
-    /// and a later one is not hidden. A path of `directories` that is not
-    /// a directory is skipped, and a path of `files` that is a directory is
-    /// hidden as one.
+    /// Returns the paths that do not resolve, as given. They are not
+    /// hidden: there is nothing to mount over, and one created later is
+    /// open to the child. A caller that needs such a path hidden creates it
+    /// first, or hides the directory that holds it.
     ///
     /// The host view's own binds on a [`Self::host_readonly`] plan are not
     /// such a grant: hiding a top-level host directory hides the host
@@ -525,17 +525,13 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// [`Error::Mask`] when the plan binds a path onto itself at or inside
-    /// a hidden one, which hiding it would hide as well, or when the child
-    /// would still reach a hidden path through a bind of the plan or
-    /// another mount in `mounts`.
-    pub fn hide(
-        &mut self,
-        directories: &[PathBuf],
-        files: &[PathBuf],
-        mounts: &Mounts,
-    ) -> Result<()> {
-        self.transact(|plan| mask::hide(&mut plan.args, plan.host_end, directories, files, mounts))
+    /// [`Error::Mask`] for a path that is neither a directory nor a regular
+    /// file, when the plan binds a path onto itself at or inside a hidden
+    /// one, which hiding it would hide as well, or when the child would
+    /// still reach a hidden path through a bind of the plan or another
+    /// mount in `mounts`.
+    pub fn hide(&mut self, paths: &[PathBuf], mounts: &Mounts) -> Result<Vec<PathBuf>> {
+        self.transact(|plan| mask::hide(&mut plan.args, plan.host_end, paths, mounts))
     }
 
     /// Mount the open `source` wherever the plan binds a path at

@@ -128,8 +128,10 @@ plan.raw(["--bind", cache, cache]);
 // 4. The writable binds, then each deny and narrow re-allow in rule order.
 let unsatisfied = plan.rules(&rules, Unmountable::Refuse)?;
 # drop(unsatisfied);
-// 5. What must stay hidden, last, so no earlier mount shows it again.
-plan.hide(hidden, &[], &Mounts::host()?)?;
+// 5. What must stay hidden, last, so no earlier mount shows it again. A
+//    path that is not there to hide comes back.
+let absent = plan.hide(hidden, &Mounts::host()?)?;
+# drop(absent);
 plan.chdir(workspace)?;
 
 // 6. `bwrap <options> -- <program>`, with an empty environment.
@@ -445,6 +447,9 @@ The broker's:
 - `restore_scratch` binds the host's directory read-only, so the child reads what
   else that directory holds.
 - A file under `hide` cannot be opened at all, where one under `mask` reads empty.
+- A path that does not exist cannot be hidden, and one created there later is open to
+  the child. `hide` returns the paths it skipped for that. `mask` skips a missing file
+  without saying so, and refuses a missing directory.
 - A stop signal sent to the child's process group reaches `bwrap`, which then kills
   everything in the namespace: the program gets no polite stop.
 

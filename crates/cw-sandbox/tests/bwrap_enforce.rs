@@ -566,8 +566,7 @@ fn a_hidden_directory_is_empty_and_what_is_written_there_stays_inside() {
     fs::write(&token, b"secret\n").expect("the hidden file");
     let mut plan = Plan::host_readonly(wrapper).expect("the host view");
     plan.hide(
-        std::slice::from_ref(&cache),
-        std::slice::from_ref(&token),
+        &[cache.clone(), token.clone()],
         &Mounts::host().expect("the mount table"),
     )
     .expect("hide");
@@ -646,17 +645,13 @@ fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
     fs::create_dir_all(&inner).expect("the hidden directories");
     fs::write(&token, b"secret\n").expect("a hidden file");
 
-    for directories in [
-        [config.clone(), inner.clone()],
-        [inner.clone(), config.clone()],
+    for paths in [
+        [config.clone(), inner.clone(), token.clone()],
+        [token.clone(), inner.clone(), config.clone()],
     ] {
         let mut plan = Plan::host_readonly(wrapper.clone()).expect("the host view");
-        plan.hide(
-            &directories,
-            std::slice::from_ref(&token),
-            &Mounts::host().expect("the mount table"),
-        )
-        .expect("hide");
+        plan.hide(&paths, &Mounts::host().expect("the mount table"))
+            .expect("hide");
 
         let ran = run(
             &plan,
@@ -664,12 +659,7 @@ fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
             &[("CONFIG", &config)],
         );
 
-        assert_eq!(
-            results(&ran),
-            ["entries=0"],
-            "{directories:?}: {}",
-            ran.stderr
-        );
+        assert_eq!(results(&ran), ["entries=0"], "{paths:?}: {}", ran.stderr);
     }
 }
 
@@ -731,7 +721,7 @@ fn a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere() {
 
     if let Some(home) = std::env::var_os(INNER) {
         let mounts = Mounts::host().expect("the mount table");
-        let hidden = Plan::render_only().hide(&[PathBuf::from(home)], &[], &mounts);
+        let hidden = Plan::render_only().hide(&[PathBuf::from(home)], &mounts);
         assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
         writeln!(io::stdout(), "inner=refused").expect("report the answer");
         return;
@@ -767,9 +757,9 @@ fn a_real_mount_of_one_file_is_checked_elsewhere() {
     if let Some(home) = std::env::var_os(INNER) {
         let home = PathBuf::from(home);
         let mounts = Mounts::host().expect("the mount table");
-        let file = Plan::render_only().hide(&[], &[home.join("file")], &mounts);
+        let file = Plan::render_only().hide(&[home.join("file")], &mounts);
         assert!(matches!(file, Err(Error::Mask { .. })), "{file:?}");
-        let directory = Plan::render_only().hide(&[home], &[], &mounts);
+        let directory = Plan::render_only().hide(&[home], &mounts);
         assert!(
             matches!(directory, Err(Error::Mask { .. })),
             "{directory:?}"

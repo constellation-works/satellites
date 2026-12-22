@@ -1018,7 +1018,7 @@ fn a_mask_the_child_could_get_around_is_refused() {
 }
 
 #[test]
-fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
+fn a_hide_empties_what_it_is_given_and_refuses_to_hide_what_the_plan_grants() {
     let (_dir, root) = root();
     let (home, cache, token) = (root.join("home"), root.join("cache"), root.join("token"));
     fs::create_dir_all(home.join("project")).expect("the directories");
@@ -1027,12 +1027,14 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     let none = Mounts::parse(b"");
 
     let mut plan = Plan::render_only();
-    plan.hide(
-        &[cache.clone(), root.join("absent"), token.clone()],
-        &[token.clone(), root.join("gone")],
-        &none,
-    )
-    .expect("hide");
+    let (absent, gone) = (root.join("absent"), root.join("gone/file"));
+    let skipped = plan
+        .hide(
+            &[token.clone(), absent.clone(), cache.clone(), gone.clone()],
+            &none,
+        )
+        .expect("hide");
+    assert_eq!(skipped, [absent, gone]);
 
     let (cache_text, token_text) = (exact(&cache), exact(&token));
     assert_eq!(
@@ -1050,14 +1052,32 @@ fn a_hide_empties_a_directory_and_refuses_to_hide_what_the_plan_grants() {
     let grant = ["--bind", project.as_str(), project.as_str()];
     let mut granted = Plan::render_only();
     granted.raw(grant);
-    let inside = granted.hide(std::slice::from_ref(&home), &[], &none);
+    let inside = granted.hide(std::slice::from_ref(&home), &none);
     assert!(matches!(inside, Err(Error::Mask { .. })), "{inside:?}");
     assert_eq!(added(&granted), grant);
 
     let mut aliased = Plan::render_only();
     aliased.raw(["--ro-bind", cache_text.as_str(), "/elsewhere"]);
-    let reached = aliased.hide(&[cache], &[], &none);
+    let reached = aliased.hide(&[cache], &none);
     assert!(matches!(reached, Err(Error::Mask { .. })), "{reached:?}");
+}
+
+/// Neither an empty filesystem nor `/dev/null` can stand in for a socket.
+#[test]
+fn a_hide_refuses_what_is_neither_a_directory_nor_a_file() {
+    let (_dir, root) = root();
+    let (cache, socket) = (root.join("cache"), root.join("socket"));
+    fs::create_dir(&cache).expect("a directory to hide");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+
+    let mut plan = Plan::render_only();
+    let refused = plan.hide(&[cache, socket.clone()], &Mounts::parse(b""));
+
+    assert!(
+        matches!(&refused, Err(Error::Mask { path, .. }) if *path == socket),
+        "{refused:?}"
+    );
+    assert!(added(&plan).is_empty(), "a refused hide adds nothing");
 }
 
 /// The stand-in is read-only, so Bubblewrap could not create a mount point
@@ -1151,27 +1171,19 @@ fn a_hide_mounts_nothing_beneath_a_hidden_directory() {
     let (config_text, beside_text) = (exact(&config), exact(&beside));
     let none = Mounts::parse(b"");
 
-    for (directories, files) in [
-        (
-            vec![config.clone(), inner.clone(), beside.clone()],
-            vec![token.clone(), deep.clone()],
-        ),
-        (
-            vec![inner.clone(), beside.clone(), config.clone()],
-            vec![deep.clone(), token.clone()],
-        ),
-        (
-            vec![beside.clone()],
-            vec![token.clone(), config.clone(), inner.clone(), config.clone()],
-        ),
+    for paths in [
+        [&config, &inner, &beside, &token, &deep],
+        [&deep, &token, &inner, &beside, &config],
+        [&config, &beside, &token, &config, &inner],
     ] {
         let mut plan = Plan::render_only();
-        plan.hide(&directories, &files, &none).expect("hide");
+        let skipped = plan.hide(&paths.map(Clone::clone), &none).expect("hide");
         assert_eq!(
             added(&plan),
             ["--tmpfs", &config_text, "--tmpfs", &beside_text],
-            "{directories:?} {files:?}"
+            "{paths:?}"
         );
+        assert!(skipped.is_empty(), "{skipped:?}");
     }
 
     // A grant inside a covered directory still refuses the plan.
@@ -1180,7 +1192,7 @@ fn a_hide_mounts_nothing_beneath_a_hidden_directory() {
     for directories in [[&config, &inner], [&inner, &config]] {
         let mut plan = Plan::render_only();
         plan.raw(grant);
-        let result = plan.hide(&directories.map(Clone::clone), &[], &none);
+        let result = plan.hide(&directories.map(Clone::clone), &none);
         assert!(matches!(result, Err(Error::Mask { .. })), "{result:?}");
         assert_eq!(added(&plan), grant);
     }
@@ -1224,7 +1236,7 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
 
     let mut plan = Plan::host_readonly(Wrapper::Host).expect("the host view");
     let before = plan.args().len();
-    plan.hide(std::slice::from_ref(&target), &[], &none)
+    plan.hide(std::slice::from_ref(&target), &none)
         .expect("hide an ungranted top-level directory");
     assert_eq!(plan.args()[before..], ["--tmpfs", target_text.as_str()]);
 
@@ -1232,7 +1244,7 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
     let grant = ["--bind", inside.as_str(), inside.as_str()];
     let mut granted = Plan::host_readonly(Wrapper::Host).expect("the host view");
     granted.raw(grant);
-    let refused = granted.hide(std::slice::from_ref(&target), &[], &none);
+    let refused = granted.hide(std::slice::from_ref(&target), &none);
     assert!(
         matches!(&refused, Err(Error::Mask { path, .. }) if *path == target),
         "{refused:?}"
@@ -1246,7 +1258,7 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
     let at = ["--ro-bind", target_text.as_str(), target_text.as_str()];
     let mut granted_at = Plan::host_readonly(Wrapper::Host).expect("the host view");
     granted_at.raw(at);
-    let refused = granted_at.hide(std::slice::from_ref(&target), &[], &none);
+    let refused = granted_at.hide(std::slice::from_ref(&target), &none);
     assert!(
         matches!(&refused, Err(Error::Mask { path, .. }) if *path == target),
         "{refused:?}"
@@ -1691,15 +1703,13 @@ fn mask_and_hide_refuse(
         targets: vec![home.to_path_buf()],
         files: files.to_vec(),
     };
+    let mut listed = vec![home.to_path_buf()];
+    listed.extend_from_slice(files);
     let mut masked = Plan::render_only();
     let mut hidden = Plan::render_only();
     for (clause, result, plan) in [
         ("mask", masked.mask(&mask, mounts), &masked),
-        (
-            "hide",
-            hidden.hide(&[home.to_path_buf()], files, mounts),
-            &hidden,
-        ),
+        ("hide", hidden.hide(&listed, mounts).map(drop), &hidden),
     ] {
         if expected {
             assert!(
@@ -1868,7 +1878,7 @@ fn each_clause_refuses(
     );
     assert!(added(&masked).is_empty(), "mask");
     let mut hidden = Plan::render_only();
-    let result = hidden.hide(directories, files, mounts);
+    let result = hidden.hide(&[directories, files].concat(), mounts);
     assert!(
         matches!(result, Err(Error::Mask { .. })),
         "hide: {result:?}"
@@ -1935,7 +1945,7 @@ fn a_reported_path_does_not_end_in_a_slash() {
     let mut plan = Plan::render_only();
     let text = exact(&real);
     plan.raw(["--ro-bind", text.as_str(), "/elsewhere"]);
-    let refused = plan.hide(std::slice::from_ref(&real), &[], &Mounts::parse(b""));
+    let refused = plan.hide(std::slice::from_ref(&real), &Mounts::parse(b""));
     assert!(
         matches!(&refused, Err(Error::Mask { reason, .. }) if reason.ends_with("`/elsewhere`")),
         "{refused:?}"
@@ -2130,7 +2140,7 @@ fn every_kind_of_mount_is_reported_or_accepted() {
         let mut hidden = Plan::render_only();
         for (clause, result, plan) in [
             ("mask", masked.mask(&mask, &mounts), &masked),
-            ("hide", hidden.hide(directories, files, &mounts), &hidden),
+            ("hide", hidden.hide(target, &mounts).map(drop), &hidden),
         ] {
             let right = match &result {
                 Err(Error::Mask { .. }) => row.reported.is_some() && added(plan).is_empty(),
@@ -2177,7 +2187,7 @@ fn a_listed_path_is_checked_against_the_listed_directory_around_it() {
             let case = format!("{directories:?} {files:?}, refused: {refused}");
             let masked = Plan::render_only().mask(&mask, &mounts);
             assert_eq!(masked.is_err(), refused, "mask {case}: {masked:?}");
-            let hidden = Plan::render_only().hide(&directories, &files, &mounts);
+            let hidden = Plan::render_only().hide(&[directories, files].concat(), &mounts);
             assert_eq!(hidden.is_err(), refused, "hide {case}: {hidden:?}");
         }
     }
@@ -2322,7 +2332,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
     };
     let masked = readonly.mask(&mask, &Mounts::parse(b""));
     assert!(matches!(masked, Err(Error::Mask { .. })), "{masked:?}");
-    let hidden = readonly.hide(std::slice::from_ref(&state), &[], &Mounts::parse(b""));
+    let hidden = readonly.hide(std::slice::from_ref(&state), &Mounts::parse(b""));
     assert!(matches!(hidden, Err(Error::Mask { .. })), "{hidden:?}");
 
     let (mut plan, _) = mounted(
