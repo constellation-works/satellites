@@ -307,6 +307,12 @@ fn peer_credentials(fd: RawFd) -> io::Result<(u32, u32)> {
     if rc != 0 {
         return Err(io::Error::last_os_error());
     }
+    if length as usize != size_of::<libc::ucred>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid peer credentials",
+        ));
+    }
     Ok((u32::try_from(credentials.pid).unwrap_or(0), credentials.uid))
 }
 

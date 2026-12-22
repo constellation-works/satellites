@@ -409,15 +409,17 @@ impl Profile {
 /// Each top-level clause of `text`, whole: from its opening parenthesis to
 /// the one that closes it.
 ///
-/// A parenthesis inside a string literal is part of the string, and one
-/// after a `;` is part of a comment. Reading by line instead would cut a
-/// clause whose path holds a newline in two.
+/// A parenthesis inside a string literal is part of the string, one after a
+/// `;` is part of a comment, and one named by a character literal such as
+/// `#\(` opens nothing. Reading by line instead would cut a clause whose path
+/// holds a newline in two.
 fn clauses(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut depth = 0_usize;
     let mut start = 0;
     let (mut in_string, mut escaped, mut in_comment) = (false, false, false);
-    for (index, character) in text.char_indices() {
+    let mut characters = text.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
         if in_comment {
             in_comment = character != '\n';
         } else if in_string {
@@ -430,6 +432,10 @@ fn clauses(text: &str) -> Vec<&str> {
             }
         } else {
             match character {
+                // The character after `#\` is that character and no more.
+                '#' if characters.next_if(|(_, next)| *next == '\\').is_some() => {
+                    characters.next();
+                }
                 '"' => in_string = true,
                 ';' => in_comment = true,
                 '(' => {

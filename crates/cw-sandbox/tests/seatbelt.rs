@@ -621,3 +621,20 @@ fn the_command_is_the_trusted_wrapper_with_the_profile_inline() {
         ]
     );
 }
+
+/// A character literal is one value: the parenthesis, quote or semicolon in
+/// it opens nothing, so the denies after it are still found.
+#[test]
+fn a_character_literal_does_not_hide_a_later_deny() {
+    let deny = "(deny network-outbound (remote unix-socket (subpath \"/cw-absent\")))";
+    for literal in ["#\\(", "#\\\"", "#\\;"] {
+        let mut profile = Profile::deny_default();
+        profile.raw(&format!("(define marker {literal})\n"));
+        profile
+            .mask_subpaths(&[PathBuf::from("/cw-absent")])
+            .expect("an absolute path");
+        profile.network(Network::Loopback);
+
+        assert_eq!(profile.text().matches(deny).count(), 2, "{literal}");
+    }
+}

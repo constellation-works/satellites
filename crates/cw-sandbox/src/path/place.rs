@@ -6,13 +6,21 @@ use crate::error::{Error, Result};
 
 /// Whether `path` is its own physical path: every component that exists is
 /// spelled as the filesystem spells it, none is a link, a dangling one
-/// included, and the missing tail holds no `..`.
+/// included, no component is `.`, and the missing tail holds no `..`.
 ///
 /// A link that dangles is refused and not treated as a missing name, as
 /// [`physical`](super::physical) treats it: a create through it lands at
 /// the link's target.
 pub(crate) fn keeps_place(path: &Path) -> Result<bool> {
     let failed = |path: &Path, source| Error::io("resolve write grant", path, source);
+    // Path comparison skips a `.`, so it is looked for in the text.
+    let mut components = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .split(|byte| *byte == b'/');
+    if components.any(|component| component == b".") {
+        return Ok(false);
+    }
     match path.canonicalize() {
         Ok(canonical) => return Ok(canonical == path),
         Err(error) if is_missing(&error) => {}

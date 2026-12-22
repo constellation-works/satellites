@@ -25,9 +25,11 @@ use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
     Authority, Mask, Mounts, Plan, Probe, Rules, Unmountable, Wrapper, probe, probe_as,
 };
+use cw_sandbox::fd::Inherited;
 use cw_supervise::{Cap, End, Run};
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -669,6 +671,55 @@ fn a_hidden_directory_does_not_name_what_is_hidden_beneath_it() {
             ran.stderr
         );
     }
+}
+
+/// A descriptor handed to the child at the number a mount source holds in
+/// the parent does not take the source's place.
+#[test]
+fn an_inherited_descriptor_does_not_replace_a_mount_source() {
+    let Some(wrapper) = wrapper_or_skip("an_inherited_descriptor_does_not_replace_a_mount_source")
+    else {
+        return;
+    };
+    let (_dir, root) = root();
+    let (workspace, original) = (root.join("workspace"), root.join("original"));
+    fs::create_dir(&workspace).expect("the workspace");
+    fs::write(root.join("credential"), b"CREDENTIAL").expect("the credential");
+    let credential = fs::File::open(root.join("credential")).expect("open the credential");
+    let text = exact(&workspace);
+    let mut plan = Plan::host_readonly(wrapper).expect("the host view");
+    plan.raw(["--bind", text.as_str(), text.as_str()]);
+    plan.bind_by_descriptor(vec![Authority {
+        destination: workspace.clone(),
+        source: Arc::new(fs::File::open(&workspace).expect("open the workspace")),
+    }])
+    .expect("bind by descriptor");
+    let number = plan.evidence()[0].source_fd;
+    plan.inherit(&[Inherited {
+        source: credential.as_raw_fd(),
+        target: number,
+    }]);
+    fs::rename(&workspace, &original).expect("move the workspace aside");
+    fs::create_dir(&workspace).expect("a replacement");
+
+    let ran = run(
+        &plan,
+        &format!(
+            "echo \"read=$(cat /proc/self/fd/{number})\"\ntry written put \"$WORKSPACE/file\"\n"
+        ),
+        &[("WORKSPACE", &workspace)],
+    );
+
+    assert_eq!(
+        results(&ran),
+        ["read=CREDENTIAL", "written=0"],
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        original.join("file").exists(),
+        "the opened object is written"
+    );
 }
 
 /// The kernel's own table: this test runs itself again inside a sandbox

@@ -101,6 +101,18 @@ fn a_run_directory_is_private_and_names_its_owner() {
     );
 }
 
+/// Linux passes a parent's set-group-id bit to a new directory.
+#[test]
+fn a_run_directory_takes_no_extra_mode_bits_from_its_parent() {
+    let root = short_root();
+    let parent = empty_parent(&root);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o2700)).expect("set-group-id");
+
+    let socket = RunSocket::create(&parent).expect("run socket");
+
+    assert_eq!(mode(socket.dir()), 0o700);
+}
+
 #[test]
 fn two_runs_under_one_parent_get_different_directories() {
     let root = short_root();

@@ -40,6 +40,7 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
         return Err(refused(&sentinel, "the stand-in is not a directory"));
     }
     let mut masked_dirs = Vec::new();
+    let mut targets = Vec::new();
     for target in &mask.targets {
         let target = canonical_existing(target, "masked directory")?;
         if !target.is_dir() {
@@ -51,15 +52,20 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
                 format!("the stand-in `{}` overlaps it", sentinel.display()),
             ));
         }
-        refuse_alias(out, mounts, &target)?;
         // Only the topmost directories are mounted: the read-only stand-in
         // holds no place to mount another beneath it. Each one above has
         // already passed every check, and `starts_with` compares whole
         // components.
         if !masked_dirs.iter().any(|dir| target.starts_with(dir)) {
             masked_dirs.retain(|dir: &PathBuf| !dir.starts_with(&target));
-            masked_dirs.push(target);
+            masked_dirs.push(target.clone());
         }
+        targets.push(target);
+    }
+    // Checked once every listed directory is known: a path inside one is
+    // hidden with all of it.
+    for target in &targets {
+        refuse_alias(out, mounts, target, enclosing(&masked_dirs, target))?;
     }
     for dir in &masked_dirs {
         out.extend([
@@ -72,7 +78,7 @@ pub(super) fn append(out: &mut Vec<String>, mask: &Mask, mounts: &Mounts) -> Res
         let Some(file) = canonical_file(file)? else {
             continue;
         };
-        refuse_alias(out, mounts, &file)?;
+        refuse_alias(out, mounts, &file, enclosing(&masked_dirs, &file))?;
         // A file inside a masked directory is already hidden, and its
         // mount point is gone once the stand-in covers its parent.
         if masked_dirs.iter().any(|dir| file.starts_with(dir)) {
@@ -128,7 +134,7 @@ pub(super) fn hide(
                 ),
             ));
         }
-        refuse_alias(out, mounts, &target)?;
+        refuse_alias(out, mounts, &target, enclosing(&hidden_dirs, &target))?;
         // An empty filesystem over a directory already hides what is beneath
         // it, and a mount there would create the name it hides.
         if hidden_dirs.iter().any(|dir| target.starts_with(dir)) {
@@ -164,10 +170,17 @@ pub(super) fn plan_alias(args: &[String], target: &Path) -> Option<PathBuf> {
         })
 }
 
-fn refuse_alias(args: &[String], mounts: &Mounts, target: &Path) -> Result<()> {
+/// The directory of `dirs` that `path` is in, or `path` itself.
+fn enclosing<'a>(dirs: &'a [PathBuf], path: &'a Path) -> &'a Path {
+    dirs.iter()
+        .find(|dir| path.starts_with(dir))
+        .map_or(path, PathBuf::as_path)
+}
+
+fn refuse_alias(args: &[String], mounts: &Mounts, target: &Path, hidden: &Path) -> Result<()> {
     let alias = match plan_alias(args, target) {
         Some(alias) => Some(alias),
-        None => mounts.alias(target)?,
+        None => mounts.alias_within(target, hidden)?,
     };
     match alias {
         Some(alias) => Err(refused(

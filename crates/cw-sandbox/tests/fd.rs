@@ -136,3 +136,36 @@ fn a_child_reads_an_inherited_descriptor_at_its_target_number() {
         "CREDENTIAL_SENTINEL"
     );
 }
+
+/// Each target gets what its source named before any mapping ran, so a
+/// number can be both a target and a source.
+#[test]
+fn an_earlier_target_does_not_overwrite_a_later_source() {
+    let (_first_dir, first) = credential("first,");
+    let (_second_dir, second) = credential("second,");
+    let (one, two) = (first.as_raw_fd(), second.as_raw_fd());
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", &format!("cat <&{one}; cat <&{two}")])
+        .env_clear()
+        .stdin(std::process::Stdio::null());
+
+    // A swap: each target is the other mapping's source.
+    fd::attach(
+        &mut command,
+        &[
+            Inherited {
+                source: one,
+                target: two,
+            },
+            Inherited {
+                source: two,
+                target: one,
+            },
+        ],
+    );
+    let output = command.output().expect("run the child");
+
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "second,first,");
+}

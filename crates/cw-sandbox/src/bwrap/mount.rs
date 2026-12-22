@@ -61,11 +61,13 @@ impl Mounts {
             .split(|byte| *byte == b'\n')
             .filter_map(|line| {
                 let mut fields = line.split(|byte| *byte == b' ');
-                let _id = fields.next()?;
-                let _parent = fields.next()?;
-                let device = String::from_utf8_lossy(fields.next()?).into_owned();
-                let root = unescape(fields.next()?);
-                let mount_point = unescape(fields.next()?);
+                // No field is empty: a line of spaces is not a mount.
+                let mut field = || fields.next().filter(|field| !field.is_empty());
+                let _id = field()?;
+                let _parent = field()?;
+                let device = String::from_utf8_lossy(field()?).into_owned();
+                let root = unescape(field()?);
+                let mount_point = unescape(field()?);
                 Some(Entry {
                     device,
                     root,
@@ -95,7 +97,13 @@ impl Mounts {
     ///
     /// [`Error::Mask`] when `target` cannot be inspected.
     pub fn alias(&self, target: &Path) -> Result<Option<PathBuf>> {
-        if let Some(alias) = self.alias_outside(target, target)? {
+        self.alias_within(target, target)
+    }
+
+    /// [`Self::alias`] of `target` where all of `hidden`, `target` or a
+    /// directory above it, is hidden: only a path outside `hidden` counts.
+    pub(super) fn alias_within(&self, target: &Path, hidden: &Path) -> Result<Option<PathBuf>> {
+        if let Some(alias) = self.alias_outside(target, hidden)? {
             return Ok(Some(alias));
         }
         let beneath: BTreeSet<&Path> = self
@@ -108,7 +116,7 @@ impl Mounts {
             if identity(point).is_none() {
                 continue;
             }
-            if let Some(alias) = self.alias_outside(point, target)? {
+            if let Some(alias) = self.alias_outside(point, hidden)? {
                 return Ok(Some(alias));
             }
         }

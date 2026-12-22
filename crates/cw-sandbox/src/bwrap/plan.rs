@@ -15,6 +15,7 @@ use super::rule::{Rules, exact_or_subtree_root, is_exact_or_subtree, overlaps_wr
 use super::wrapper::Wrapper;
 use super::{git, mask, root, text};
 use crate::error::{Error, Result};
+use crate::fd::{self, Inherited};
 use crate::path::physical;
 use crate::rule::canonical_existing;
 
@@ -53,6 +54,11 @@ pub struct Plan {
     /// for as long as the plan, or a command built from it, exists.
     sources: Vec<Source>,
     evidence: Vec<Evidence>,
+    /// Descriptors the caller hands the child, mapped by [`Self::confine`].
+    inherited: Vec<Inherited>,
+    /// Where in `args` the caller's own [`Self::raw`] text names a
+    /// descriptor mount.
+    raw_descriptors: Vec<usize>,
     launchable: bool,
 }
 
@@ -103,6 +109,8 @@ impl Plan {
             host_end,
             sources: Vec::new(),
             evidence: Vec::new(),
+            inherited: Vec::new(),
+            raw_descriptors: Vec::new(),
             launchable,
         }
     }
@@ -120,7 +128,8 @@ impl Plan {
     }
 
     /// What ties each destination given to [`Self::bind_by_descriptor`] to
-    /// the object mounted there.
+    /// the object mounted there. With [`Self::inherit`], a launch may name a
+    /// copy of a source, the same object, in place of its number here.
     #[must_use]
     pub fn evidence(&self) -> &[Evidence] {
         &self.evidence
@@ -143,7 +152,8 @@ impl Plan {
     ///
     /// [`Error::RenderOnly`] for a plan from [`Self::render_only`];
     /// [`Error::NotLinux`] off Linux; [`Error::Untrusted`] for a candidate
-    /// wrapper that fails its check.
+    /// wrapper that fails its check; [`Error::Io`] and [`Error::Kernel`] when
+    /// a mount source cannot be copied clear of the inherited descriptors.
     pub fn confine<I, S>(&self, program: impl AsRef<OsStr>, args: I) -> Result<Command>
     where
         I: IntoIterator<Item = S>,
@@ -158,14 +168,58 @@ impl Plan {
             });
         }
         let mut command = Command::new(self.wrapper.verified()?);
+        let (options, sources) = self.clear_of_inherited()?;
         command
-            .args(&self.args)
+            .args(&options)
             .arg("--")
             .arg(program)
             .args(args)
             .env_clear();
-        inherit(&mut command, &self.sources);
+        fd::attach(&mut command, &self.inherited);
+        inherit(&mut command, &sources);
         Ok(command)
+    }
+
+    /// The options and mount sources to launch with: a source on or below
+    /// an inherited target is replaced by a copy above every target, and the
+    /// option that names it by the copy's number. The caller's own raw
+    /// options name the child's descriptors and are left as they are.
+    fn clear_of_inherited(&self) -> Result<(Vec<String>, Vec<Source>)> {
+        let mut options = self.args.clone();
+        let mut sources = self.sources.clone();
+        if self.inherited.is_empty() {
+            return Ok((options, sources));
+        }
+        for source in &mut sources {
+            let number = source.as_fd().as_raw_fd();
+            if self.inherited.iter().all(|mapped| mapped.target < number) {
+                continue;
+            }
+            let copy = source
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(|error| Error::io("retain the mount source", "/proc/self/fd", error))?;
+            let copy = fd::clear_of(copy, &self.inherited)?;
+            let (old, new) = (number.to_string(), copy.as_raw_fd().to_string());
+            for index in 0..options.len().saturating_sub(1) {
+                if is_descriptor_bind(&options[index])
+                    && options[index + 1] == old
+                    && !self.raw_descriptors.contains(&index)
+                {
+                    options[index + 1].clone_from(&new);
+                }
+            }
+            *source = Arc::new(copy);
+        }
+        Ok((options, sources))
+    }
+
+    /// Hand the child `fds` at their fixed numbers as well. Use this and
+    /// not [`crate::fd::attach`] on the command: a mount source of the plan
+    /// that sits on or below a target is passed to Bubblewrap as a copy
+    /// above every target, so no mapping overwrites it.
+    pub fn inherit(&mut self, fds: &[Inherited]) {
+        self.inherited.extend_from_slice(fds);
     }
 
     /// Append trusted options verbatim. Omit `--`. The plan scans adjacent
@@ -179,7 +233,12 @@ impl Plan {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.args.extend(args.into_iter().map(Into::into));
+        for arg in args.into_iter().map(Into::into) {
+            if is_descriptor_bind(&arg) {
+                self.raw_descriptors.push(self.args.len());
+            }
+            self.args.push(arg);
+        }
     }
 
     /// Start the program in `cwd`, a path inside the sandbox.
@@ -641,6 +700,7 @@ impl fmt::Debug for Plan {
             .field("host_end", &self.host_end)
             .field("sources", &sources)
             .field("evidence", &self.evidence)
+            .field("inherited", &self.inherited)
             .field("launchable", &self.launchable)
             .finish()
     }
@@ -708,6 +768,10 @@ fn anchor_deny_parents(
         mounts.push(("--bind", anchor.to_path_buf()));
     }
     Ok(())
+}
+
+fn is_descriptor_bind(option: &str) -> bool {
+    matches!(option, "--bind-fd" | "--ro-bind-fd")
 }
 
 /// The descriptor form of a pathname bind option.
