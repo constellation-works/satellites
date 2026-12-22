@@ -248,6 +248,10 @@ impl Profile {
     /// them, is repeated whole after that re-allow so it still holds, a
     /// clause whose path spans lines included. A mask added later holds by
     /// its own position.
+    ///
+    /// Only a clause that starts with exactly `(deny network-outbound ` and
+    /// one space is repeated. A caller's own network deny written in another
+    /// form goes after this call.
     pub fn network(&mut self, network: Network) {
         match network {
             Network::Any => {}

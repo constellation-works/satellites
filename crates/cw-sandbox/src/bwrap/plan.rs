@@ -218,6 +218,10 @@ impl Plan {
     /// not [`crate::fd::attach`] on the command: a mount source of the plan
     /// that sits on or below a target is passed to Bubblewrap as a copy
     /// above every target, so no mapping overwrites it.
+    ///
+    /// `landlock::tcp_connect_only` on the command [`Self::confine`] returns
+    /// runs after this mapping. Its ruleset must not sit on an inherited
+    /// number, and where it does the launch fails.
     pub fn inherit(&mut self, fds: &[Inherited]) {
         self.inherited.extend_from_slice(fds);
     }

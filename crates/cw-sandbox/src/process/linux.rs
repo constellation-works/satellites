@@ -133,3 +133,6 @@ fn parse_stat(text: &str) -> Option<Stat> {
         start: fields.get(19)?.parse().ok()?,
     })
 }
+
+#[cfg(test)]
+mod tests;
