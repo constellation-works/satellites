@@ -64,7 +64,7 @@ pub use grant::{
 };
 pub use mask::Mask;
 pub use mount::Mounts;
-pub use plan::{Plan, Unmountable};
+pub use plan::{Network, Plan, Unmountable};
 pub use probe::{Probe, Shortfall, probe, probe_as};
 pub use rule::Rules;
 pub use unmounted::{Unmounted, UnmountedDeny};

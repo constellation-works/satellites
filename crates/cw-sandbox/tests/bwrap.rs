@@ -20,7 +20,7 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
-    AnchorKind, Authority, Mask, Mounts, Plan, Rules, Unmountable, Wrapper, WriteGrant,
+    AnchorKind, Authority, Mask, Mounts, Network, Plan, Rules, Unmountable, Wrapper, WriteGrant,
     prepare_write_grants, write_grants,
 };
 use cw_sandbox::rule::WriteScope;
@@ -272,7 +272,7 @@ fn refused(modify: &[String], unmountable: Unmountable) -> (Error, Plan) {
 fn a_plan_starts_from_the_namespaces_and_a_private_tmp() {
     assert_eq!(Plan::render_only().args(), START);
     assert_eq!(
-        Plan::empty_root(Wrapper::Host, false).args(),
+        Plan::empty_root(Wrapper::Host, Network::None).args(),
         [
             "--unshare-all",
             "--new-session",
@@ -284,7 +284,7 @@ fn a_plan_starts_from_the_namespaces_and_a_private_tmp() {
         ]
     );
     assert_eq!(
-        Plan::empty_root(Wrapper::Host, true).args(),
+        Plan::empty_root(Wrapper::Host, Network::Host).args(),
         [
             "--unshare-all",
             "--new-session",
@@ -362,7 +362,7 @@ fn a_plan_for_reading_arguments_cannot_launch() {
     let rendered = Plan::render_only().confine("/bin/true", none.clone());
     assert!(matches!(rendered, Err(Error::RenderOnly)), "{rendered:?}");
 
-    let launchable = Plan::empty_root(Wrapper::Host, false).confine("/bin/true", none);
+    let launchable = Plan::empty_root(Wrapper::Host, Network::None).confine("/bin/true", none);
     if cfg!(target_os = "linux") {
         let command = launchable.expect("a command");
         assert_eq!(command.get_program(), "/usr/bin/bwrap");
@@ -401,7 +401,7 @@ fn a_candidate_wrapper_this_user_could_replace_is_refused() {
         assert!(matches!(check, Err(Error::Untrusted { .. })), "{check:?}");
         #[cfg(target_os = "linux")]
         {
-            let plan = Plan::empty_root(untrusted, false);
+            let plan = Plan::empty_root(untrusted, Network::None);
             let command = plan.confine("/bin/true", std::iter::empty::<&str>());
             assert!(
                 matches!(command, Err(Error::Untrusted { .. })),
@@ -1404,7 +1404,7 @@ fn a_runtime_table_binds_what_exists_and_keeps_a_link_a_link() {
     fs::write(lib.join("libc.so"), b"").expect("a file under a bound directory");
     fs::write(&cert, b"").expect("a readable path");
 
-    let mut plan = Plan::empty_root(Wrapper::Host, false);
+    let mut plan = Plan::empty_root(Wrapper::Host, Network::None);
     let before = plan.args().len();
     plan.runtime(
         &[
@@ -2386,7 +2386,7 @@ fn aliases_use_physical_sources_and_never_grant_extra_writes() {
     fs::create_dir_all(&state).expect("state");
     symlink(&host, &link).expect("host link");
     let pairs = [(link, PathBuf::from("/view"))];
-    let mut readonly = Plan::empty_root(Wrapper::Host, false);
+    let mut readonly = Plan::empty_root(Wrapper::Host, Network::None);
     let before = readonly.args().len();
     readonly.alias(&pairs).expect("alias");
     assert_eq!(

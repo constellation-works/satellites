@@ -64,7 +64,7 @@ pub struct UnmountedDeny { pub rule: String, pub reason: String }
 pub struct Plan { /* the options, and the open mount sources they name */ }
 impl Plan {
     pub fn host_readonly(wrapper: Wrapper) -> Result<Self, Error>;
-    pub fn empty_root(wrapper: Wrapper, share_net: bool) -> Self;
+    pub fn empty_root(wrapper: Wrapper, network: Network) -> Self; // Network { Host, None }
     /// The host start without the host's entries. Cannot be launched.
     pub fn render_only() -> Self;
     pub fn args(&self) -> &[String];
@@ -137,7 +137,7 @@ The module's own documentation gives the order a caller writes the clauses in.
 - **An empty root starts writable.** To seal it, append `--remount-ro /` after adding the mounts.
 - **Reads are not restricted.** Over `host_readonly` the child reads everything the user can, except what `mask` or `hide` covers. `empty_root` shows only what the caller binds.
 - **The host's wrapper is trusted by its path.** `/usr/bin/bwrap` gets no ownership check: a host whose `/usr/bin` an attacker can write is not one this module defends.
-- **The network is the host's** unless the plan starts from `empty_root` without `share_net`.
+- **The network is the host's** unless the plan starts from `empty_root` with `Network::None`.
 - **No system call filter and no capability drop** beyond what Bubblewrap does itself.
 - **A deny holds what exists when the plan is written.** A name created afterwards under a wildcard deny is not mounted. `Unmountable::Refuse` refuses such a plan where it matters; `Unmountable::Defer` leaves the check after the run to the caller.
 - **A restored scratch directory is shown.** `restore_scratch` binds the host's directory read-only, so the child reads what else it holds.

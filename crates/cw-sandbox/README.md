@@ -46,7 +46,7 @@ Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `Source`, a shared open object, for these and for a mount by descriptor; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `ReadBoundary`; `probe`, `probe_once` (asked once and remembered) and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
-| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
+| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Network`, `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
 | `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
 ## Seatbelt
@@ -445,7 +445,7 @@ The broker's:
   user can, except what `mask` or `hide` covers. `Plan::empty_root` shows only
   what the caller binds.
 - `/usr/bin/bwrap` gets no ownership check. The network is the host's unless the
-  plan starts from `empty_root` without `share_net`. There is no system call filter
+  plan starts from `empty_root` with `Network::None`. There is no system call filter
   and no capability drop beyond Bubblewrap's own.
 - A deny holds what exists when the plan is written. A name created later under a
   wildcard deny has no mount: `Refuse` refuses such a plan where a writable mount

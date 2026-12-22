@@ -20,6 +20,15 @@ use crate::fd::{self, Inherited, Source};
 use crate::path::{below, physical};
 use crate::rule::canonical_existing;
 
+/// What a plan that starts from an empty root may reach over the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// The host's network.
+    Host,
+    /// No network: the child's namespace is new and nothing is added to it.
+    None,
+}
+
 /// What the rule clause does with a deny that no mount can hold: one with
 /// a wildcard other than a trailing `/**`, one whose path does not exist
 /// yet, or one that matches a dangling link.
@@ -87,12 +96,12 @@ impl Plan {
     }
 
     /// Start from an empty root with `/proc` and `/dev` and nothing of the
-    /// host. Every path the child may see is added by a later clause. With
-    /// `share_net` the network is the host's; without it the child has
-    /// none. To seal the root itself, append `--remount-ro /` after the binds.
+    /// host. Every path the child may see is added by a later clause.
+    /// `network` says whether it has the host's network. To seal the root
+    /// itself, append `--remount-ro /` after the binds.
     #[must_use]
-    pub fn empty_root(wrapper: Wrapper, share_net: bool) -> Self {
-        Self::start(wrapper, root::empty_root(share_net), true, 0)
+    pub fn empty_root(wrapper: Wrapper, network: Network) -> Self {
+        Self::start(wrapper, root::empty_root(network), true, 0)
     }
 
     /// [`Self::host_readonly`] with the host's entries left out, so the

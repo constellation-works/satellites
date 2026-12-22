@@ -23,7 +23,7 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
-    Authority, Mask, Mounts, Plan, Probe, Rules, Unmountable, Wrapper, probe, probe_as,
+    Authority, Mask, Mounts, Network, Plan, Probe, Rules, Unmountable, Wrapper, probe, probe_as,
 };
 use cw_sandbox::fd::Inherited;
 use cw_supervise::{Cap, End, Run};
@@ -952,14 +952,14 @@ fn an_empty_root_holds_only_the_runtime_and_no_network() {
     ]
     .map(PathBuf::from)
     .into();
-    let build = |share_net| {
-        let mut plan = Plan::empty_root(wrapper.clone(), share_net);
+    let build = |network| {
+        let mut plan = Plan::empty_root(wrapper.clone(), network);
         plan.runtime(&runtime, &[], &[]).expect("the runtime table");
         plan
     };
 
     let ran = run(
-        &build(false),
+        &build(Network::None),
         &format!("try etc test -e /etc\ntry home test -e /home\ntry usr test -d /usr\n{LINKS}"),
         &[],
     );
@@ -975,7 +975,7 @@ fn an_empty_root_holds_only_the_runtime_and_no_network() {
         .lines()
         .filter(|line| line.contains(':'))
         .count();
-    let ran = run(&build(true), LINKS, &[]);
+    let ran = run(&build(Network::Host), LINKS, &[]);
     assert_eq!(results(&ran), [format!("links={host}")], "{}", ran.stderr);
 }
 
@@ -1095,7 +1095,7 @@ fn a_plans_own_descriptors_release_no_record_lock() {
     assert!(another_process_finds_a_lock(&opened), "the lock is taken");
 
     for inherited in [false, true] {
-        let mut plan = Plan::empty_root(wrapper.clone(), true);
+        let mut plan = Plan::empty_root(wrapper.clone(), Network::Host);
         let (text, elsewhere) = (exact(&file), exact(&seen));
         plan.raw(["--bind", &text, &text, "--ro-bind", &text, &elsewhere]);
         plan.bind_by_descriptor(vec![Authority {

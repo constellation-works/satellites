@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::plan::Network;
 use super::text;
 use crate::error::{Error, Result};
 
@@ -45,10 +46,10 @@ pub(super) fn render_only() -> Vec<String> {
 
 /// The start of a constructed root: the namespaces, `/proc` and `/dev`,
 /// and nothing of the host.
-pub(super) fn empty_root(share_net: bool) -> Vec<String> {
+pub(super) fn empty_root(network: Network) -> Vec<String> {
     let mut args =
         Vec::from(["--unshare-all", "--new-session", "--die-with-parent"].map(String::from));
-    if share_net {
+    if network == Network::Host {
         args.push("--share-net".to_owned());
     }
     args.extend(["--proc", "/proc", "--dev", "/dev"].map(String::from));
