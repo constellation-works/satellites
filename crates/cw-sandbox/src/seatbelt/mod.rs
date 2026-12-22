@@ -33,4 +33,4 @@ mod tests;
 pub use crate::rule::WriteScope;
 pub use filter::{deny_rule_reaches, escape, literal, regex_escape, subpath};
 pub use probe::{Probe, WRAPPER, probe, probe_fresh, wrapper};
-pub use profile::{Network, Profile};
+pub use profile::{Network, Profile, ReadBoundary};

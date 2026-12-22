@@ -23,6 +23,20 @@ pub enum Network {
     Any,
 }
 
+/// What [`Profile::read_boundary`] denies and what it re-allows.
+///
+/// The three lists have one type and opposite meanings, so each is named
+/// where it is filled, and there is no default to leave one out by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadBoundary<'a> {
+    /// The directories the child must not read beneath.
+    pub denied_subpaths: &'a [PathBuf],
+    /// The directories readable again, with everything beneath them.
+    pub readable_subpaths: &'a [PathBuf],
+    /// The single files readable again.
+    pub readable_files: &'a [PathBuf],
+}
+
 /// A Seatbelt profile being written.
 ///
 /// SBPL decides an operation by the last clause that matches it, so the
@@ -330,9 +344,8 @@ impl Profile {
         Ok(())
     }
 
-    /// Deny reads beneath each of `denied_subpaths`, then re-allow the
-    /// trees in `readable_subpaths` and the single files in
-    /// `readable_files`.
+    /// Deny reads beneath each of the boundary's denied directories, then
+    /// re-allow its readable directories and files.
     ///
     /// A re-allowed path inside a denied tree is reached through
     /// directories that stay denied. Each of those gets a metadata read on
@@ -354,18 +367,13 @@ impl Profile {
     /// # Errors
     ///
     /// As [`Self::mask_subpaths`].
-    pub fn read_boundary(
-        &mut self,
-        denied_subpaths: &[PathBuf],
-        readable_subpaths: &[PathBuf],
-        readable_files: &[PathBuf],
-    ) -> Result<()> {
+    pub fn read_boundary(&mut self, boundary: ReadBoundary<'_>) -> Result<()> {
         let resolve = |what, paths: &[PathBuf]| -> Result<Vec<String>> {
             paths.iter().map(|path| physical_text(what, path)).collect()
         };
-        let denied = resolve("denied directory", denied_subpaths)?;
-        let trees = resolve("readable directory", readable_subpaths)?;
-        let leaves = resolve("readable file", readable_files)?;
+        let denied = resolve("denied directory", boundary.denied_subpaths)?;
+        let trees = resolve("readable directory", boundary.readable_subpaths)?;
+        let leaves = resolve("readable file", boundary.readable_files)?;
         let mut clauses = holder_pins(&denied)?;
         for path in &denied {
             let filter = format!("(subpath \"{}\")", escape(path));

@@ -17,7 +17,9 @@
               what it left, and reads the one switch that makes a skip a failure"
 )]
 
-use cw_sandbox::seatbelt::{Network, Probe, Profile, escape, probe, probe_fresh, regex_escape};
+use cw_sandbox::seatbelt::{
+    Network, Probe, Profile, ReadBoundary, escape, probe, probe_fresh, regex_escape,
+};
 use cw_supervise::{Cap, End, Run};
 use std::fs;
 use std::io::{self, Write as _};
@@ -870,11 +872,11 @@ fn a_read_boundary_opens_only_what_it_names_inside_a_denied_tree() {
     fs::write(state.join("sessions/two"), b"hidden\n").expect("denied");
     let mut profile = open_but_read_only();
     profile
-        .read_boundary(
-            std::slice::from_ref(&state),
-            &[state.join("plugins/mine")],
-            &[state.join("sessions/one")],
-        )
+        .read_boundary(ReadBoundary {
+            denied_subpaths: std::slice::from_ref(&state),
+            readable_subpaths: &[state.join("plugins/mine")],
+            readable_files: &[state.join("sessions/one")],
+        })
         .expect("a read boundary");
 
     let ran = run(
@@ -949,11 +951,11 @@ fn a_read_boundary_holds_what_it_denies_where_writes_are_allowed() {
     let (_dir, root, state) = tree();
     let mut profile = writable(&root);
     profile
-        .read_boundary(
-            std::slice::from_ref(&state),
-            &[state.join("plugins/mine")],
-            &[state.join("sessions/one")],
-        )
+        .read_boundary(ReadBoundary {
+            denied_subpaths: std::slice::from_ref(&state),
+            readable_subpaths: &[state.join("plugins/mine")],
+            readable_files: &[state.join("sessions/one")],
+        })
         .expect("a read boundary");
     let ran = run(&profile, &script(&root, &state));
 

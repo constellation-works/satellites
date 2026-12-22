@@ -15,8 +15,8 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::seatbelt::{
-    Network, Probe, Profile, WriteScope, deny_rule_reaches, escape, literal, probe_fresh,
-    regex_escape, subpath,
+    Network, Probe, Profile, ReadBoundary, WriteScope, deny_rule_reaches, escape, literal,
+    probe_fresh, regex_escape, subpath,
 };
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -398,7 +398,11 @@ fn a_relative_rule_or_path_is_refused() {
             .map(|_unlisted| ()),
         profile.mask_subpaths(&[PathBuf::from("ws")]),
         profile.mask_files(&[PathBuf::from("ws")]),
-        profile.read_boundary(&[PathBuf::from("ws")], &[], &[]),
+        profile.read_boundary(ReadBoundary {
+            denied_subpaths: &[PathBuf::from("ws")],
+            readable_subpaths: &[],
+            readable_files: &[],
+        }),
         subpath(Path::new("ws")).map(|_filter| ()),
         deny_rule_reaches("ws/**", Path::new("/ws")).map(|_reaches| ()),
     ];
@@ -726,17 +730,17 @@ fn loopback_repeats_a_socket_deny_whose_path_spans_lines_whole() {
 fn a_read_boundary_lets_resolution_through_the_denied_directories_only() {
     let mut profile = Profile::empty();
     profile
-        .read_boundary(
-            &[
+        .read_boundary(ReadBoundary {
+            denied_subpaths: &[
                 PathBuf::from("/cw-golden/state"),
                 PathBuf::from("/cw-golden/other"),
             ],
-            &[
+            readable_subpaths: &[
                 PathBuf::from("/cw-golden/state/plugins/mine"),
                 PathBuf::from("/cw-golden/elsewhere"),
             ],
-            &[PathBuf::from("/cw-golden/state/sessions/one.json")],
-        )
+            readable_files: &[PathBuf::from("/cw-golden/state/sessions/one.json")],
+        })
         .expect("a read boundary");
 
     // Each denied tree is held in place as well, but for the readable tree
@@ -812,7 +816,13 @@ fn a_mask_and_a_read_boundary_pin_the_directories_above_them() {
     let mut file = Profile::empty();
     file.mask_files(&[holder.join("absent")]).expect("a mask");
     let mut boundary = Profile::empty();
-    boundary.read_boundary(&tree, &[], &[]).expect("a boundary");
+    boundary
+        .read_boundary(ReadBoundary {
+            denied_subpaths: &tree,
+            readable_subpaths: &[],
+            readable_files: &[],
+        })
+        .expect("a boundary");
 
     let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
     let own = holder.display();

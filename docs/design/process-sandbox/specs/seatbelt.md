@@ -48,8 +48,10 @@ impl Profile {
     pub fn network(&mut self, network: Network);
     pub fn mask_subpaths(&mut self, subpaths: &[PathBuf]) -> Result<(), Error>;
     pub fn mask_files(&mut self, files: &[PathBuf]) -> Result<(), Error>;
-    pub fn read_boundary(&mut self, denied_subpaths: &[PathBuf], readable_subpaths: &[PathBuf], readable_files: &[PathBuf]) -> Result<(), Error>;
+    pub fn read_boundary(&mut self, boundary: ReadBoundary<'_>) -> Result<(), Error>;
 }
+/// Three lists of one type and opposite meanings, so each is named.
+pub struct ReadBoundary<'a> { pub denied_subpaths: &'a [PathBuf], pub readable_subpaths: &'a [PathBuf], pub readable_files: &'a [PathBuf] }
 pub enum Network { None, Loopback, Any }
 pub struct WriteScope<'a> { pub root: &'a Path, pub rules: &'a [String] }
 
