@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
@@ -683,6 +684,39 @@ class SubprocessContractTest(unittest.TestCase):
         self.assert_isolated_env_report(leader_env_file)
         self.assert_isolated_env_report(grandchild_env_file)
 
+    @contextmanager
+    def timeout_held_until(self, ready, limit=30.0):
+        """Stop ``run_cli``'s clock until the child has written ``ready``.
+
+        The clock then runs on from where it stood, so all of a timeout passes
+        after the child is ready and its startup counts for none of it. Yields
+        a list that receives the time ``ready`` was first seen. After ``limit``
+        seconds the clock is released anyway and the test fails once
+        ``run_cli`` returns; the release does not interrupt a blocked call.
+        """
+        real = time.monotonic
+        start = real()
+        ready_at = []
+        released_at = []
+
+        def clock():
+            now = real()
+            if not released_at:
+                if ready.exists():
+                    ready_at.append(now)
+                    released_at.append(now)
+                elif now - start >= limit:
+                    released_at.append(now)
+                else:
+                    return start
+            return start + (now - released_at[0])
+
+        held = SimpleNamespace(monotonic=clock, sleep=time.sleep)
+        with patch.object(gate, "time", held):
+            yield ready_at
+        if not ready_at:
+            self.fail(f"the child never reported ready by writing {ready}")
+
     def wait_for_file(self, path, timeout=3.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -900,17 +934,16 @@ subprocess.Popen(
 time.sleep(30)
 """,
         )
-        start = time.monotonic()
-        with self.assertRaises(gate.GateError) as ctx:
-            gate.run_cli(
-                [str(cmd)],
-                label="gh api timeout-check",
-                timeout=0.35,
-                grace=0.25,
-            )
-        elapsed = time.monotonic() - start
-        self.assertGreaterEqual(elapsed, 0.5)
-        self.assertLess(elapsed, 5.0)
+        with self.timeout_held_until(ready_file) as ready_at:
+            with self.assertRaises(gate.GateError) as ctx:
+                gate.run_cli(
+                    [str(cmd)],
+                    label="gh api timeout-check",
+                    timeout=0.35,
+                    grace=0.25,
+                )
+        self.assertGreaterEqual(time.monotonic() - ready_at[0], 0.5)
+        self.assertLess(time.monotonic() - ready_at[0], 5.0)
         message = str(ctx.exception)
         self.assertIn("gh api timeout-check", message)
         self.assertIn("timed out", message)
@@ -929,6 +962,7 @@ time.sleep(30)
     @_requires_waitid
     def test_timeout_sends_sigterm_before_sigkill_and_remains_unverified(self):
         marker = self.tmp / "saw-sigterm"
+        ready_file = self.tmp / "handler-installed"
         cmd = self.make_script(
             "polite-child",
             f"""
@@ -943,19 +977,20 @@ def handle(signum, frame):
     atomic_write({str(marker)!r}, str(signum))
     os._exit(0)
 signal.signal(signal.SIGTERM, handle)
+atomic_write({str(ready_file)!r}, "ready")
 time.sleep(30)
 """,
         )
-        start = time.monotonic()
-        with self.assertRaises(gate.GateError) as ctx:
-            gate.run_cli(
-                [str(cmd)],
-                label="gh pr view polite-check",
-                timeout=0.25,
-                # An unreaped leader can keep the group observable for all of grace.
-                grace=0.5,
-            )
-        self.assertLess(time.monotonic() - start, 2.0)
+        with self.timeout_held_until(ready_file) as ready_at:
+            with self.assertRaises(gate.GateError) as ctx:
+                gate.run_cli(
+                    [str(cmd)],
+                    label="gh pr view polite-check",
+                    timeout=0.25,
+                    # An unreaped leader can keep the group observable for all of grace.
+                    grace=0.5,
+                )
+        self.assertLess(time.monotonic() - ready_at[0], 2.0)
         self.assertEqual(self.wait_for_file(marker), str(signal.SIGTERM.value))
         self.assertIn("gh pr view polite-check", str(ctx.exception))
         self.assertIn("timed out", str(ctx.exception))
@@ -1449,6 +1484,7 @@ time.sleep(30)
     @_requires_waitid
     def test_timeout_allows_member_cleanup_after_leader_exits(self):
         marker = self.tmp / "member-finished"
+        ready_file = self.tmp / "member-ready"
         cmd = self.make_script(
             "member-grace",
             f"""
@@ -1465,11 +1501,13 @@ def finish(*_):
     os._exit(0)
 if os.fork() == 0:
     signal.signal(signal.SIGTERM, finish)
+    atomic_write({str(ready_file)!r}, "ready")
 time.sleep(10)
 """,
         )
-        with self.assertRaisesRegex(gate.GateError, "member timed out"):
-            gate.run_cli([str(cmd)], label="member", timeout=0.6, grace=0.6)
+        with self.timeout_held_until(ready_file):
+            with self.assertRaisesRegex(gate.GateError, "member timed out"):
+                gate.run_cli([str(cmd)], label="member", timeout=0.6, grace=0.6)
         self.assertEqual(marker.read_text(), "finished")
 
     @_requires_waitid
