@@ -6,7 +6,14 @@
 //! holder dies, so a crash cannot wedge the data the way a create-if-absent
 //! lock file would; deleting the file would let a third process lock a fresh
 //! file at the same path while a second still holds the old one. Rust opens
-//! files close-on-exec, so a child process never inherits it.
+//! files close-on-exec, so a child that runs another program does not keep
+//! it. A child that forks without running one shares the lock: it stays held
+//! while that child has the file open, and dropping the [`Lock`] there
+//! releases it for the parent too.
+//!
+//! The lock is for a local filesystem. On a network or user-space filesystem
+//! (NFS, SMB, FUSE) an advisory lock may exclude only processes on the same
+//! machine, or be emulated with other rules.
 //!
 //! - **Every acquire opens the file again**, and the lock belongs to that
 //!   open file, so a second thread of one process waits like another

@@ -15,6 +15,10 @@ use crate::inspect::inspect_dir;
 /// pass [`inspect_dir`]. As elsewhere in this crate, processes of the same user
 /// are trusted. Native Windows relies on the caller to protect ancestors.
 ///
+/// The returned path is absolute but keeps system links, such as macOS's
+/// `/var`, which [`stage_copy`](super::stage_copy) and
+/// [`read_consistent`](super::read_consistent) refuse.
+///
 /// # Errors
 ///
 /// Refuses parent traversal, unsafe ancestry, links at the root itself and
