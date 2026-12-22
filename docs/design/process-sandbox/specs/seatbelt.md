@@ -45,6 +45,7 @@ impl Profile {
     pub fn pin_denied_ancestors(&mut self, read: &[String], modify: &[String], scratch_roots: &[PathBuf]) -> Result<Vec<PathBuf>, Error>;
     /// One `file-read*` deny per `!` rule, in order.
     pub fn read_denies(&mut self, read: &[String]) -> Result<(), Error>;
+    /// A caller that wants nothing added does not call it.
     pub fn network(&mut self, network: Network);
     pub fn mask_subpaths(&mut self, subpaths: &[PathBuf]) -> Result<(), Error>;
     pub fn mask_files(&mut self, files: &[PathBuf]) -> Result<(), Error>;
@@ -52,7 +53,7 @@ impl Profile {
 }
 /// Three lists of one type and opposite meanings, so each is named.
 pub struct ReadBoundary<'a> { pub denied_subpaths: &'a [PathBuf], pub readable_subpaths: &'a [PathBuf], pub readable_files: &'a [PathBuf] }
-pub enum Network { None, Loopback, Any }
+pub enum Network { None, Loopback }
 // `WriteScope` is `cw_sandbox::rule::WriteScope`, the one Bubblewrap's rules take too.
 
 pub enum Probe { Applied, Refused(String), Absent(String), Failed(String), NotMacos }

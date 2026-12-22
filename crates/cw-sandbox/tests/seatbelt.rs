@@ -677,7 +677,6 @@ fn loopback_repeats_the_socket_denies_written_before_it() {
     profile
         .mask_subpaths(&[PathBuf::from("/cw-golden/agent")])
         .expect("a mask");
-    profile.network(Network::Any);
     let before = profile.text().to_owned();
     profile.network(Network::Loopback);
 

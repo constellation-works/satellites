@@ -19,8 +19,6 @@ pub enum Network {
     /// Only endpoints on the loopback interface, and Unix sockets the
     /// profile has not masked.
     Loopback,
-    /// Whatever the profile already allows: nothing is added.
-    Any,
 }
 
 /// What [`Profile::read_boundary`] denies and what it re-allows.
@@ -256,6 +254,9 @@ impl Profile {
 
     /// Append the network clause.
     ///
+    /// A caller that wants nothing added, leaving the network to what the
+    /// profile already allows, does not call this.
+    ///
     /// [`Network::Loopback`] denies the network and re-allows loopback
     /// addresses and Unix sockets. Every `(deny network-outbound ...)`
     /// clause already in the profile, as [`Self::mask_subpaths`] writes
@@ -268,7 +269,6 @@ impl Profile {
     /// form goes after this call.
     pub fn network(&mut self, network: Network) {
         match network {
-            Network::Any => {}
             Network::None => self.text.push_str("(deny network*)\n"),
             Network::Loopback => {
                 let socket_denies: Vec<String> = clauses(&self.text)

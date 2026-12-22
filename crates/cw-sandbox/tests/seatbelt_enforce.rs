@@ -1011,14 +1011,16 @@ fn the_network_clause_refuses_all_or_all_but_loopback() {
     let script = format!("/usr/bin/nc -z -w 5 127.0.0.1 {port}; echo connect=$?");
     let connect = |network| {
         let mut profile = open_but_read_only();
-        profile.network(network);
+        if let Some(network) = network {
+            profile.network(network);
+        }
         let ran = run(&profile, &script);
         results(&ran).join(",")
     };
 
-    assert_eq!(connect(Network::Any), "connect=0");
-    assert_eq!(connect(Network::Loopback), "connect=0");
-    assert_eq!(connect(Network::None), "connect=1");
+    assert_eq!(connect(None), "connect=0");
+    assert_eq!(connect(Some(Network::Loopback)), "connect=0");
+    assert_eq!(connect(Some(Network::None)), "connect=1");
 
     // A masked directory whose name holds a newline: the socket deny that
     // loopback repeats is a whole clause, so the profile still applies.

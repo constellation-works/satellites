@@ -428,7 +428,8 @@ The broker's:
 - A profile is checked when it is applied, not when it is written. A clause the
   kernel refuses ends `sandbox-exec` before the program runs.
 - `Network::Loopback` allows every local port and every Unix socket the profile has
-  not masked. There are no per-port rules.
+  not masked. There are no per-port rules. To add nothing about the network, do not
+  call `Profile::network`.
 - `sandbox-exec` finds a program with no `/` in its name on its own default path.
   Pass an absolute path.
 - `deny_rule_reaches` answers for the whole directory above a glob's first wildcard:
