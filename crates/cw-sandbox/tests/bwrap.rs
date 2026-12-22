@@ -2091,6 +2091,35 @@ fn a_listed_path_is_checked_against_the_listed_directory_around_it() {
     }
 }
 
+/// Spaces alone make no fields.
+#[test]
+fn a_mount_line_of_blanks_is_not_a_mount() {
+    assert_eq!(Mounts::parse(b"    \n     \n"), Mounts::parse(b""));
+}
+
+/// A scoped rule is written as its own physical path, and `.` is not part
+/// of one.
+#[test]
+fn a_scoped_rule_with_a_dot_in_its_path_is_refused() {
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    fs::create_dir_all(workspace.join("real")).expect("the workspace");
+    for tail in ["./real", "./absent", "real/."] {
+        let rules = [subtree(&workspace.join(tail))];
+        let result = Rules::expand(
+            &rules,
+            Some(WriteScope {
+                root: &workspace,
+                rules: &rules,
+            }),
+        );
+        assert!(
+            matches!(result, Err(Error::Scope { .. })),
+            "{tail}: {result:?}"
+        );
+    }
+}
+
 #[test]
 fn deny_overlap_uses_the_same_physical_path_as_the_grant() {
     let (_dir, root) = root();

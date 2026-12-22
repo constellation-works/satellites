@@ -61,11 +61,13 @@ impl Mounts {
             .split(|byte| *byte == b'\n')
             .filter_map(|line| {
                 let mut fields = line.split(|byte| *byte == b' ');
-                let _id = fields.next()?;
-                let _parent = fields.next()?;
-                let device = String::from_utf8_lossy(fields.next()?).into_owned();
-                let root = unescape(fields.next()?);
-                let mount_point = unescape(fields.next()?);
+                // No field is empty: a line of spaces is not a mount.
+                let mut field = || fields.next().filter(|field| !field.is_empty());
+                let _id = field()?;
+                let _parent = field()?;
+                let device = String::from_utf8_lossy(field()?).into_owned();
+                let root = unescape(field()?);
+                let mount_point = unescape(field()?);
                 Some(Entry {
                     device,
                     root,
