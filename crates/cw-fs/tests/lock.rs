@@ -555,3 +555,41 @@ fn a_recorded_pid_of_another_user_is_not_named() -> TestResult {
     drop(held);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_lock_file_holding_anything_else_names_nobody_and_is_rewritten() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".lock");
+    let oversized = vec![b'{'; 10_000];
+    let contents: [&[u8]; 6] = [
+        b"",
+        b"{",
+        b"\xff\xfe\x00",
+        b"not a record\x1b[2J",
+        br#"{"pid":1,"pid":1,"time":"t","label":"l"}"#,
+        &oversized,
+    ];
+
+    for content in contents {
+        let held = Lock::acquire(&path, "t", Duration::ZERO)?;
+        std::fs::write(&path, content)?;
+        let waiting = path.clone();
+        let refused =
+            std::thread::spawn(move || Lock::acquire(&waiting, "u", Duration::ZERO).err())
+                .join()
+                .map_err(|_| "the waiter panicked")?
+                .ok_or("a held lock was taken")?;
+        assert!(
+            matches!(refused, Error::Locked { holder: None, .. }),
+            "{refused:?}"
+        );
+        assert!(!refused.to_string().contains('\x1b'), "{refused}");
+        drop(held);
+    }
+
+    let held = Lock::acquire(&path, "after", Duration::ZERO)?;
+    assert!(std::fs::read_to_string(&path)?.contains("\"label\":\"after\""));
+    drop(held);
+    Ok(())
+}
