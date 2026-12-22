@@ -60,7 +60,7 @@ Counted from the per-file verdicts, roughly half of the 11,400 non-test lines in
 
 ### 3.2 Writers
 
-Each backend has one writer. A caller starts it, adds clauses in the order it wants them emitted, and ends with `confine`. Landlock modifies the caller's `Command` in place (preserving its existing `env_clear()` and explicit mappings). Bubblewrap and Seatbelt cannot inspect whether `env_clear()` was called on an incoming `std::process::Command`, so reconstructing a wrapper from `Command`'s getters alone cannot distinguish a cleared command from an inherited one with the same explicit mappings; both wrappers therefore build a fresh wrapper `Command` from `(program, args)` with an empty environment (`env_clear()`), and the caller applies its complete allowlisted environment (matching `linux_sandbox/spawn.rs:54–81` and `macos_sandbox/spawn.rs:26–59` at Orbit `77e31a430b`), working directory, standard streams and inherited descriptors to the returned command, with no environment values in wrapper `argv` ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10, §R12). For Landlock and Bubblewrap, `confine` also yields a guard that must stay alive through spawn. Seatbelt returns only a `Command` and needs no descriptor guard. The names below are the proposal; each stage's port fixes the ones it ships. The shapes are fixed now, because each one is a behaviour of Orbit's that the port must keep.
+Each backend has one writer. A caller starts it, adds clauses in the order it wants them emitted, and ends with `confine`. Landlock modifies the caller's `Command` in place (preserving its existing `env_clear()` and explicit mappings). Bubblewrap and Seatbelt cannot inspect whether `env_clear()` was called on an incoming `std::process::Command`, so reconstructing a wrapper from `Command`'s getters alone cannot distinguish a cleared command from an inherited one with the same explicit mappings; both wrappers therefore build a fresh wrapper `Command` from `(program, args)` with an empty environment (`env_clear()`), and the caller applies its complete allowlisted environment (matching `linux_sandbox/spawn.rs:54–81` and `macos_sandbox/spawn.rs:26–59` at Orbit `77e31a430b`), working directory, standard streams and inherited descriptors to the returned command, with no environment values in wrapper `argv` ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10, §R12). What a child needs open until it starts belongs to the command: no backend hands the caller a guard to keep. The names below are the proposal; each stage's port fixes the ones it ships. The shapes are fixed now, because each one is a behaviour of Orbit's that the port must keep.
 
 **Landlock.**
 
@@ -71,7 +71,8 @@ let scope = landlock::Scope { confine_writes: true, deny_tcp }.require(landlock:
 let grants = landlock::Boundary { read, read_denies, read_exclusions, write, write_files }
     .grants(landlock::Extra { carved: &host_grants, uncarved: &program_and_device_grants })?;
 // 3. Build the ruleset in the parent and attach it, with any descriptors the child inherits.
-let confined = landlock::Ruleset::new(&grants, scope)?.inherit(&fds).confine(command)?;
+//    The command holds the ruleset and the descriptors from here.
+landlock::Ruleset::new(&grants, scope)?.inherit(&fds).confine(command)?;
 ```
 
 - **The check comes first.** Compiling grants can create a missing write root, so the rights are refused before it runs (`linux_landlock/spawn.rs:28–31`).
@@ -91,11 +92,10 @@ plan.alias(&host_path, &inside_path)?;
 plan.mask(&hidden_dirs, &hidden_files)?;
 plan.bind_by_descriptor(authority)?;
 plan.chdir(&cwd);
-let (mut command, guard) = plan.confine(program, args)?;  // cleared wrapper Command + fd guard
+let mut command = plan.confine(program, args)?;           // cleared wrapper Command; it holds the mount sources
 for (key, value) in allowlisted_env {
     command.env(key, value);
 }
-// Keep `guard` alive until `command` has spawned.
 ```
 
 - **The rule clause has two modes, as Orbit's compiler does.** For a direct invocation it refuses two kinds of deny. The first overlaps a writable root and cannot be pinned by a mount: an exact or subtree deny whose path is absent, or a glob that is neither exact nor a subtree (`linux_sandbox/argv.rs:207–219`, `rules.rs:164–197`). The second matches a dangling link, wherever it is (`argv.rs:222–233`). An absent deny outside every writable root is not refused: it compiles with no mount, because nothing inside the sandbox can create it. For a caller that guards the run afterwards, neither kind is refused and both are reported.
@@ -104,7 +104,7 @@ for (key, value) in allowlisted_env {
 - **A bind by descriptor keeps its evidence.** `bind_by_descriptor` replaces a writable bind's source with an open descriptor and records the object's device and inode, and refuses when the plan has no such bind (`argv.rs:386–438`).
 - **Three starts.** `host_readonly` is the agent posture. `empty_root` is deny by default, from Orbit's build profile (`build_sandbox/linux.rs:56`). `render_only` leaves the host entries out so that a golden is the same on every machine, and cannot be launched (`argv.rs:361–382`).
 - **A caller-added Bubblewrap candidate is checked twice**: before the probe executes it and again at launch (`probe.rs:236`, `spawn.rs:63–66`). The distribution's `/usr/bin/bwrap` is accepted by path and is not checked for ownership.
-- **`confine` builds a cleared wrapper command.** Like Seatbelt, `std::process::Command` does not expose whether `env_clear()` was called, so reconstructing a `bwrap` command from `Command`'s getters alone cannot preserve a caller-cleared environment. `confine` takes `program` and `args`, builds a new `bwrap` command with `env_clear()` applied, and returns it with the guard holding any mount-source descriptors open until spawn; if stage 4 instead accepts a caller `Command`, it must take an explicit environment policy rather than inspecting `get_envs()`. The caller applies its complete allowlisted environment (matching `linux_sandbox/spawn.rs:54–81` at Orbit `77e31a430b`), standard streams and inherited descriptors to the returned command, with no environment values in `bwrap`'s `argv` ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10, §R12).
+- **`confine` builds a cleared wrapper command.** Like Seatbelt, `std::process::Command` does not expose whether `env_clear()` was called, so reconstructing a `bwrap` command from `Command`'s getters alone cannot preserve a caller-cleared environment. `confine` takes `program` and `args`, builds a new `bwrap` command with `env_clear()` applied, and returns it holding any mount-source descriptors open; if stage 4 instead accepts a caller `Command`, it must take an explicit environment policy rather than inspecting `get_envs()`. The caller applies its complete allowlisted environment (matching `linux_sandbox/spawn.rs:54–81` at Orbit `77e31a430b`), standard streams and inherited descriptors to the returned command, with no environment values in `bwrap`'s `argv` ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10, §R12).
 
 **Seatbelt.**
 
@@ -128,7 +128,7 @@ for (key, value) in allowlisted_env {
 - **`confine` builds a cleared wrapper command; it does not apply the profile.** `Profile::confine(program, args)` returns `Result<Command, Error>` and looks up the fixed `/usr/bin/sandbox-exec`; it has no wrapper-candidate argument and returns `Error::Wrapper` if that path is not executable. The SBPL remains text until macOS applies it when the returned command runs. If the kernel rejects it, `sandbox-exec` exits without running the program, so the failure is observed from the child process rather than returned by `confine`. The command starts with an empty environment (`env_clear()`); the caller adds its complete allowlisted environment (matching `macos_sandbox/spawn.rs:26–59` at Orbit `77e31a430b`), working directory, streams and inherited descriptors, with no environment values in wrapper `argv` ([STD-05](../../standards/STD-05-security-boundaries/STD-05.md) §R10, §R12). The [Seatbelt contract](specs/seatbelt.md) holds the surface as built and what stage 3 established.
 - **`raw` exists.** Orbit's assembler writes its own SBPL between the crate's clauses. Text passed to `raw` is the caller's responsibility; every path the crate itself writes is resolved and escaped.
 
-**Descriptors across spawn.** Where descriptors must stay open until the child starts — a Landlock ruleset descriptor or the mount-source descriptors a `bwrap` argument names — `confine` hands back a guard holding them, and dropping it early is the one misuse the type cannot prevent. Seatbelt needs no descriptor guard.
+**Descriptors across spawn.** Where descriptors must stay open until the child starts — a Landlock ruleset descriptor or the mount-source descriptors a `bwrap` argument names — the hook that uses them owns them. They stay open, close-on-exec, until the `Command` is dropped, so there is no guard to drop too early. Seatbelt needs no descriptor. `landlock::tcp_connect_only` still goes on a command before `fd::attach`: the ruleset takes a free number, which may be one of the targets.
 
 **Descriptors the child inherits.** `fd::Inherited` pairs an owned, shared handle with the number the child sees it at. The hook that maps it holds the handle, so a number the caller closed can never name another file by the time of the spawn. The price is that the object stays open in the parent until the `Command` is dropped, which a parent reading a pipe to its end has to know.
 

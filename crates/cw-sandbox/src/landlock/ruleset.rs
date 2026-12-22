@@ -106,9 +106,9 @@ struct PathBeneathAttr {
 
 /// A Landlock ruleset built in the parent, ready to confine one child.
 ///
-/// The ruleset is close-on-exec and stays in the parent; the child applies
-/// it between `fork` and `exec`, so the confined process and everything it
-/// later spawns inherit it.
+/// The ruleset is close-on-exec and belongs to the command it is attached
+/// to; the child applies it between `fork` and `exec`, so the confined
+/// process and everything it later spawns inherit it.
 #[derive(Debug)]
 pub struct Ruleset {
     fd: OwnedFd,
@@ -232,14 +232,15 @@ impl Ruleset {
     /// Confine `command`'s child, and everything it later spawns, to this
     /// ruleset.
     ///
-    /// The returned [`Guard`] must stay alive until the child has been
-    /// spawned.
+    /// The command holds the ruleset, so there is nothing for the caller to
+    /// keep. Its descriptor stays open in the parent, close-on-exec, until
+    /// `command` is dropped.
     ///
     /// # Errors
     ///
     /// [`Error::Kernel`] when the ruleset cannot be moved clear of the
     /// inherited descriptors.
-    pub fn confine(self, command: &mut Command) -> Result<Guard> {
+    pub fn confine(self, command: &mut Command) -> Result<()> {
         // The child remaps every inherited target with `dup2` before this
         // ruleset is applied, so a ruleset sitting on one of those numbers is
         // replaced by the inherited descriptor and `landlock_restrict_self`
@@ -252,21 +253,9 @@ impl Ruleset {
         // the restriction does. `dup2` is not a filesystem access, so the
         // order is a readability choice and not a requirement.
         fd::attach(command, &self.inherited);
-        restrict_child(command, ruleset.as_raw_fd());
-        Ok(Guard { _ruleset: ruleset })
+        restrict_child(command, ruleset);
+        Ok(())
     }
-}
-
-/// What must stay open until a confined child has been spawned: the ruleset
-/// the child applies between `fork` and `exec`.
-///
-/// Dropping it before the spawn makes the spawn fail, or, when another
-/// descriptor has taken the number in between, apply nothing the caller
-/// built. Dropping it early is the one misuse the type cannot prevent.
-#[derive(Debug)]
-#[must_use = "the ruleset must stay open until the child has been spawned"]
-pub struct Guard {
-    _ruleset: OwnedFd,
 }
 
 /// Confine `command`'s child, and everything it later spawns, to outbound
@@ -277,7 +266,8 @@ pub struct Guard {
 /// launcher that mounts filesystems: a domain without filesystem rights does
 /// not refuse those mounts.
 ///
-/// The returned [`Guard`] must stay alive until the child has been spawned.
+/// The command holds the ruleset. Its descriptor stays open in the parent,
+/// close-on-exec, until `command` is dropped.
 ///
 /// Call this before [`crate::fd::attach`] on the same command. The ruleset
 /// takes a free descriptor number, which may be one of the targets: called
@@ -288,7 +278,7 @@ pub struct Guard {
 ///
 /// [`Error::Unsupported`] below [`NETWORK_ABI`], and [`Error::Kernel`] when
 /// a Landlock call fails.
-pub fn tcp_connect_only(command: &mut Command, port: u16) -> Result<Guard> {
+pub fn tcp_connect_only(command: &mut Command, port: u16) -> Result<()> {
     let abi = abi_version();
     if abi < NETWORK_ABI {
         return Err(unsupported(Right::Tcp, NETWORK_ABI, abi));
@@ -318,8 +308,8 @@ pub fn tcp_connect_only(command: &mut Command, port: u16) -> Result<Guard> {
             source: io::Error::last_os_error(),
         });
     }
-    restrict_child(command, ruleset.as_raw_fd());
-    Ok(Guard { _ruleset: ruleset })
+    restrict_child(command, ruleset);
+    Ok(())
 }
 
 /// Ask the kernel which Landlock ABI it implements. A negative result means
@@ -371,10 +361,11 @@ fn create_ruleset(attr: &RulesetAttr) -> Result<OwnedFd> {
 }
 
 /// Apply the ruleset in the child, between `fork` and `exec`, so the confined
-/// process and every descendant it later spawns inherit it.
-fn restrict_child(command: &mut Command, ruleset_fd: RawFd) {
+/// process and every descendant it later spawns inherit it. The hook owns the
+/// ruleset, so its number names the ruleset for as long as the command exists.
+fn restrict_child(command: &mut Command, ruleset: OwnedFd) {
     // SAFETY: the closure runs in the forked child before exec and issues only
-    // async-signal-safe syscalls on the inherited ruleset descriptor.
+    // async-signal-safe syscalls on the ruleset the closure keeps open.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -382,7 +373,7 @@ fn restrict_child(command: &mut Command, ruleset_fd: RawFd) {
             }
             if libc::syscall(
                 libc::SYS_landlock_restrict_self,
-                libc::c_long::from(ruleset_fd),
+                libc::c_long::from(ruleset.as_raw_fd()),
                 0u32,
             ) != 0
             {

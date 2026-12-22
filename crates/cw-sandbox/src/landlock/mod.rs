@@ -26,4 +26,4 @@ pub use boundary::{Boundary, Compiled, Extra, Notice};
 pub use carve::carve_out;
 pub use grant::{Grant, PathGrant, grants_read};
 #[cfg(target_os = "linux")]
-pub use ruleset::{Guard, Ruleset, tcp_connect_only};
+pub use ruleset::{Ruleset, tcp_connect_only};

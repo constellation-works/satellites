@@ -265,13 +265,11 @@ fn confined(
         })
         .expect("compile the boundary");
     let mut command = script("/bin/sh", shell, vars);
-    let guard = Ruleset::new(&compiled.grants, scope)
+    Ruleset::new(&compiled.grants, scope)
         .expect("build the ruleset")
         .confine(&mut command)
         .expect("attach the ruleset");
-    let output = finish(command);
-    drop(guard);
-    output
+    finish(command)
 }
 
 #[test]
@@ -328,6 +326,46 @@ fn a_descendant_of_the_confined_child_is_confined_too() {
 
     output.assert_returned("GRANDCHILD_RAN");
     output.assert_withheld("HOST_SENTINEL");
+}
+
+/// The command holds its ruleset for as long as it exists: each child it
+/// starts is confined, whatever this process opens in between.
+#[test]
+fn a_command_confines_every_child_it_starts() {
+    if !kernel_has(MINIMUM_ABI, "the read boundary") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let input = fixture.root.join("input.txt");
+    let secret = fixture.host.join("secret.txt");
+    write(&input, "READABLE");
+    write(&secret, "HOST_SENTINEL");
+    let compiled = Boundary {
+        read: vec![fixture.root.clone()],
+        ..Boundary::default()
+    }
+    .grants(Extra {
+        carved: &runtime(),
+        uncarved: &[],
+    })
+    .expect("compile the boundary");
+    let mut command = script(
+        "/bin/sh",
+        r#"cat "$INPUT"; cat "$SECRET""#,
+        &[("INPUT", &input), ("SECRET", &secret)],
+    );
+    command.stdin(std::process::Stdio::null());
+    Ruleset::new(&compiled.grants, READ_ONLY)
+        .expect("build the ruleset")
+        .confine(&mut command)
+        .expect("attach the ruleset");
+
+    for _ in 0..2 {
+        let output = command.output().expect("run the child");
+        let _opened = std::fs::File::open(&input).expect("open another file");
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "READABLE");
+    }
 }
 
 /// A scope that does not confine writes leaves them to the kernel's default:
@@ -526,9 +564,8 @@ fn a_tcp_connect_only_child_reaches_its_one_port_and_binds_none() {
         &[("SCRIPT", &connect), ("BIND", &bind)],
     );
 
-    let guard = tcp_connect_only(&mut command, allowed_port).expect("attach the TCP ruleset");
+    tcp_connect_only(&mut command, allowed_port).expect("attach the TCP ruleset");
     let output = finish(command);
-    drop(guard);
 
     output.assert_returned("ALLOWED_CONNECTED");
     output.assert_returned("OTHER_REFUSED");
@@ -806,7 +843,7 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
         &[("RECORD", &record), ("SECRET", &secret)],
     );
 
-    let guard = Ruleset::new(&compiled.grants, READ_ONLY)
+    Ruleset::new(&compiled.grants, READ_ONLY)
         .expect("build the ruleset")
         .inherit(&[Inherited {
             source: Arc::new(credential),
@@ -815,7 +852,6 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
         .confine(&mut command)
         .expect("attach the ruleset");
     let output = finish(command);
-    drop(guard);
 
     output.assert_returned("DONE");
     // Read once, from the descriptor; the path itself stays unreadable.

@@ -74,20 +74,20 @@ fn tcp_connect_only_goes_before_attach() {
     };
 
     let mut command = child();
-    let guard = tcp_connect_only(&mut command, port(&allowed)).expect("attach the ruleset");
+    tcp_connect_only(&mut command, port(&allowed)).expect("attach the ruleset");
     fd::attach(&mut command, &inherited);
     let output = command.output().expect("the documented order launches");
-    drop(guard);
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "read=INHERITED\nallowed=0\nother=1\n"
     );
+    // The command holds its ruleset, and with it the number, until now.
+    drop(command);
 
     let mut command = child();
     fd::attach(&mut command, &inherited);
-    let guard = tcp_connect_only(&mut command, port(&allowed)).expect("attach the ruleset");
+    tcp_connect_only(&mut command, port(&allowed)).expect("attach the ruleset");
     let result = command.output();
-    drop(guard);
     assert!(
         result.is_err(),
         "the other order must not launch: {result:?}"

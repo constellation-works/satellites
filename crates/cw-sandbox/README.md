@@ -16,7 +16,7 @@ Bubblewrap, macOS Seatbelt and the call broker, by the plan in the
 #     state: std::path::PathBuf,
 #     runtime: &[cw_sandbox::landlock::PathGrant],
 #     command: &mut std::process::Command,
-# ) -> Result<cw_sandbox::landlock::Guard, cw_sandbox::Error> {
+# ) -> Result<(), cw_sandbox::Error> {
 use cw_sandbox::landlock::{self, Boundary, Extra, Ruleset, Scope};
 
 // 1. Check the rights against the kernel before anything is created.
@@ -33,9 +33,9 @@ let compiled = Boundary {
 .grants(Extra { carved: runtime, uncarved: &[] })?;
 
 // 3. Build the ruleset in the parent and attach it to the command.
-let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
-// Spawn the command, then drop the guard.
-# Ok(guard)
+//    The command holds the ruleset; spawn it when it is ready.
+Ruleset::new(&compiled.grants, scope)?.confine(command)?;
+# Ok(())
 # }
 ```
 
@@ -44,7 +44,7 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `rule` | any | `Glob`, the path glob grammar; `List`, an ordered rule list where the last match wins; `expand` and `expand_each`, the existing paths rules match |
 | `path` | Unix | `physical`, where a path that need not exist physically lies; `create_write_root`, which creates a directory there |
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `Source`, a shared open object, for these and for a mount by descriptor; `clear_of`, which moves a descriptor above them |
-| `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset`, `Guard` and `tcp_connect_only` |
+| `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `WriteScope`; `probe`, `probe_fresh` and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
 | `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
 | `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
@@ -399,7 +399,8 @@ The broker's:
   refused when it is built.
 - A descriptor handed to a child stays open in the parent until the command, and the
   plan or ruleset it was given to, are dropped. A parent that reads a pipe to its end
-  drops them first when the child holds the other end.
+  drops them first when the child holds the other end. A Landlock ruleset stays open
+  the same way, close-on-exec, until its command is dropped.
 - A relative path is not resolved against a working directory: the crate reads none.
   `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
   collapses it by name and leaves it relative.
@@ -520,7 +521,7 @@ this crate's sentence; the operating-system cause is on `source()`.
 ## Platforms
 
 `rule` builds everywhere. `path`, `fd` and the grant half of `landlock` build on
-Unix, so a caller can test what it would grant on macOS. `Ruleset`, `Guard` and
+Unix, so a caller can test what it would grant on macOS. `Ruleset` and
 `tcp_connect_only` exist on Linux only; elsewhere `landlock::abi()` is negative and
 `landlock::probe()` says why. `seatbelt` builds on Unix, so a profile's text can be
 compared with a stored copy on any of them; off macOS `seatbelt::probe()` is
