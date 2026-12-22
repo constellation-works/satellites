@@ -22,6 +22,8 @@ mod open;
 mod read;
 mod remove;
 mod tail;
+#[cfg(test)]
+mod tests;
 mod write;
 
 pub use append::append;

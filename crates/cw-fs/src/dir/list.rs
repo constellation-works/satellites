@@ -17,6 +17,10 @@ use crate::inspect::inspect_dir;
 /// into any directory a person browses, and they are never anyone's state.
 /// A name that is not UTF-8 is left out too, since no caller here wrote it.
 ///
+/// What an interrupted operation leaves is listed like any other entry: a
+/// `.cw-fs-tmp-` file from a write and a `.cw-fs-stage-` directory from a
+/// stage or a publication.
+///
 /// # Errors
 ///
 /// [`Error::ForeignOwner`] or [`Error::Permissions`] when the directory is
