@@ -17,10 +17,9 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 #[cfg(target_os = "macos")]
 use std::mem::{MaybeUninit, size_of};
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -768,9 +767,31 @@ fn isolated_vars() -> [(OsString, OsString); 4] {
     ]
 }
 
+/// Write an executable script through a child process.
+///
+/// Linux refuses to run a file that is open for writing. A descriptor this
+/// process opened would be copied into whatever another test forks meanwhile,
+/// and stay open there until it calls `exec`.
 fn script(path: &Path, body: &str) -> std::io::Result<()> {
-    fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let written = writer
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("the writer has no stdin"))?
+        .write_all(format!("#!/bin/sh\n{body}\n").as_bytes());
+    let status = writer.wait()?;
+    written?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "writing the script: {status}"
+        )))
+    }
 }
 
 #[test]
