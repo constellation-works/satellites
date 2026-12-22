@@ -103,11 +103,15 @@ impl Mounts {
 }
 
 pub struct Authority { pub destination: PathBuf, pub source: fd::Source }
+#[non_exhaustive]
 pub struct Evidence { pub destination: PathBuf, pub source_fd: i32, pub device: u64, pub inode: u64 }
 
 pub enum AnchorKind { File, Directory }
+#[non_exhaustive]
 pub struct WriteGrant { pub rule: String, pub anchor: PathBuf, pub kind: AnchorKind }
+#[non_exhaustive]
 pub struct Unsatisfied { pub rule: String, pub anchor: PathBuf, pub reason: String }
+#[non_exhaustive]
 pub struct Prepared { pub created: Vec<PathBuf>, pub unsatisfied: Vec<Unsatisfied> }
 pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>, Error>;
 pub fn prepare_write_grants(modify: &[String], root: &Path) -> Result<Prepared, Error>;

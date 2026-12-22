@@ -20,7 +20,7 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
-    AnchorKind, Authority, Mask, Mounts, Network, Plan, Rules, Unmountable, Wrapper, WriteGrant,
+    AnchorKind, Authority, Mask, Mounts, Network, Plan, Rules, Unmountable, Wrapper,
     prepare_write_grants, write_grants,
 };
 use cw_sandbox::rule::WriteScope;
@@ -552,19 +552,25 @@ fn write_grants_are_the_narrow_reallows_the_list_still_allows() {
         "!/w/.state/shadowed/**".to_owned(),
     ];
 
+    let grants = write_grants(&modify).expect("the grants");
+    let found: Vec<_> = grants
+        .iter()
+        .map(|grant| (grant.rule.as_str(), grant.anchor.as_path(), grant.kind))
+        .collect();
+
     assert_eq!(
-        write_grants(&modify).expect("the grants"),
+        found,
         [
-            WriteGrant {
-                rule: "/w/.state/tmp/**".to_owned(),
-                anchor: PathBuf::from("/w/.state/tmp"),
-                kind: AnchorKind::Directory,
-            },
-            WriteGrant {
-                rule: "/w/.state/config.d".to_owned(),
-                anchor: PathBuf::from("/w/.state/config.d"),
-                kind: AnchorKind::File,
-            },
+            (
+                "/w/.state/tmp/**",
+                Path::new("/w/.state/tmp"),
+                AnchorKind::Directory
+            ),
+            (
+                "/w/.state/config.d",
+                Path::new("/w/.state/config.d"),
+                AnchorKind::File
+            ),
         ]
     );
 }

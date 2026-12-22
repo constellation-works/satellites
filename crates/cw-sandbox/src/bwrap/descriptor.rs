@@ -42,6 +42,7 @@ impl fmt::Debug for Authority {
 
 /// What ties a writable destination in a plan to the object mounted there.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Evidence {
     /// Where the object is mounted.
     pub destination: PathBuf,

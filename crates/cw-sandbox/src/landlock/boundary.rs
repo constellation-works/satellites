@@ -244,6 +244,7 @@ pub struct Extra<'a> {
 
 /// A boundary compiled into grants.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Compiled {
     /// The rules for the ruleset, in order, without repeats.
     pub grants: Vec<PathGrant>,

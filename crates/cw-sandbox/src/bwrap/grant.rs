@@ -29,6 +29,7 @@ pub enum AnchorKind {
 /// One narrow write grant, with the path that must exist for it to become
 /// a mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WriteGrant {
     /// The rule, exactly as the list spells it.
     pub rule: String,
@@ -42,6 +43,7 @@ pub struct WriteGrant {
 /// and the rule, so a refused write can be explained without reading the
 /// arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Unsatisfied {
     /// The rule that grants the path.
     pub rule: String,
@@ -65,6 +67,7 @@ impl fmt::Display for Unsatisfied {
 
 /// What [`prepare_write_grants`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Prepared {
     /// The paths this call created, in rule order.
     pub created: Vec<PathBuf>,

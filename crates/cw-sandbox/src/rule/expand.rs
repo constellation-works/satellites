@@ -19,6 +19,7 @@ pub type Matches<'a> = BTreeMap<&'a str, BTreeSet<Match>>;
 
 /// One existing path a rule matches.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub struct Match {
     /// The directory entry that matched, as the walk found it.
     pub entry: PathBuf,

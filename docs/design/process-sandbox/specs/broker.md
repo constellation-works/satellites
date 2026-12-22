@@ -60,6 +60,7 @@ impl RunSocket {
 }
 
 /// What a sweep removed, and what it left with no running owner confirmed.
+#[non_exhaustive]
 pub struct Sweep { pub removed: Vec<PathBuf>, pub kept: Vec<(PathBuf, Kept)> }
 pub enum Kept { NoOwnerRecord, BadOwnerRecord, OwnerUnknown { pid: u32 }, NotOurs, Failed { kind: io::ErrorKind } }
 

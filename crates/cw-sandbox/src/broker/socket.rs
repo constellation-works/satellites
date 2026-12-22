@@ -75,6 +75,7 @@ pub enum Kept {
 /// What one sweep of a broker directory did. The crate logs nothing: a
 /// caller that wants a record of a sweep reads this.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Sweep {
     /// The run directories removed.
     pub removed: Vec<PathBuf>,

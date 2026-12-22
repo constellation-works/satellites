@@ -58,6 +58,7 @@ impl Scope {
 
 /// What the running kernel answered when asked for its Landlock ABI.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Probe {
     /// Whether the ABI is at least [`MINIMUM_ABI`].
     pub available: bool,

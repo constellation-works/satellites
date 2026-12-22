@@ -285,13 +285,8 @@ fn a_sweep_removes_a_directory_whose_owner_pid_is_gone() {
     let swept = RunSocket::sweep_orphaned(&parent);
 
     assert!(!gone.exists(), "{swept:?}");
-    assert_eq!(
-        swept,
-        Sweep {
-            removed: vec![gone],
-            kept: Vec::new()
-        }
-    );
+    assert_eq!(swept.removed, [gone]);
+    assert_eq!(swept.kept, []);
 }
 
 #[test]
