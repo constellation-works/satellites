@@ -2,7 +2,7 @@
 
 use std::io::{self, ErrorKind, Read};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
@@ -13,9 +13,15 @@ const CHUNK: usize = 8192;
 
 /// A pipe being read on its own thread. What it read so far is shared, so a
 /// reader that never reaches end of file still gives its prefix.
+///
+/// Collecting or dropping this value takes the capture, after which a thread
+/// still reading stores nothing: under [`Overflow::Truncate`] it reads
+/// on and discards, and under [`Overflow::Kill`] it stops and closes the
+/// pipe.
 pub(super) struct Reader {
     cap: Cap,
-    captured: Arc<Mutex<Captured>>,
+    /// `None` once taken.
+    pub(super) captured: Arc<Mutex<Option<Captured>>>,
     done: Receiver<()>,
 }
 
@@ -27,7 +33,7 @@ impl Reader {
         cap: Cap,
         overflow: Sender<()>,
     ) -> io::Result<Self> {
-        let captured = Arc::new(Mutex::new(Captured::default()));
+        let captured = Arc::new(Mutex::new(Some(Captured::default())));
         let (done_tx, done) = mpsc::channel();
         let shared = Arc::clone(&captured);
         thread::Builder::new()
@@ -37,7 +43,9 @@ impl Reader {
                 loop {
                     let count = match pipe.read(&mut buf) {
                         Ok(0) => {
-                            lock(&shared).complete = true;
+                            if let Some(out) = lock(&shared).as_mut() {
+                                out.complete = true;
+                            }
                             break;
                         }
                         Ok(count) => count,
@@ -45,7 +53,13 @@ impl Reader {
                         // Output may be missing: `complete` stays false.
                         Err(_) => break,
                     };
-                    let mut out = lock(&shared);
+                    let mut held = lock(&shared);
+                    let Some(out) = held.as_mut() else {
+                        match cap.overflow() {
+                            Overflow::Kill => break,
+                            Overflow::Truncate => continue,
+                        }
+                    };
                     let room = cap.limit().saturating_sub(out.bytes.len());
                     out.bytes
                         .extend_from_slice(buf.get(..count.min(room)).unwrap_or_default());
@@ -53,7 +67,7 @@ impl Reader {
                         out.truncated = true;
                         if cap.overflow() == Overflow::Kill {
                             out.complete = true;
-                            drop(out);
+                            drop(held);
                             let _ = overflow.send(());
                             break;
                         }
@@ -74,12 +88,18 @@ impl Reader {
         let wait = by.saturating_duration_since(Instant::now());
         // A timeout, or a reader that died, leaves `complete` as it was set.
         let _ = self.done.recv_timeout(wait);
-        let captured = std::mem::take(&mut *lock(&self.captured));
+        let captured = lock(&self.captured).take().unwrap_or_default();
         (self.cap, captured)
     }
 }
 
+impl Drop for Reader {
+    fn drop(&mut self) {
+        lock(&self.captured).take();
+    }
+}
+
 /// The shared capture, even if a reader thread panicked holding it.
-fn lock(captured: &Mutex<Captured>) -> std::sync::MutexGuard<'_, Captured> {
+fn lock(captured: &Mutex<Option<Captured>>) -> MutexGuard<'_, Option<Captured>> {
     captured.lock().unwrap_or_else(PoisonError::into_inner)
 }

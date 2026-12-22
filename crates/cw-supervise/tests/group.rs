@@ -48,6 +48,50 @@ fn a_leader_that_moved_to_another_group_is_reported_unswept() -> TestResult {
 }
 
 #[test]
+fn a_kill_capped_pipe_is_closed_once_the_run_has_returned() -> TestResult {
+    let mut reaper = Reaper::default();
+    let dir = tempfile::tempdir()?;
+    let closed = dir.path().join("closed");
+    // A process that left the group keeps writing to stdout until the write
+    // fails, then says so. The leader exits once it has left.
+    let script = r#"
+        use POSIX ();
+        $| = 1;
+        alarm 30;
+        pipe my $left, my $leaving or die "pipe: $!";
+        my $writer = fork // die "fork: $!";
+        if (!$writer) {
+            POSIX::setsid() or die "setsid: $!";
+            $SIG{PIPE} = "IGNORE";
+            print "$$\n";
+            close $leaving;
+            close STDERR;
+            while (syswrite STDOUT, "x") { select undef, undef, undef, 0.05 }
+            open my $mark, ">", $ARGV[0] or die "open: $!";
+            exit;
+        }
+        close $leaving;
+        <$left>;
+    "#;
+    let mut command = Command::new("perl");
+    command.args(["-e", script]).arg(&closed).env_clear();
+    let outcome = Run::new(command, Duration::from_secs(60))
+        .stdout(Cap::kill(1 << 20))
+        .run()?;
+    for pid in pids(&outcome.stdout.bytes) {
+        reaper.pid(pid);
+    }
+
+    assert!(!outcome.stdout.complete, "{outcome:?}");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !closed.exists() {
+        assert!(Instant::now() < until, "the pipe stayed open");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_clean_exit_without_descendants_is_reported_swept() -> TestResult {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "exit 0"]).env_clear();

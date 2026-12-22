@@ -30,6 +30,8 @@ mod outcome;
 mod reader;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod supervise;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests;
 
 use std::process::Command;
 use std::time::Duration;
