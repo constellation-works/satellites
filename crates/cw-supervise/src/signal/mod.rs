@@ -2,6 +2,8 @@
 
 mod action;
 mod mask;
+#[cfg(test)]
+mod tests;
 
 use rustix::process::{Signal, getpid, kill_process};
 use std::io;
@@ -34,7 +36,7 @@ struct State {
 impl State {
     fn install(&mut self) -> io::Result<()> {
         for ((signal, _), previous) in HELD.into_iter().zip(&mut self.previous) {
-            let current = action::change(signal, None)?;
+            let current = action::query(signal)?;
             if current.sa_sigaction != libc::SIG_DFL {
                 continue;
             }
@@ -42,7 +44,10 @@ impl State {
             ours.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
             ours.sa_flags = libc::SA_RESTART;
             action::empty_mask(&mut ours.sa_mask)?;
-            *previous = Some(action::change(signal, Some(&ours))?);
+            // SAFETY: `record` is an `extern "C"` function of one argument, as
+            // flags without `SA_SIGINFO` name, and it only stores to a
+            // lock-free atomic. A function item is valid for the process.
+            *previous = Some(unsafe { action::replace(signal, &ours) }?);
         }
         Ok(())
     }
@@ -52,8 +57,8 @@ impl State {
     fn restore_and_deliver(&mut self) -> Option<StopSignal> {
         for ((signal, _), previous) in HELD.into_iter().zip(&mut self.previous) {
             if let Some(previous) = previous.take() {
-                // These are valid signals and actions returned by libc.
-                let _ = action::change(signal, Some(&previous));
+                // SAFETY: the action libc returned when ours replaced it.
+                let _ = unsafe { action::replace(signal, &previous) };
             }
         }
         let (signal, stop) = held_signal(PENDING.swap(0, Ordering::SeqCst))?;

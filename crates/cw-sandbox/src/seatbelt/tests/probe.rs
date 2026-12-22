@@ -2,6 +2,10 @@ use crate::seatbelt::Probe;
 use crate::seatbelt::probe::{Applied, classify};
 
 /// A refusal cannot be made on demand, so each ending is injected.
+///
+/// The exit-71 plus `sandbox_apply` stderr check is covered by the narrow
+/// `STD-02@16 §R10` waiver in `canon.toml` and
+/// `docs/design/process-sandbox/4_decisions.md`.
 #[test]
 fn only_exit_71_with_sandbox_apply_is_a_refusal() {
     let marker = "sandbox-exec: sandbox_apply: Operation not permitted";
@@ -17,6 +21,7 @@ fn only_exit_71_with_sandbox_apply_is_a_refusal() {
         (ended(false, Some(71), marker), "refused"),
         (None, "absent"),
         (ended(false, Some(71), "invalid profile"), "failed"),
+        (ended(false, Some(71), ""), "failed"),
         (ended(false, Some(1), marker), "failed"),
         (ended(false, None, marker), "failed"),
         (

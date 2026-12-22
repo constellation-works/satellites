@@ -14,7 +14,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::frame::{FrameError, read_frame, write_frame};
-use super::peer::{effective_uid, option_len};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::peer::effective_uid;
+use super::peer::option_len;
 
 /// The pause before a connect that found the listener's queue full is tried
 /// again.
@@ -133,8 +135,15 @@ impl Read for ExchangeStream {
 
 impl Write for ExchangeStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(remaining) = self.remaining()? {
-            self.stream.set_write_timeout(Some(remaining))?;
+        if let Some(remaining) = self.remaining()?
+            && let Err(error) = self.stream.set_write_timeout(Some(remaining))
+        {
+            if !cfg!(target_os = "macos") || error.raw_os_error() != Some(libc::EINVAL) {
+                return Err(error);
+            }
+            // The peer has closed, as for a read: let the write say so,
+            // without a timeout that can no longer be set.
+            self.stream.set_nonblocking(true)?;
         }
         let result = self.stream.write(buf);
         self.bounded(result)
@@ -247,6 +256,26 @@ fn connect(path: &Path, deadline: Option<Instant>) -> io::Result<UnixStream> {
                 return Err(io::Error::last_os_error());
             }
         }
+        // Darwin has no `MSG_NOSIGNAL` for std's writes to lean on: without
+        // this option a write to a closed peer raises `SIGPIPE`.
+        #[cfg(target_os = "macos")]
+        {
+            let on: libc::c_int = 1;
+            // SAFETY: `fd` is live, and the option takes an int of the size
+            // given.
+            let set = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_NOSIGPIPE,
+                    (&raw const on).cast(),
+                    option_len::<libc::c_int>(),
+                )
+            };
+            if set != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
         stream.set_nonblocking(true)?;
         // SAFETY: `address` is initialized and its full size is valid for
         // `AF_UNIX`.
@@ -320,6 +349,7 @@ fn finish_connect(stream: UnixStream, deadline: Instant) -> io::Result<UnixStrea
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(super) fn require_same_uid(server: u32, caller: u32) -> io::Result<()> {
     if server == caller {
         Ok(())

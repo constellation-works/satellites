@@ -22,7 +22,14 @@ mod open;
 mod read;
 mod remove;
 mod tail;
+#[cfg(test)]
+mod tests;
 mod write;
+
+use std::io;
+use std::path::Path;
+
+use crate::error::Error;
 
 pub use append::append;
 pub(crate) use open::{Access, open_regular};
@@ -30,3 +37,13 @@ pub use read::{Cap, read};
 pub use remove::remove;
 pub use tail::read_tail;
 pub use write::{create_new, write_atomic};
+
+/// The refusal of a path that names no file, made before any directory is
+/// looked at.
+fn names_no_file(action: &'static str, path: &Path) -> Error {
+    Error::io(
+        action,
+        path,
+        io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"),
+    )
+}

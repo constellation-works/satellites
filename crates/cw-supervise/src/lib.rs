@@ -61,7 +61,8 @@
 //!   2 s before release. A pre-spawn interruption or error releases any acquired
 //!   hold without a child to sweep or reap. When the last live run releases its
 //!   hold, the supervisor restores the previous actions and sends the recorded
-//!   signal to its own process. A leader still pending after the reap wait has
+//!   signal to its own process. When several arrive while runs are live, the
+//!   last one is reported and sent again. A leader still pending after the reap wait has
 //!   transferred to the background collector and can outlive the boundary. If
 //!   the process continues and the run returns [`End::Interrupted`], the caller
 //!   should treat it as failed without retrying.
@@ -71,9 +72,10 @@
 //!   elsewhere, a nonblocking reap. No group signal is sent after the
 //!   reap, so a reused process id is never hit. A drop guard attempts the same
 //!   sweep and bounded reap on a panic or an early return. For a returned
-//!   outcome for a spawned child, [`Outcome::swept`] is true when the final
-//!   `SIGKILL` reached the group or no live members were found, and the leader
-//!   was reaped. It is also true when a held signal prevented spawn. A
+//!   outcome for a spawned child, [`Outcome::swept`] is true when nothing but
+//!   the leader was left in the group (see the limits for how each platform
+//!   tells) and the leader was reaped. It is also true when a held signal
+//!   prevented spawn. A
 //!   still-pending leader transfers to the collector, and later collection
 //!   cannot change the outcome.
 //! - **Output is never lost silently.** After the sweep attempt and bounded
@@ -84,18 +86,24 @@
 //!
 //! # Limits
 //!
-//! - A descendant that calls `setsid` or daemonizes has left the group and is
-//!   not swept; a pipe it still holds is reported with `complete: false`.
+//! - A descendant that calls `setsid` or `setpgid`, or daemonizes, has left
+//!   the group and is not swept, and does not make [`Outcome::swept`] false; a
+//!   pipe it still holds is reported with `complete: false`. A leader that
+//!   moved to another group is reported unswept.
 //!   A stopped group member is continued during the polite stop so it can
 //!   act on the pending `SIGTERM`. A running member can observe `SIGCONT`
 //!   if it handles that signal.
+//! - A `pre_exec` hook of the caller's that changes the child's group or
+//!   session runs after the crate set the group, and undoes the isolation.
 //! - `SIGKILL`, a crash or the default action of `SIGQUIT` can end the
 //!   supervising process before it cleans up. An ignored or custom-handled
 //!   stop signal keeps the caller's action.
 //! - Such a descendant can also keep a reader thread (and a stdin writer
-//!   thread, if it holds stdin without reading) blocked, with its pipe, after
-//!   the run has returned; it ends when the pipe closes. The crate is sized
-//!   for a command-line tool, where the process exits soon after; a
+//!   thread, if it holds stdin without reading), with its pipe, after the run
+//!   has returned. A reader keeps none of what it reads by then: under a
+//!   truncating cap it reads on and discards until the pipe closes, and under
+//!   a killing cap it closes the pipe at the next bytes it reads. The crate is
+//!   sized for a command-line tool, where the process exits soon after; a
 //!   long-lived caller that runs children which escape their group pays a
 //!   thread and a descriptor per escaped pipe.
 //! - The grace after `SIGTERM` waits at most the configured duration and ends
@@ -103,7 +111,8 @@
 //!   sweep, waits up to 2 s for the leader and, unless `ECHILD` already
 //!   showed the leader was reaped elsewhere, tries a nonblocking reap;
 //!   [`Outcome::swept`] reports whether cleanup was verified.
-//! - Each run reserves one of 64 slots before spawn. A full pool fails
+//! - Each run reserves one of 64 slots before spawn, and gives it up as soon
+//!   as its leader is collected. A full pool fails
 //!   with [`Error::Spawn`] ([`std::io::ErrorKind::WouldBlock`]). One worker
 //!   serves the process lifetime. If startup fails, supervision stays
 //!   unavailable for this process.
@@ -113,10 +122,16 @@
 //!   retains pending children and polls without signalling until collection
 //!   or process exit. Each stalled child keeps its slot. Unverified cleanup
 //!   leaves [`Outcome::swept`] false. A missing required status fails the run
-//!   with [`Error::Spawn`]. On macOS the kernel can refuse a group
-//!   signal with `EPERM` when only zombies remain. After the leader exits,
-//!   this refusal counts as swept if a process-group snapshot confirms that
-//!   the unreaped leader was the only member and the reap succeeds.
+//!   with [`Error::Spawn`].
+//! - On macOS a group signal does not reach a child whose fork is not
+//!   finished, so the run decides by the kernel's list of the group's members:
+//!   [`Outcome::swept`] is true only when the exited, unreaped leader is the
+//!   only one. While others remain it signals the group again, within the same
+//!   2 s it waits for the leader. A member this process may not signal makes
+//!   `swept` false, and so does a killed member that its own parent, outside
+//!   the group, has not reaped. On Linux a `SIGKILL` that the group took is
+//!   enough, and a successful signal can leave members alive that this process
+//!   may not signal.
 //! - A deadline or grace longer than about ten years is treated as ten
 //!   years, so every run reaches `SIGKILL`.
 //!
@@ -125,6 +140,11 @@
 //! - Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before
 //!   starting supervised runs. Change those actions only when no runs are
 //!   live.
+//! - A host that takes those signals with `sigwait` or `signalfd` keeps
+//!   them, and runs do not see them.
+//! - `SIGPIPE` is ignored, as Rust programs leave it. With the default action
+//!   restored, a child that stops reading its input ends the supervising
+//!   process.
 //! - The calling process reaps its children only through this crate: no
 //!   other thread waits on any child (`wait`, `waitpid(-1, ..)`, a global
 //!   child reaper), and `SIGCHLD` is neither ignored nor set with

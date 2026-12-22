@@ -8,7 +8,7 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use cw_sandbox::broker::{
-    Anchor, Closed, Handler, Limits, Refusal, RunSocket, Server, Timing, exchange,
+    Anchor, Closed, Handler, Limits, Refusal, Request, RunSocket, Server, Timing, exchange,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::Path;
@@ -17,7 +17,6 @@ use std::process::Command;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::sync::Arc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::sync::atomic::AtomicBool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::{Duration, Instant};
 
@@ -29,9 +28,9 @@ struct Shout;
 impl Handler for Shout {
     // What a request means is the handler's. The crate has only said who
     // sent it: a process inside the sandbox this host started.
-    fn call(&self, body: Vec<u8>, peer_pid: u32, _cancelled: Arc<AtomicBool>) -> Vec<u8> {
-        let text = String::from_utf8_lossy(&body).to_uppercase();
-        format!("{text} (asked by pid {peer_pid})").into_bytes()
+    fn call(&self, request: Request) -> Vec<u8> {
+        let text = String::from_utf8_lossy(&request.body).to_uppercase();
+        format!("{text} (asked by pid {})", request.peer_pid).into_bytes()
     }
 
     // The two refusals the server answers. Their wording is the handler's.

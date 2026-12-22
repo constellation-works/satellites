@@ -34,6 +34,7 @@ use std::net::TcpListener;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Set to `1` in CI so a kernel without the needed Landlock ABI fails these
@@ -205,12 +206,19 @@ fn runtime() -> Vec<PathGrant> {
     grants
 }
 
-fn devices() -> Vec<PathGrant> {
+/// The devices a child uses, writable where `scope` confines writes.
+fn devices(scope: Scope) -> Vec<PathGrant> {
     DEVICES
         .iter()
         .map(Path::new)
         .filter(|path| path.exists())
-        .map(|path| PathGrant::write_file(path.to_path_buf()))
+        .map(|path| {
+            if scope.confine_writes {
+                PathGrant::write_file(path.to_path_buf())
+            } else {
+                PathGrant::read_file(path.to_path_buf())
+            }
+        })
         .collect()
 }
 
@@ -260,17 +268,15 @@ fn confined(
     let compiled = boundary
         .grants(Extra {
             carved: &carved,
-            uncarved: &devices(),
+            uncarved: &devices(scope),
         })
         .expect("compile the boundary");
     let mut command = script("/bin/sh", shell, vars);
-    let guard = Ruleset::new(&compiled.grants, scope)
+    Ruleset::new(&compiled.grants, scope)
         .expect("build the ruleset")
         .confine(&mut command)
         .expect("attach the ruleset");
-    let output = finish(command);
-    drop(guard);
-    output
+    finish(command)
 }
 
 #[test]
@@ -327,6 +333,46 @@ fn a_descendant_of_the_confined_child_is_confined_too() {
 
     output.assert_returned("GRANDCHILD_RAN");
     output.assert_withheld("HOST_SENTINEL");
+}
+
+/// The command holds its ruleset for as long as it exists: each child it
+/// starts is confined, whatever this process opens in between.
+#[test]
+fn a_command_confines_every_child_it_starts() {
+    if !kernel_has(MINIMUM_ABI, "the read boundary") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let input = fixture.root.join("input.txt");
+    let secret = fixture.host.join("secret.txt");
+    write(&input, "READABLE");
+    write(&secret, "HOST_SENTINEL");
+    let compiled = Boundary {
+        read: vec![fixture.root.clone()],
+        ..Boundary::default()
+    }
+    .grants(Extra {
+        carved: &runtime(),
+        uncarved: &[],
+    })
+    .expect("compile the boundary");
+    let mut command = script(
+        "/bin/sh",
+        r#"cat "$INPUT"; cat "$SECRET""#,
+        &[("INPUT", &input), ("SECRET", &secret)],
+    );
+    command.stdin(std::process::Stdio::null());
+    Ruleset::new(&compiled.grants, READ_ONLY)
+        .expect("build the ruleset")
+        .confine(&mut command)
+        .expect("attach the ruleset");
+
+    for _ in 0..2 {
+        let output = command.output().expect("run the child");
+        let _opened = std::fs::File::open(&input).expect("open another file");
+
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "READABLE");
+    }
 }
 
 /// A scope that does not confine writes leaves them to the kernel's default:
@@ -525,9 +571,8 @@ fn a_tcp_connect_only_child_reaches_its_one_port_and_binds_none() {
         &[("SCRIPT", &connect), ("BIND", &bind)],
     );
 
-    let guard = tcp_connect_only(&mut command, allowed_port).expect("attach the TCP ruleset");
+    tcp_connect_only(&mut command, allowed_port).expect("attach the TCP ruleset");
     let output = finish(command);
-    drop(guard);
 
     output.assert_returned("ALLOWED_CONNECTED");
     output.assert_returned("OTHER_REFUSED");
@@ -794,7 +839,7 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
     let compiled = Boundary::default()
         .grants(Extra {
             carved: &runtime(),
-            uncarved: &devices(),
+            uncarved: &devices(READ_ONLY),
         })
         .expect("compile the boundary");
     // `bash`, because `dash` accepts only a one-digit descriptor in a
@@ -805,16 +850,15 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
         &[("RECORD", &record), ("SECRET", &secret)],
     );
 
-    let guard = Ruleset::new(&compiled.grants, READ_ONLY)
+    Ruleset::new(&compiled.grants, READ_ONLY)
         .expect("build the ruleset")
         .inherit(&[Inherited {
-            source: credential.as_raw_fd(),
+            source: Arc::new(credential),
             target,
         }])
         .confine(&mut command)
         .expect("attach the ruleset");
     let output = finish(command);
-    drop(guard);
 
     output.assert_returned("DONE");
     // Read once, from the descriptor; the path itself stays unreadable.
@@ -826,25 +870,6 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
         output.stderr
     );
     output.assert_withheld("HOST_SENTINEL");
-}
-
-/// A sibling another owner removes between the walk that found it and the
-/// ruleset open must not fail the spawn: it grants nothing.
-#[test]
-fn a_vanished_enumerated_grant_is_skipped_and_reported() {
-    if !kernel_has(MINIMUM_ABI, "a ruleset") {
-        return;
-    }
-    let fixture = Fixture::new();
-    let sibling = fixture.root.join(".tmpSibling");
-    std::fs::create_dir(&sibling).expect("sibling dir");
-    let enumerated = PathGrant::read_tree(sibling.clone()).enumerated();
-    std::fs::remove_dir(&sibling).expect("remove the sibling before the ruleset opens");
-
-    let ruleset = Ruleset::new(&[enumerated], READ_ONLY)
-        .expect("a vanished enumerated grant grants nothing and must be skipped");
-
-    assert_eq!(ruleset.vanished(), [sibling]);
 }
 
 /// The same missing path named by the caller itself is refused, not dropped.
@@ -864,6 +889,41 @@ fn a_missing_named_grant_is_refused_when_the_ruleset_opens() {
         "got {error:?}"
     );
     assert!(error.to_string().contains("open landlock grant"), "{error}");
+}
+
+/// Under a scope that leaves writes alone, a write grant would promise a
+/// boundary the ruleset does not hold.
+#[test]
+fn a_write_grant_needs_a_scope_that_confines_writes() {
+    if !kernel_has(WRITE_ABI, "the write boundary") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let (tree, file) = (fixture.root.join("state"), fixture.root.join("file"));
+    std::fs::create_dir(&tree).expect("a write root");
+    write(&file, "x");
+
+    for grant in [
+        PathGrant::write_tree(tree.clone()),
+        PathGrant::write_only_tree(tree.clone()),
+        PathGrant::write_file(file.clone()),
+        PathGrant::write_only_file(file.clone()),
+    ] {
+        let grants = [PathGrant::read_tree(fixture.root.clone()), grant];
+        for deny_tcp in [false, true] {
+            let scope = Scope {
+                confine_writes: false,
+                deny_tcp,
+            };
+            let error = Ruleset::new(&grants, scope).expect_err("the scope leaves writes open");
+            assert!(
+                matches!(&error, Error::UnconfinedWrite { path } if *path == grants[1].path),
+                "got {error:?}"
+            );
+            assert_eq!(error.kind(), cw_base::Kind::Refused);
+        }
+        Ruleset::new(&grants, WRITE_CONFINED).expect("a scope that confines writes takes it");
+    }
 }
 
 /// A relative grant would be opened against the working directory, which

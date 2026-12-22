@@ -7,6 +7,7 @@
 //! closed with no reply, so nothing reveals whether the socket belongs to a
 //! live run.
 
+use std::fmt;
 use std::io::{self, Read, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -103,20 +104,51 @@ pub enum Refusal {
 pub trait Handler: Send + Sync {
     /// Perform one authenticated request and return the response body.
     ///
-    /// `peer_pid` is the pid the kernel reported for the caller, checked a
-    /// second time just before this call. `cancelled` turns true when the
-    /// peer closes its end or sends more input, or when the server is
-    /// shutting down. The server puts no time limit on this call: stopping
-    /// is the handler's part.
-    fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8>;
+    /// The server puts no time limit on this call: stopping when
+    /// [`Request::cancelled`] turns true is the handler's part.
+    fn call(&self, request: Request) -> Vec<u8>;
 
     /// The body sent back for one of the two refusals that are answered.
+    ///
+    /// The [`Refusal::Busy`] body is written by the accept thread itself,
+    /// before it takes another connection. Keep it small, a few hundred
+    /// bytes: one that does not fit the socket's send buffer, sent to a peer
+    /// that does not read, holds up accepting until [`Limits::operation`]
+    /// ends the write.
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
 
     /// A connection was closed without an answer. Nothing is sent; this is
     /// for the caller's log, and the default ignores it.
     fn closed(&self, closed: Closed) {
         let _ = closed;
+    }
+}
+
+/// One authenticated request, as [`Handler::call`] takes it.
+///
+/// Its `Debug` output gives the body's length and none of its bytes: they are
+/// whatever the peer sent.
+#[non_exhaustive]
+#[derive(Clone)]
+pub struct Request {
+    /// The request's bytes, as the peer framed them.
+    pub body: Vec<u8>,
+    /// The pid the kernel reported for the caller, checked a second time
+    /// just before the call.
+    pub peer_pid: u32,
+    /// Turns true when the peer closes its end or sends more input, or when
+    /// the server is shutting down.
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("body_len", &self.body.len())
+            .field("peer_pid", &self.peer_pid)
+            .field("cancelled", &self.cancelled.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
     }
 }
 
@@ -135,10 +167,78 @@ pub struct Limits {
     /// How long a connection that arrives before [`Server::anchor`] waits
     /// for it.
     pub anchor_wait: Duration,
-    /// The calls that run at once: the number of worker threads.
+    /// The calls that run at once: the number of worker threads. Must be from
+    /// 1 through [`Self::MAX_IN_FLIGHT`].
     pub in_flight: usize,
-    /// The connections held while every worker is busy.
+    /// The connections held while every worker is busy. Must be at most
+    /// [`Self::MAX_QUEUED`]. The admission channel allocates one slot for
+    /// each running and waiting connection before the socket is bound.
     pub queued: usize,
+}
+
+impl Limits {
+    /// Most worker threads [`Server::bind`] will start.
+    ///
+    /// [`Self::in_flight`] must be from 1 through this. Each call in flight
+    /// is one thread, and the worker list is allocated for that many handles
+    /// before the socket is bound. 256 is well above the default of four, and
+    /// a larger count is [`Error::Limits`] rather than a longer list.
+    pub const MAX_IN_FLIGHT: usize = 256;
+
+    /// Most connections that may wait while every worker is busy.
+    ///
+    /// [`Self::queued`] must be at most this. [`Server::bind`] allocates the
+    /// admission channel for `in_flight + queued` slots before it binds the
+    /// socket. 16_384 waiting connections, with [`Self::MAX_IN_FLIGHT`]
+    /// workers, stays inside an 8 MiB budget even if a slot is 256 bytes; the
+    /// standard library's slot is a few dozen bytes. A longer queue is
+    /// [`Error::Limits`] rather than a panic or an abort from that allocation.
+    pub const MAX_QUEUED: usize = 16_384;
+
+    /// Bytes assumed for one admission-channel slot when checking the caps.
+    /// Larger than the slot the standard library allocates today.
+    const SLOT_BUDGET: usize = 256;
+
+    /// Most bytes the admission channel may allocate up front.
+    const CHANNEL_BUDGET: usize = 8 * 1024 * 1024;
+
+    /// Validate worker and queue capacities and return their sum.
+    fn bound(self) -> Result<usize> {
+        const {
+            assert!(
+                (Self::MAX_IN_FLIGHT + Self::MAX_QUEUED) * Self::SLOT_BUDGET
+                    <= Self::CHANNEL_BUDGET
+            );
+        }
+        if self.in_flight == 0 {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "in_flight must be at least 1",
+            });
+        }
+        if self.in_flight > Self::MAX_IN_FLIGHT {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "in_flight exceeds Limits::MAX_IN_FLIGHT",
+            });
+        }
+        if self.queued > Self::MAX_QUEUED {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "queued exceeds Limits::MAX_QUEUED",
+            });
+        }
+        self.in_flight
+            .checked_add(self.queued)
+            .ok_or(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "in_flight + queued overflows usize",
+            })
+    }
 }
 
 impl Default for Limits {
@@ -180,6 +280,10 @@ impl Server {
     /// `handler`. Every connection is closed until [`Self::anchor`] names
     /// the sandbox.
     ///
+    /// The limits are validated, and the admission channel and the worker
+    /// list allocated for them, before the socket is bound: an out-of-range
+    /// limit is refused without a socket being bound.
+    ///
     /// The socket file's own mode is whatever the process's umask gives it:
     /// the run directory, at `0700`, is what keeps other users out. On
     /// failure the run directory is removed, unless the socket's name was
@@ -188,9 +292,17 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the socket cannot be bound, and [`Error::Kernel`]
-    /// when the listener cannot be set up or a thread cannot be started.
+    /// [`Error::Limits`] when `limits.in_flight` is zero or above
+    /// [`Limits::MAX_IN_FLIGHT`], or when `limits.queued` is above
+    /// [`Limits::MAX_QUEUED`]. [`Error::Io`] when the socket cannot be bound,
+    /// and [`Error::Kernel`] when the listener cannot be set up or a thread
+    /// cannot be started.
     pub fn bind(mut socket: RunSocket, handler: Arc<dyn Handler>, limits: Limits) -> Result<Self> {
+        let bound = limits.bound()?;
+        // Allocated before the socket is bound, as the `Limits` docs say:
+        // an allocation failure here leaves no bound socket behind.
+        let (queue, pending) = mpsc::sync_channel::<Admitted>(bound);
+        let mut workers = Vec::with_capacity(limits.in_flight);
         let listener = UnixListener::bind(socket.path())
             .map_err(|error| Error::io("bind broker socket", socket.path(), error))?;
         socket.bound();
@@ -204,13 +316,11 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let admitted = Arc::new(AtomicUsize::new(0));
         let anchor = Arc::new(AnchorSlot::default());
-        let (queue, pending) = mpsc::sync_channel::<Admitted>(limits.in_flight + limits.queued);
         let pending = Arc::new(Mutex::new(pending));
 
         // A failure below returns before `Self` exists. The queue's sender
         // is dropped with it, which ends every worker already started, and
         // `socket` is dropped, which removes the run directory.
-        let mut workers = Vec::with_capacity(limits.in_flight);
         for _ in 0..limits.in_flight {
             let worker = Worker {
                 limits,
@@ -228,6 +338,7 @@ impl Server {
         }
         let acceptor = Acceptor {
             limits,
+            bound,
             listener,
             wakeup,
             anchor: Arc::clone(&anchor),
@@ -387,6 +498,7 @@ struct Admitted {
 
 struct Acceptor {
     limits: Limits,
+    bound: usize,
     listener: UnixListener,
     wakeup: UnixStream,
     anchor: Arc<AnchorSlot>,
@@ -446,8 +558,7 @@ impl Acceptor {
                 return;
             }
         };
-        let bound = self.limits.in_flight + self.limits.queued;
-        if self.admitted.fetch_add(1, Ordering::SeqCst) >= bound {
+        if self.admitted.fetch_add(1, Ordering::SeqCst) >= self.bound {
             self.admitted.fetch_sub(1, Ordering::SeqCst);
             let busy = Refusal::Busy {
                 in_flight: self.limits.in_flight,
@@ -564,7 +675,11 @@ impl Worker {
                 }
             });
             let _finish = Finish(&finished);
-            self.handler.call(body, peer_pid, Arc::clone(&cancelled))
+            self.handler.call(Request {
+                body,
+                peer_pid,
+                cancelled: Arc::clone(&cancelled),
+            })
         })
     }
 

@@ -6,8 +6,9 @@
 )]
 
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
-use crate::broker::peer::descends_from;
+use crate::broker::peer::{Peer, descends_from, peer_unchanged};
 use crate::process::{StartKey, start_key};
 
 /// A process that lives until the fixture is dropped.
@@ -77,4 +78,27 @@ fn a_process_that_has_exited_is_refused() {
     let refusal = descends_from(pid, own_key()).expect_err("exited peer");
 
     assert_eq!(refusal, "peer exited");
+}
+
+#[test]
+fn a_peer_is_current_only_while_it_runs() {
+    let mut sleeper = Sleeper::spawn();
+    let peer = Peer {
+        pid: sleeper.0.id(),
+        start: sleeper.key(),
+        #[cfg(target_os = "linux")]
+        pidfd: None,
+    };
+    assert!(peer_unchanged(&peer), "a running peer is current");
+
+    sleeper.0.kill().expect("kill");
+    // Nothing reaps the child yet, so its pid still has a record.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while peer_unchanged(&peer) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!peer_unchanged(&peer), "an exited peer is not current");
+
+    sleeper.0.wait().expect("reap");
+    assert!(!peer_unchanged(&peer), "a reaped peer is not current");
 }

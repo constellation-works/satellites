@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 
 use super::glob::{self, Glob};
 use crate::error::{Error, Result};
+use crate::path::below;
 
 /// The existing paths each rule matches, keyed by the rule as it was given.
 pub type Matches<'a> = BTreeMap<&'a str, BTreeSet<Match>>;
 
 /// One existing path a rule matches.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub struct Match {
     /// The directory entry that matched, as the walk found it.
     pub entry: PathBuf,
@@ -114,7 +116,7 @@ pub fn expand_each<'a>(rules: impl IntoIterator<Item = &'a str>) -> Result<Match
             // Canonicalize a candidate at most once, however many rules it hits.
             let mut canonical: Option<Target> = None;
             for (rule, glob, display_root) in &matchers {
-                if glob.matches_text(&rendered) || glob.matches(&display_root.join(relative)) {
+                if glob.matches_text(&rendered) || glob.matches(&below(display_root, relative)) {
                     let path = match &canonical {
                         Some(path) => path,
                         None => canonical.insert(match_target(&candidate)?),
@@ -219,7 +221,7 @@ fn match_target(candidate: &Path) -> Result<Target> {
 /// wildcard, cut back to the last `/` before it. A rule with no wildcard is
 /// its own prefix. A leading `!` is not part of the rule's path, as in
 /// [`Glob::new`].
-fn static_prefix(rule: &str) -> PathBuf {
+pub(crate) fn static_prefix(rule: &str) -> PathBuf {
     let rule = rule.strip_prefix('!').unwrap_or(rule);
     let wildcard = rule.find(['*', '?']).unwrap_or(rule.len());
     let literal = &rule[..wildcard];
@@ -276,7 +278,7 @@ fn walk_children(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn canonical_existing(path: &Path, what: &'static str) -> Result<PathBuf> {
+pub(crate) fn canonical_existing(path: &Path, what: &'static str) -> Result<PathBuf> {
     path.canonicalize().map_err(|error| Error::Unresolved {
         what,
         path: path.to_path_buf(),

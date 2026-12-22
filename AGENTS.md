@@ -17,19 +17,41 @@ crates, published for anyone to use.
   row to the README's Crates table in the same change.
 - Update affected docs in the same change as the code. Edit this file only when a rule, a
   command or a pointer in it changes; describing a feature goes in that feature's docs.
+- Never commit secrets: not in code, docs, records, commit messages or filenames.
 
 ## Branching
 
-- `agent-main` — dev integration; commit directly. `main` — releases only.
+- `agent-main` — dev integration via pull request. `main` — releases only.
 
 ## Gates
 
+- Check the actual diff for security impact even when no label identifies it.
+  Keep security changes in draft until an independent advisor approves the final
+  commit and confirms fixes. Recheck the revision before landing. Apply this to
+  pending, retried and automated deliveries too. Keep private evidence private.
+- [Advisor review rules](docs/advisor-review.md) describe the GitHub controls,
+  their prerequisites and how to verify enforcement. Treat missing evidence as a hold.
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
-- `make ci` runs in CI on Linux for every change. The macOS job also runs, except on a pull
-  request that changes only portable files: the `changes` job in `.github/workflows/ci.yml`
-  defines that set and is the rule to follow. Branch pushes and manual runs always include
-  macOS; on a branch, a newer push replaces a macOS run still waiting for a runner, and a run
-  already in progress is not cancelled.
+- In CI (`.github/workflows/ci.yml`), pull requests outside `main` proven to change only unshipped
+  prose Markdown (excluding build, test and shipped inputs; no prior CI run is required on this
+  path) and `agent-main` pushes proven to change only unshipped prose Markdown (excluding build,
+  test and shipped inputs, and requiring a passing prior CI run on `agent-main` for the pushed
+  base) run `make ci-prose` (documentation and policy checks only) under `ci (ubuntu-latest)` and
+  skip Rust builds, test suites, packaging, Linux release checks and native macOS CI with an
+  explicit notice. The prior-run prerequisite applies only to `agent-main` pushes, not to pull
+  requests. Pull requests outside `main` whose complete diff qualifies as portable but is not
+  all-prose — portable non-prose files, including a mix of portable non-prose files with unshipped
+  prose Markdown that is not a build input — skip macOS while Linux runs full `make ci` and
+  release checks, not the `make ci-prose` fast path. Except for the superseded-push exception
+  below, uncertain or uncovered changes, `changes` failures, manual runs (`workflow_dispatch`),
+  release pull requests to `main` and pushes to `main` always run full `make ci`, native macOS CI
+  and Linux release checks. On `agent-main`, a newer push replaces a pending CI run at workflow
+  level in dispatch order (so a delayed scope check cannot displace a newer pending run; an
+  already-running push that is not proven prose-only, including an uncovered prose-only
+  candidate, and observes a newer branch tip skips `macos-scoped` and fails closed at
+  `ci (macos-latest)` with no native macOS runner, so a later push cannot treat the superseded
+  commit as covered). On `main`, a newer push replaces a pending `macos-direct` run while Linux
+  stays per commit. Runs already in progress are not cancelled.
 
 ## Tests
 

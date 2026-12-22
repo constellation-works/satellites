@@ -24,7 +24,8 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::broker::{
-    Anchor, Closed, ExchangeError, Handler, Limits, Refusal, RunSocket, Server, Timing, exchange,
+    Anchor, Closed, ExchangeError, Handler, Limits, Refusal, Request, RunSocket, Server, Timing,
+    exchange,
 };
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{FromRawFd as _, OwnedFd};
@@ -112,7 +113,13 @@ impl Recording {
 }
 
 impl Handler for Recording {
-    fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8> {
+    fn call(&self, request: Request) -> Vec<u8> {
+        let Request {
+            body,
+            peer_pid,
+            cancelled,
+            ..
+        } = request;
         self.calls
             .lock()
             .expect("calls")
@@ -523,6 +530,13 @@ fn sandboxed_peer() {
             // the worker for the queued one.
             drop(running);
             format!("{third}|{}", reply(&mut queued))
+        }
+        "busy_no_queue" => {
+            let mut running = connect(&socket);
+            send(&mut running, b"hold");
+            await_gate(&socket);
+            let second = ask(&socket, b"second");
+            format!("{second}|{}", reply(&mut running))
         }
         "recheck" => {
             // The worker is held until the test releases it, so the queued
@@ -1021,6 +1035,127 @@ fn a_socket_name_that_is_taken_is_reported_and_left_in_place() {
         !dir.join("owner").exists(),
         "the owner record this attempt wrote is removed"
     );
+}
+
+#[test]
+fn unusable_worker_limits_are_refused_before_binding() {
+    let root = short_root();
+    let handler: Arc<dyn Handler> = Arc::new(Recording::default());
+    // `usize::MAX - 1` sums with one worker to `usize::MAX` without overflowing,
+    // and `1 << 40` is far below that. Both used to panic or abort inside the
+    // admission-channel allocation after the socket was bound. The two caps
+    // are the first values the documented range refuses.
+    for (in_flight, queued) in [
+        (0, 1),
+        (0, 0),
+        (usize::MAX, 1),
+        (1, usize::MAX),
+        (1, usize::MAX - 1),
+        (1, 1usize << 40),
+        (Limits::MAX_IN_FLIGHT + 1, 0),
+        (1, Limits::MAX_QUEUED + 1),
+    ] {
+        let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
+        let dir = socket.dir().to_path_buf();
+        let path = socket.path().to_path_buf();
+        let limits = Limits {
+            in_flight,
+            queued,
+            ..Limits::default()
+        };
+
+        let error =
+            Server::bind(socket, Arc::clone(&handler), limits).expect_err("invalid worker limits");
+
+        assert_eq!(error.kind(), cw_base::Kind::Refused, "{error:?}");
+        assert!(
+            matches!(
+                error,
+                Error::Limits {
+                    in_flight: got_in_flight,
+                    queued: got_queued,
+                    ..
+                } if got_in_flight == in_flight && got_queued == queued
+            ),
+            "{error:?}"
+        );
+        assert!(!path.exists(), "socket must not be bound for {limits:?}");
+        assert!(!dir.exists(), "run directory must be cleaned up");
+    }
+
+    // With a file already occupying the socket path, invalid limits still fail
+    // as `Error::Limits` rather than `Error::Io`, showing validation happens
+    // before binding the socket or spawning threads.
+    let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
+    let dir = socket.dir().to_path_buf();
+    let taken = socket.path().to_path_buf();
+    std::fs::write(&taken, b"keep").expect("plant a file where the socket goes");
+    let error = Server::bind(
+        socket,
+        handler,
+        Limits {
+            in_flight: 0,
+            queued: 1,
+            ..Limits::default()
+        },
+    )
+    .expect_err("invalid worker limits before bind");
+    assert!(
+        matches!(
+            error,
+            Error::Limits {
+                in_flight: 0,
+                queued: 1,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read(&taken).expect("the planted file"), b"keep");
+    assert!(
+        !dir.join("owner").exists(),
+        "the owner record this attempt wrote is removed"
+    );
+}
+
+/// The documented ceiling is a capacity the channel and the worker list hold.
+#[test]
+fn the_largest_accepted_worker_limits_bind() {
+    let running = Running::start(Limits {
+        in_flight: Limits::MAX_IN_FLIGHT,
+        queued: Limits::MAX_QUEUED,
+        ..Limits::default()
+    });
+    drop(running);
+}
+
+#[test]
+fn a_server_with_zero_queue_serves_one_and_refuses_a_second_busy() {
+    if !sandbox_or_skip("a_server_with_zero_queue_serves_one_and_refuses_a_second_busy") {
+        return;
+    }
+    let running = Running::start(Limits {
+        in_flight: 1,
+        queued: 0,
+        ..Limits::default()
+    });
+    let mut peer = Sandboxed::start("busy_no_queue", running.server.socket());
+    running.anchor(&peer);
+    running.open_gate();
+    running
+        .handler
+        .wait_for("the busy refusal", |handler| handler.refusals().len() == 1);
+    running.handler.release();
+
+    assert_eq!(peer.outcome(), "busy|echo:hold");
+    assert_eq!(
+        running.handler.refusals(),
+        [Refusal::Busy {
+            in_flight: 1,
+            queued: 0
+        }]
+    );
+    assert_eq!(running.handler.bodies(), ["hold"]);
 }
 
 /// A panic in `refusal` or `closed` is contained on the thread it happens

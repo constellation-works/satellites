@@ -16,9 +16,10 @@
 //! The three rule clauses are separate calls so that a caller's lines keep
 //! their place between them. SBPL takes the last clause that matches.
 //!
-//! [`probe`] says whether a child can be confined here. It runs a trial;
-//! finding the wrapper is not enough, because a process already inside a
-//! Seatbelt sandbox cannot apply another profile.
+//! [`probe`] says whether a child can be confined here, and [`probe_once`]
+//! asks once and remembers. The trial is run, since finding the wrapper is
+//! not enough: a process already inside a Seatbelt sandbox cannot apply
+//! another profile.
 //!
 //! The profile text builds on every Unix, so a caller can compare it with
 //! a stored copy anywhere. Running a child needs macOS.
@@ -30,6 +31,6 @@ mod profile;
 #[cfg(test)]
 mod tests;
 
-pub use filter::{WriteScope, deny_rule_reaches, escape, literal, regex_escape, subpath};
-pub use probe::{Probe, WRAPPER, probe, probe_fresh, wrapper};
-pub use profile::{Network, Profile};
+pub use filter::{deny_rule_reaches, escape, literal, regex_escape, subpath};
+pub use probe::{Probe, WRAPPER, probe, probe_once};
+pub use profile::{Network, Profile, ReadBoundary};

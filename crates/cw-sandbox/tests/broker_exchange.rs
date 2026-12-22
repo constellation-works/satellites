@@ -248,3 +248,32 @@ fn a_full_listener_queue_expires_the_connect_deadline() {
     assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
+
+/// Darwin refuses a timeout on a socket whose peer has closed. That is the
+/// peer closing, not a bad argument. The close races the client's own setup,
+/// so it is tried many times.
+#[test]
+fn a_peer_that_closes_at_once_is_never_an_invalid_argument() {
+    const TRIES: usize = 2000;
+    let (listener, socket, _dir) = listener();
+    let server = thread::spawn(move || {
+        for _ in 0..TRIES {
+            drop(listener.accept().expect("accept"));
+        }
+    });
+
+    for attempt in 0..TRIES {
+        let error = exchange(&socket, b"ping", timing(Some(Duration::from_secs(10))))
+            .expect_err("nothing answers");
+        let invalid = |source: &std::io::Error| source.kind() == ErrorKind::InvalidInput;
+        let bad = match &error {
+            ExchangeError::Send { send, read } => invalid(send) || invalid(read),
+            ExchangeError::Connect(source) | ExchangeError::Read(source) => invalid(source),
+            ExchangeError::ServerIdentity(_)
+            | ExchangeError::DeadlineSpent
+            | ExchangeError::ResponseTooLarge { .. } => false,
+        };
+        assert!(!bad, "attempt {attempt}: {error:?}");
+    }
+    server.join().expect("server");
+}

@@ -128,7 +128,7 @@ fn create_component(root: &Path, component: &Path) -> Result<()> {
 /// ACL or a set-group-id parent can leave other bits on it. When that step
 /// is refused and the directory is not owner-only, it is removed again, so
 /// a failed call leaves nothing behind.
-fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.mode(PRIVATE_DIR_MODE);
     builder.create(path)?;

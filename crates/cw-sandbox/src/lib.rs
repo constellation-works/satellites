@@ -1,5 +1,5 @@
 //! Confine a child process: path rules, inherited descriptors, Linux
-//! Landlock, macOS Seatbelt and a call broker.
+//! Landlock, Linux Bubblewrap, macOS Seatbelt and a call broker.
 //!
 //! The crate compiles a confinement and attaches it to a
 //! [`std::process::Command`]. It does not run, wait for or stop the child,
@@ -17,8 +17,9 @@
 //! - [`seatbelt`]: a macOS Seatbelt profile written clause by clause, the
 //!   trial that says whether one can be applied, and the command that runs
 //!   a program under it. Unix to write a profile; macOS to run under one.
-//! - [`process`]: what names a process for its whole life, and its parent.
-//!   Unix; it answers on Linux and macOS.
+//! - [`bwrap`]: a Bubblewrap argument list written clause by clause, the
+//!   trusted wrapper that runs it, and the trial that says whether a child
+//!   can be confined. Unix to write a plan; Linux to run under one.
 //! - [`broker`]: a per-run socket on which a host serves calls to its
 //!   confined child, with each peer placed by the kernel. Unix; peers are
 //!   authenticated on Linux and macOS.
@@ -30,14 +31,19 @@
 //!
 //! The crate uses `libc` in [`fd`] and in the Landlock ruleset, for the
 //! calls a child makes between `fork` and `exec` and for the three Landlock
-//! syscalls, in [`process`] and [`broker`], to read a process's identity
-//! and a socket peer's credentials, and in the Seatbelt probe, to ask the
-//! kernel whether this process is already sandboxed.
+//! syscalls, in [`broker`] and what it asks about a process, to read a
+//! process's identity and a socket peer's credentials, in the Seatbelt
+//! probe, to ask the kernel whether this process is already sandboxed, and
+//! in [`bwrap`]'s `descriptor.rs` and `probe/linux.rs`, to open and inspect
+//! a mount source, keep it open across `exec`, and drop to another user for
+//! a trial.
 
 #![deny(unsafe_code)]
 
 #[cfg(unix)]
 pub mod broker;
+#[cfg(unix)]
+pub mod bwrap;
 mod error;
 #[cfg(unix)]
 #[expect(
@@ -50,9 +56,14 @@ pub mod landlock;
 #[cfg(unix)]
 pub mod path;
 #[cfg(unix)]
-pub mod process;
+mod process;
 pub mod rule;
 #[cfg(unix)]
 pub mod seatbelt;
 
 pub use error::{Error, Result, Right};
+
+/// The README, so that its code blocks are compiled with the doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

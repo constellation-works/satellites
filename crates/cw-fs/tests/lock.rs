@@ -17,6 +17,9 @@
 #[cfg(unix)]
 mod unix {
     use cw_fs::{EntryKind, Error, Lock};
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::Duration;
 
     use super::TestResult;
@@ -34,6 +37,60 @@ mod unix {
         assert!(matches!(err, Error::Symlink { .. }), "got {err:?}");
         assert_eq!(std::fs::read(&target)?, b"keep");
         Ok(())
+    }
+
+    #[test]
+    fn a_lock_file_moved_aside_while_a_waiter_waits_is_not_taken() -> TestResult {
+        waiter_is_refused_after(|path| std::fs::rename(path, path.with_extension("aside")))
+    }
+
+    #[test]
+    fn a_lock_file_removed_while_a_waiter_waits_is_not_taken() -> TestResult {
+        waiter_is_refused_after(|path| std::fs::remove_file(path))
+    }
+
+    /// Hold the lock, let a second thread wait for it, apply `change` to the
+    /// lock file and release. The waiter must not end up holding a lock that
+    /// a third can also take.
+    ///
+    /// A waiter that had not yet opened the file when it changed takes the new
+    /// one, which says nothing; that round is run again.
+    fn waiter_is_refused_after(change: fn(&Path) -> std::io::Result<()>) -> TestResult {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(".lock");
+            let held = Lock::acquire(&path, "first", Duration::ZERO)?;
+            let (taken, waiter_took) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            let waiting = path.clone();
+            let waiter = thread::spawn(move || {
+                let lock = Lock::acquire(&waiting, "second", Duration::from_secs(10));
+                let error = lock.as_ref().err().map(|error| format!("{error:?}"));
+                let _ = taken.send(error);
+                let _ = released.recv_timeout(Duration::from_secs(10));
+            });
+            thread::sleep(Duration::from_millis(50));
+            change(&path)?;
+            drop(held);
+
+            let error = waiter_took.recv_timeout(Duration::from_secs(20))?;
+            let third = error
+                .is_none()
+                .then(|| Lock::acquire(&path, "third", Duration::ZERO));
+            drop(release);
+            waiter.join().map_err(|_| "the waiter panicked")?;
+            match (error, third) {
+                (Some(error), _) => {
+                    assert!(error.starts_with("Io"), "got {error}");
+                    return Ok(());
+                }
+                (None, Some(third)) => {
+                    assert!(third.is_err(), "two threads hold the lock");
+                }
+                (None, None) => return Err("no third attempt".into()),
+            }
+        }
+        Err("no waiter opened the file before it changed".into())
     }
 
     #[test]
@@ -425,5 +482,79 @@ fn a_lock_whose_holder_record_cannot_be_written_is_still_acquired() -> TestResul
     let out = reader.join().map_err(|_| "the reader panicked")?;
     // The filter matched and the child's assertions ran.
     assert!(out.contains("1 passed"), "the child ran no test: {out}");
+    Ok(())
+}
+
+#[test]
+fn a_displayed_holder_shows_control_characters_escaped() {
+    let holder = Holder {
+        pid: 7,
+        time: String::from("now\r"),
+        label: String::from("a\u{1b}[2J\nb é"),
+    };
+
+    assert_eq!(holder.to_string(), "pid 7 (a\\u{1b}[2J\\nb é) since now\\r");
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn a_recorded_pid_of_another_user_is_not_named() -> TestResult {
+    // Process 1 belongs to root, so only another user can ask about it.
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".lock");
+    let held = Lock::acquire(&path, "t", Duration::ZERO)?;
+    std::fs::write(&path, br#"{"pid":1,"time":"t","label":"l"}"#)?;
+
+    let waiting = path.clone();
+    let refused = std::thread::spawn(move || Lock::acquire(&waiting, "u", Duration::ZERO).err())
+        .join()
+        .map_err(|_| "the waiter panicked")?;
+
+    assert!(
+        matches!(refused, Some(Error::Locked { holder: None, .. })),
+        "{refused:?}"
+    );
+    drop(held);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_file_holding_anything_else_names_nobody_and_is_rewritten() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".lock");
+    let oversized = vec![b'{'; 10_000];
+    let contents: [&[u8]; 6] = [
+        b"",
+        b"{",
+        b"\xff\xfe\x00",
+        b"not a record\x1b[2J",
+        br#"{"pid":1,"pid":1,"time":"t","label":"l"}"#,
+        &oversized,
+    ];
+
+    for content in contents {
+        let held = Lock::acquire(&path, "t", Duration::ZERO)?;
+        std::fs::write(&path, content)?;
+        let waiting = path.clone();
+        let refused =
+            std::thread::spawn(move || Lock::acquire(&waiting, "u", Duration::ZERO).err())
+                .join()
+                .map_err(|_| "the waiter panicked")?
+                .ok_or("a held lock was taken")?;
+        assert!(
+            matches!(refused, Error::Locked { holder: None, .. }),
+            "{refused:?}"
+        );
+        assert!(!refused.to_string().contains('\x1b'), "{refused}");
+        drop(held);
+    }
+
+    let held = Lock::acquire(&path, "after", Duration::ZERO)?;
+    assert!(std::fs::read_to_string(&path)?.contains("\"label\":\"after\""));
+    drop(held);
     Ok(())
 }

@@ -24,20 +24,21 @@
 )]
 
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _};
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use super::peer::effective_uid;
 use crate::error::{Error, Result, absolute};
+use crate::path::create_private_dir;
 use crate::process::{Presence, StartKey, presence, start_key};
-
-/// The mode of a run directory.
-const DIR_MODE: u32 = 0o700;
 
 /// The random bytes in a run directory's name.
 const NAME_BYTES: usize = 8;
+
+/// The longest owner record: a pid, a space, a start time and a newline.
+const MAX_OWNER_BYTES: u64 = 32;
 
 /// The file that names the process serving a run's socket.
 const OWNER_NAME: &str = "owner";
@@ -74,6 +75,7 @@ pub enum Kept {
 /// What one sweep of a broker directory did. The crate logs nothing: a
 /// caller that wants a record of a sweep reads this.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Sweep {
     /// The run directories removed.
     pub removed: Vec<PathBuf>,
@@ -146,9 +148,7 @@ impl RunSocket {
             }
         }
         let swept = sweep(parent, &presence);
-        fs::DirBuilder::new()
-            .mode(DIR_MODE)
-            .create(&dir)
+        create_private_dir(&dir)
             .map_err(|error| Error::io("create broker run directory", &dir, error))?;
         // From here a failure drops `created`, which removes the directory.
         let mut created = Self {
@@ -304,17 +304,33 @@ fn random_name() -> Result<String> {
 
 /// The owner record of a run directory: `Ok(None)` when there is none, and
 /// `Err` when what is there is not a record this crate wrote.
+#[expect(
+    clippy::disallowed_types,
+    reason = "cw-fs refuses a file open to others; a sweep judges a record by type and owner"
+)]
 fn read_owner(dir: &Path) -> std::result::Result<Option<StartKey>, Kept> {
-    let path = dir.join(OWNER_NAME);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
+    // Opened first and judged by what was opened, so a name swapped after a
+    // check is not read. A link is not followed and a pipe does not block.
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(OWNER_NAME))
+    {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Kept::BadOwnerRecord),
     };
+    let metadata = file.metadata().map_err(|_error| Kept::BadOwnerRecord)?;
     if !is_own(&metadata, Name::Owner) {
         return Err(Kept::BadOwnerRecord);
     }
-    let text = fs::read_to_string(path).map_err(|_error| Kept::BadOwnerRecord)?;
+    let mut text = String::new();
+    file.take(MAX_OWNER_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_error| Kept::BadOwnerRecord)?;
+    if text.len() as u64 > MAX_OWNER_BYTES {
+        return Err(Kept::BadOwnerRecord);
+    }
     let mut fields = text.split(' ');
     let owner = fields
         .next()

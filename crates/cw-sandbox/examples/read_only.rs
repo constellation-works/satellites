@@ -32,7 +32,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // 1. Check the rights against the kernel before anything is compiled.
-    let scope = Scope::default().require(landlock::abi())?;
+    //    This one leaves writes and TCP as they are without a sandbox.
+    let scope = Scope {
+        confine_writes: false,
+        deny_tcp: false,
+    }
+    .require(landlock::abi())?;
 
     // 2. Compile the grants. The runtime grants are carved by the
     //    boundary's read restrictions, like its own roots.
@@ -59,15 +64,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("note: {notice}");
     }
 
-    // 3. Build the ruleset and attach it. The guard keeps the ruleset open
-    //    until the child has started.
+    // 3. Build the ruleset and attach it. The command holds it from here.
     let mut command = Command::new("cat");
     command.arg(file).env_clear().env("PATH", "/usr/bin:/bin");
-    let guard = Ruleset::new(&compiled.grants, scope)?.confine(&mut command)?;
+    Ruleset::new(&compiled.grants, scope)?.confine(&mut command)?;
 
     // The crate does not run the child: `cw-supervise` does, with a deadline.
     let outcome = cw_supervise::Run::new(command, Duration::from_secs(10)).run()?;
-    drop(guard);
     println!("{:?}", outcome.end);
     print!("{}", String::from_utf8_lossy(&outcome.stdout.bytes));
     print!("{}", String::from_utf8_lossy(&outcome.stderr.bytes));

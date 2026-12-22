@@ -16,7 +16,7 @@
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "proc_pidinfo is a libc call")]
-mod macos;
+pub(crate) mod macos;
 
 /// A live process: its pid and its start time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

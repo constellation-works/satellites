@@ -16,6 +16,12 @@ decision = "docs/design/cw-supervise/4_decisions.md"
 kind = "waiver"
 scope = "cw-supervise before-return reap timing only for leaders still pending after the bounded final wait"
 
+[[adopt.deviation]]
+rule = "STD-02@16 §R10"
+decision = "docs/design/process-sandbox/4_decisions.md"
+kind = "waiver"
+scope = "cw-sandbox Seatbelt probe classifying /usr/bin/sandbox-exec exit 71 with sandbox_apply in stderr as Probe::Refused"
+
 [[adopt.declined]]
 standard = "STD-01"
 version = 6

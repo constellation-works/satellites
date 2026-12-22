@@ -6,4 +6,5 @@
 mod client;
 mod frame;
 mod peer;
+mod request;
 mod socket;

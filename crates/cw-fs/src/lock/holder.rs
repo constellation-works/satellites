@@ -16,8 +16,9 @@
 //!   later process that reused the pid is not named, and neither is the pid
 //!   of a record without a start time, whose process cannot be identified.
 //! - **Other Unix** asks the kernel whether the pid exists (signal 0). A
-//!   zombie that its parent has not reaped, and an unrelated process that
-//!   reused the pid, still count as alive there.
+//!   zombie that its parent has not reaped, and an unrelated process of this
+//!   user that reused the pid, still count as alive there. A pid that now
+//!   belongs to another user is not named.
 //! - **Native Windows** names no holder, this process included: a second
 //!   handle cannot read the record while the holder's lock covers the file,
 //!   and there is no liveness probe here.
@@ -87,10 +88,10 @@ mod identity {
         None
     }
 
-    /// Whether `pid` exists. A zombie, or another process that reused the
-    /// pid, counts as alive: signal 0 cannot tell them apart.
+    /// Whether `pid` is a process of this user. A zombie, or another such
+    /// process that reused the pid, counts as alive: signal 0 cannot tell
+    /// them apart.
     pub(super) fn wrote_and_lives(pid: u32, _start: Option<u64>) -> bool {
-        use rustix::io::Errno;
         use rustix::process::{Pid, test_kill_process};
         if pid == std::process::id() {
             return true;
@@ -98,8 +99,9 @@ mod identity {
         let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
             return false;
         };
-        // EPERM: the process exists but belongs to another user.
-        matches!(test_kill_process(pid), Ok(()) | Err(Errno::PERM))
+        // EPERM says the pid is another user's, so not the holder: the lock
+        // file is this user's own.
+        test_kill_process(pid).is_ok()
     }
 }
 
@@ -131,9 +133,9 @@ const RECORD_CAP: usize = 4096;
 
 /// A record as read back: the holder, and the start time of its process
 /// when the writer's platform records one.
-struct Record {
-    holder: Holder,
-    start: Option<u64>,
+pub(super) struct Record {
+    pub(super) holder: Holder,
+    pub(super) start: Option<u64>,
 }
 
 type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
@@ -178,7 +180,7 @@ fn overwrite(file: &File, bytes: &[u8]) -> io::Result<()> {
 
 /// `{"pid":1,"start":2,"time":"…","label":"…"}` and a newline, at most
 /// [`RECORD_CAP`] bytes: the label is cut at a character boundary to fit.
-fn encode(pid: u32, start: Option<u64>, time: &str, label: &str) -> String {
+pub(super) fn encode(pid: u32, start: Option<u64>, time: &str, label: &str) -> String {
     let mut out = format!("{{\"pid\":{pid},");
     if let Some(start) = start {
         out.push_str(&format!("\"start\":{start},"));
@@ -216,8 +218,9 @@ fn push_string(out: &mut String, text: &str, budget: usize) {
 }
 
 /// Read a record [`encode`] wrote: an object with `pid`, `time`, `label`
-/// and an optional `start`, in any order. Anything else is no record.
-fn decode(text: &str) -> Option<Record> {
+/// and an optional `start`, in any order, each once. Anything else is no
+/// record.
+pub(super) fn decode(text: &str) -> Option<Record> {
     let mut chars = text.chars().peekable();
     let (mut pid, mut start, mut time, mut label) = (None, None, None, None);
     expect(&mut chars, '{')?;
@@ -225,10 +228,10 @@ fn decode(text: &str) -> Option<Record> {
         let key = parse_string(&mut chars)?;
         expect(&mut chars, ':')?;
         match key.as_str() {
-            "pid" => pid = Some(parse_number(&mut chars)?.try_into().ok()?),
-            "start" => start = Some(parse_number(&mut chars)?),
-            "time" => time = Some(parse_string(&mut chars)?),
-            "label" => label = Some(parse_string(&mut chars)?),
+            "pid" => once(&mut pid, parse_number(&mut chars)?.try_into().ok()?)?,
+            "start" => once(&mut start, parse_number(&mut chars)?)?,
+            "time" => once(&mut time, parse_string(&mut chars)?)?,
+            "label" => once(&mut label, parse_string(&mut chars)?)?,
             _ => return None,
         }
         match chars.next()? {
@@ -250,10 +253,18 @@ fn decode(text: &str) -> Option<Record> {
     })
 }
 
+/// Fill `slot`, unless a key already did.
+fn once<T>(slot: &mut Option<T>, value: T) -> Option<()> {
+    slot.replace(value).is_none().then_some(())
+}
+
 fn parse_number(chars: &mut Chars<'_>) -> Option<u64> {
     let mut digits = String::new();
     while let Some(character) = chars.next_if(char::is_ascii_digit) {
         digits.push(character);
+    }
+    if digits.len() > 1 && digits.starts_with('0') {
+        return None;
     }
     digits.parse().ok()
 }
@@ -277,10 +288,14 @@ fn parse_string(chars: &mut Chars<'_>) -> Option<String> {
                 't' => out.push('\t'),
                 'u' => {
                     let hex: String = chars.by_ref().take(4).collect();
+                    if hex.len() != 4 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                        return None;
+                    }
                     out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
                 }
                 _ => return None,
             },
+            character if u32::from(character) < 0x20 => return None,
             character => out.push(character),
         }
     }

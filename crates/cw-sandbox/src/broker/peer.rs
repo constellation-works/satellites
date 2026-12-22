@@ -92,11 +92,22 @@ impl Anchor {
     }
 
     fn admits(&self, pid: u32) -> Result<(), String> {
-        match &self.0 {
-            #[cfg(target_os = "linux")]
-            Inner::Namespace(namespace) => namespace.admits(pid),
-            #[cfg(target_os = "macos")]
-            Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
+        #[cfg(target_os = "linux")]
+        {
+            match &self.0 {
+                Inner::Namespace(namespace) => namespace.admits(pid),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            match &self.0 {
+                Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = pid;
+            Err("peers are authenticated only on Linux and macOS".to_owned())
         }
     }
 }
@@ -151,9 +162,9 @@ impl Namespace {
 #[derive(Debug)]
 pub(crate) struct Peer {
     pub(crate) pid: u32,
-    start: StartKey,
+    pub(crate) start: StartKey,
     #[cfg(target_os = "linux")]
-    pidfd: Option<OwnedFd>,
+    pub(crate) pidfd: Option<OwnedFd>,
 }
 
 /// Why a peer was not accepted. For the caller's log; never sent to the peer.
@@ -255,7 +266,10 @@ pub(crate) fn descends_from(pid: u32, sandbox: StartKey) -> Result<(), String> {
     Err("peer ancestry is deeper than the broker follows".to_owned())
 }
 
-fn peer_unchanged(peer: &Peer) -> bool {
+/// Whether the process that connected is still running. An exited process
+/// keeps its pid and start time until its parent reaps it, so its state is
+/// checked as well.
+pub(crate) fn peer_unchanged(peer: &Peer) -> bool {
     #[cfg(target_os = "linux")]
     {
         // Signal 0 probes permission and existence: any error, `EPERM`
@@ -270,6 +284,10 @@ fn peer_unchanged(peer: &Peer) -> bool {
         if linux::stat(peer.pid).is_none_or(|stat| stat.state == 'Z') {
             return false;
         }
+    }
+    #[cfg(target_os = "macos")]
+    if !crate::process::macos::is_running(peer.pid) {
+        return false;
     }
     start_key(peer.pid) == Some(peer.start)
 }
@@ -295,6 +313,12 @@ fn peer_credentials(fd: RawFd) -> io::Result<(u32, u32)> {
     };
     if rc != 0 {
         return Err(io::Error::last_os_error());
+    }
+    if length as usize != size_of::<libc::ucred>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid peer credentials",
+        ));
     }
     Ok((u32::try_from(credentials.pid).unwrap_or(0), credentials.uid))
 }

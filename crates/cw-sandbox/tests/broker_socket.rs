@@ -14,7 +14,6 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::broker::{Kept, RunSocket, Sweep};
-use cw_sandbox::process::start_key;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::UnixListener;
@@ -61,8 +60,24 @@ fn empty_parent(root: &tempfile::TempDir) -> PathBuf {
 /// The owner record of this pid with another start time: a process that
 /// has ended, whose pid something else now has.
 fn ended_owner() -> String {
-    let own = start_key(std::process::id()).expect("own start key");
-    format!("{} {}\n", own.pid, own.start + 1)
+    let (pid, start) = own_owner();
+    format!("{pid} {}\n", start + 1)
+}
+
+/// This process's pid and start time, as a run directory of its own records
+/// them.
+fn own_owner() -> (u32, u64) {
+    let root = short_root();
+    let socket = RunSocket::create(&root.path().join("own")).expect("a run socket");
+    let record = fs::read_to_string(socket.dir().join("owner")).expect("owner record");
+    let (pid, start) = record
+        .trim_end()
+        .split_once(' ')
+        .expect("a pid and a start");
+    (
+        pid.parse().expect("a pid"),
+        start.parse().expect("a start time"),
+    )
 }
 
 /// The pid of a process that has exited and been reaped, so the kernel has
@@ -94,11 +109,24 @@ fn a_run_directory_is_private_and_names_its_owner() {
     assert_eq!(mode(socket.dir()), 0o700);
     assert_eq!(socket.path(), socket.dir().join("broker.sock"));
     assert!(!socket.path().exists(), "the socket is bound by the server");
-    let own = start_key(std::process::id()).expect("own start key");
+    let (pid, start) = own_owner();
+    assert_eq!(pid, std::process::id());
     assert_eq!(
         fs::read_to_string(socket.dir().join("owner")).expect("owner record"),
-        format!("{} {}\n", own.pid, own.start)
+        format!("{pid} {start}\n")
     );
+}
+
+/// Linux passes a parent's set-group-id bit to a new directory.
+#[test]
+fn a_run_directory_takes_no_extra_mode_bits_from_its_parent() {
+    let root = short_root();
+    let parent = empty_parent(&root);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o2700)).expect("set-group-id");
+
+    let socket = RunSocket::create(&parent).expect("run socket");
+
+    assert_eq!(mode(socket.dir()), 0o700);
 }
 
 #[test]
@@ -257,13 +285,8 @@ fn a_sweep_removes_a_directory_whose_owner_pid_is_gone() {
     let swept = RunSocket::sweep_orphaned(&parent);
 
     assert!(!gone.exists(), "{swept:?}");
-    assert_eq!(
-        swept,
-        Sweep {
-            removed: vec![gone],
-            kept: Vec::new()
-        }
-    );
+    assert_eq!(swept.removed, [gone]);
+    assert_eq!(swept.kept, []);
 }
 
 #[test]
@@ -284,8 +307,8 @@ fn a_sweep_leaves_a_directory_whose_owner_runs_and_does_not_list_it() {
     let root = short_root();
     let parent = root.path().join("broker");
     let live = RunSocket::create(&parent).expect("a live run");
-    let own = start_key(std::process::id()).expect("own start key");
-    let record = format!("{} {}\n", own.pid, own.start);
+    let (pid, start) = own_owner();
+    let record = format!("{pid} {start}\n");
     let other = leftover(&parent, "other", Some(&record));
 
     let swept = RunSocket::sweep_orphaned(&parent);
@@ -367,6 +390,31 @@ fn a_sweep_leaves_and_reports_a_directory_whose_owner_record_is_not_exact() {
     for (dir, record) in dirs.iter().zip(&records) {
         assert!(untouched(dir, record), "{record:?}");
     }
+}
+
+/// A new run directory sweeps its siblings, and acts on no owner record it
+/// cannot have written: one too large, or one that is not a regular file.
+#[test]
+fn creating_a_run_socket_leaves_a_directory_whose_owner_record_is_not_a_small_file() {
+    let root = short_root();
+    let parent = empty_parent(&root);
+    let large = leftover(&parent, "a-large", Some(&ended_owner().repeat(64)));
+    let folder = leftover(&parent, "b-folder", None);
+    fs::create_dir(folder.join("owner")).expect("a directory named owner");
+    let pipe = leftover(&parent, "c-pipe", None);
+    let made = Command::new("mkfifo")
+        .arg(pipe.join("owner"))
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "{made:?}");
+
+    let socket = RunSocket::create(&parent).expect("create beside them");
+
+    assert_eq!(socket.swept().removed, Vec::<PathBuf>::new());
+    assert_eq!(
+        socket.swept().kept,
+        [large, folder, pipe].map(|dir| (dir, Kept::BadOwnerRecord))
+    );
 }
 
 /// A link is read as what it is, not as the record it points at.

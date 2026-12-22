@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::grant::{Grant, PathGrant};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, absolute};
+use crate::path::physical;
 
 /// Grant `root` for reading while leaving every path in `denied` without a
 /// readable ancestor.
@@ -22,13 +23,32 @@ use crate::error::{Error, Result};
 /// The directory holding a denied path is granted list-only and each of its
 /// other children is granted in its own right, found by walking it. That
 /// suits a denied file beside readable siblings, where the directory still
-/// has to be listable. `root` and every path in `denied` must be canonical.
+/// has to be listable. `root` and each denied path are resolved first, as
+/// [`Boundary::grants`](super::Boundary::grants) resolves them, so either may
+/// be spelled through a link. A denied path need not exist.
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when an entry of a directory that had to be walked cannot
-/// be read. A directory that cannot be opened at all yields no grant.
+/// [`Error::Relative`] for a path that is not absolute;
+/// [`Error::Unresolved`] when `root` does not resolve; [`Error::Io`] when an
+/// entry of a directory that had to be walked cannot be read. A directory
+/// that cannot be opened at all yields no grant.
 pub fn carve_out(root: &Path, denied: &BTreeSet<PathBuf>) -> Result<Vec<PathGrant>> {
+    absolute("read root", root)?;
+    for path in denied {
+        absolute("read deny", path)?;
+    }
+    let root = root.canonicalize().map_err(|source| Error::Unresolved {
+        what: "carved root",
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let denied = denied.iter().map(|path| physical(path)).collect();
+    carve_resolved(&root, &denied)
+}
+
+/// [`carve_out`] for paths already resolved.
+fn carve_resolved(root: &Path, denied: &BTreeSet<PathBuf>) -> Result<Vec<PathGrant>> {
     carve_out_beneath(root, denied, &mut BTreeSet::new())
 }
 
@@ -109,7 +129,7 @@ fn carve_out_boundary_in(
         return Ok(Vec::new());
     }
     if !unlistable.iter().any(|path| path.starts_with(root)) {
-        return carve_out(root, listable);
+        return carve_resolved(root, listable);
     }
     if !root.is_dir() {
         return Ok(Vec::new());
@@ -129,29 +149,81 @@ fn carve_out_boundary_in(
 }
 
 /// Narrow grants compiled without the boundary's restrictions, so none of
-/// them reaches a path in `unlistable` or `listable`.
+/// them reaches a path in `unlistable` or `listable` for reading.
 ///
 /// Landlock grants are a union, so an extra grant on a tree above a read deny
 /// would hand back what [`carve_out_boundary`] withheld from the boundary's
-/// own roots. A grant at or inside a restriction is dropped and a read tree
-/// above one is carved like a boundary root. A list-only grant above an
-/// `unlistable` path is dropped as well, because listing reaches the whole
+/// own roots. A read grant at or inside a restriction is dropped, a read tree
+/// above one is carved like a boundary root, and a list-only grant above an
+/// `unlistable` path is dropped as well because listing reaches the whole
 /// hierarchy beneath it; its allowed children already carry their own grants.
+///
+/// Write-only grants carry no read right and stay as given. Read-write grants
+/// keep their write rights and are carved like a boundary write root (see
+/// [`carve_out_write`]): inside a restriction they downgrade to write-only
+/// unless inside a `reallowed` island, and a read-write directory above a
+/// restriction is walked so only unrestricted children keep read rights.
 pub(super) fn carve_out_grants(
     grants: Vec<PathGrant>,
     unlistable: &BTreeSet<PathBuf>,
     listable: &BTreeSet<PathBuf>,
+    reallowed: &BTreeSet<PathBuf>,
 ) -> Result<Vec<PathGrant>> {
     let mut carved = Vec::new();
     for grant in grants {
         if !overlaps_read_restriction(&grant.path, unlistable, listable) {
             carved.push(grant);
-        } else if contained_in_read_restriction(&grant.path, unlistable, listable) {
             continue;
-        } else if grant.grant == Grant::ReadTree {
-            carved.extend(carve_out_boundary(&grant.path, unlistable, listable)?);
-        } else if grant.grant == Grant::ListOnly && !covers_restriction(&grant.path, unlistable) {
-            carved.push(grant);
+        }
+        match grant.grant {
+            Grant::WriteOnlyTree | Grant::WriteOnlyFile => carved.push(grant),
+            Grant::WriteTree => {
+                if reallowed_write_island(&grant.path, unlistable, listable, reallowed) {
+                    carved.push(grant);
+                } else if contained_in_read_restriction(&grant.path, unlistable, listable)
+                    || !grant.path.is_dir()
+                {
+                    carved.push(PathGrant {
+                        grant: Grant::WriteOnlyTree,
+                        ..grant
+                    });
+                } else {
+                    let allow_vanished = grant.allow_vanished;
+                    let narrowed = carve_out_write(&grant.path, unlistable, listable, reallowed)?;
+                    carved.extend(narrowed.into_iter().map(|narrow| {
+                        if allow_vanished {
+                            narrow.enumerated()
+                        } else {
+                            narrow
+                        }
+                    }));
+                }
+            }
+            Grant::WriteFile => {
+                let narrowed_grant =
+                    if reallowed_write_island(&grant.path, unlistable, listable, reallowed) {
+                        Grant::WriteFile
+                    } else {
+                        Grant::WriteOnlyFile
+                    };
+                carved.push(PathGrant {
+                    grant: narrowed_grant,
+                    ..grant
+                });
+            }
+            Grant::ReadTree => {
+                if !contained_in_read_restriction(&grant.path, unlistable, listable) {
+                    carved.extend(carve_out_boundary(&grant.path, unlistable, listable)?);
+                }
+            }
+            Grant::ListOnly => {
+                if !contained_in_read_restriction(&grant.path, unlistable, listable)
+                    && !covers_restriction(&grant.path, unlistable)
+                {
+                    carved.push(grant);
+                }
+            }
+            Grant::ReadFile => {}
         }
     }
     Ok(carved)
@@ -172,7 +244,9 @@ pub(super) fn carve_out_grants(
 ///
 /// `reallowed` holds the read roots the boundary names strictly inside an
 /// `unlistable` path. A write root at or beneath one of them is already
-/// readable through that read root, so it is granted read-write whole.
+/// readable through that read root, unless a restriction lies between them or
+/// beneath the write root, so only an unrestricted one is granted read-write
+/// whole.
 pub(super) fn carve_out_write(
     root: &Path,
     unlistable: &BTreeSet<PathBuf>,
@@ -190,8 +264,8 @@ pub(super) fn carve_out_write(
 }
 
 /// Whether compiling `path` has to withhold read because it meets a
-/// restriction. A write root inside a read root the boundary re-allows does
-/// not.
+/// restriction. A write root inside an unrestricted part of a read root the
+/// boundary re-allows does not.
 pub(super) fn write_read_is_carved(
     path: &Path,
     unlistable: &BTreeSet<PathBuf>,
@@ -202,17 +276,36 @@ pub(super) fn write_read_is_carved(
         && !reallowed_write_island(path, unlistable, listable, reallowed)
 }
 
-/// `path` is at or beneath a `reallowed` read root and is not itself at or
-/// above a restriction.
+/// `path` is at or beneath a `reallowed` read root with no restriction at
+/// or beneath `path`, no `listable` path covering `path`, and no intervening
+/// `unlistable` deny between that read root and `path`.
+///
+/// An `unlistable` deny strictly above the read root does not disqualify
+/// `path`: `Boundary::grants` selects only read roots strictly inside a
+/// deny, so that outer deny is part of every successful named read island.
+/// An intervening deny sits at or beneath the read root and at or above
+/// `path`, so a narrower re-allowed root inside a nested deny still
+/// qualifies. A `listable` path covering `path` (at or above it) rules out
+/// every re-allowed root, because a `listable` exclusion suppresses any
+/// read root at or beneath it (see `Boundary::grants`).
 fn reallowed_write_island(
     path: &Path,
     unlistable: &BTreeSet<PathBuf>,
     listable: &BTreeSet<PathBuf>,
     reallowed: &BTreeSet<PathBuf>,
 ) -> bool {
-    let inside = reallowed.iter().any(|root| path.starts_with(root));
-    let covers = covers_restriction(path, unlistable) || covers_restriction(path, listable);
-    inside && !covers
+    if covers_restriction(path, unlistable) || covers_restriction(path, listable) {
+        return false;
+    }
+    if restriction_contains(path, listable) {
+        return false;
+    }
+    reallowed.iter().any(|root| {
+        path.starts_with(root)
+            && !unlistable
+                .iter()
+                .any(|deny| deny.starts_with(root) && path.starts_with(deny))
+    })
 }
 
 fn covers_restriction(path: &Path, restrictions: &BTreeSet<PathBuf>) -> bool {

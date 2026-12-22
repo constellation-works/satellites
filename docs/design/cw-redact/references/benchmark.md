@@ -447,7 +447,7 @@ The corpus includes regular tracked UTF-8 files without NUL bytes at the four pr
 
 ## Token efficiency at 2.5 characters per token
 
-The numerator counts Unicode code points and the denominator counts ordinary `cl100k_base` BPE tokens in each labelled value. A ratio equal to 2.5 meets the floor. Unlocated single-line annotations have no value to tokenize. This measures the ratio alone. Betterleaks' default generic-key filter also uses a wordlist and other checks.
+The numerator counts Unicode code points and the denominator counts ordinary `cl100k_base` BPE tokens in each labelled value. The 2.5 threshold is an upper cutoff for credential-like values (lower ratios are credential-like), not a floor. This table records a ratio-only count split on CredData's located values; unlocated single-line annotations have no value to tokenize. Exact equality (`ratio == 2.5`) is grouped into `At or above 2.5` (the high, non-credential-like bucket) rather than the published chart classifier's positive `<= 2.5` class, so the single inclusive `At or above 2.5` bucket cannot recover that positive count exactly. This does not reproduce the published extracted-values experiment; remaining work is separating exact equality (into `<= 2.5` or its own bucket), applying the published preprocessing, comparing Shannon entropy at `3.5` (`>= 3.5`), applying the word filter (>1 occurrence of a word of 4 or more characters), and reporting precision, recall and F1 metrics. Betterleaks' default generic-key filter also uses a wordlist and other checks.
 
 | CredData label | At or above 2.5 | Below 2.5 | No value |
 | --- | ---: | ---: | ---: |

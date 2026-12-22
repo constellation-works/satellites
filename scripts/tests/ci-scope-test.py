@@ -1,0 +1,2324 @@
+"""Offline regression tests for .github/workflows/ci.yml scope classification and gating."""
+
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _strip_comment(line):
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "#" and (idx == 0 or line[idx - 1].isspace()):
+                return line[:idx].rstrip()
+    return line.rstrip()
+
+
+def _split_flow(text):
+    parts = []
+    buf = []
+    depth = 0
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in text:
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            continue
+        if in_double:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+        elif ch == '"':
+            in_double = True
+            buf.append(ch)
+        elif ch in "[{":
+            depth += 1
+            buf.append(ch)
+        elif ch in "]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_kv(text):
+    in_single = False
+    in_double = False
+    escaped = False
+    depth = 0
+    for idx, ch in enumerate(text):
+        if in_single:
+            if ch == "'":
+                in_single = False
+        elif in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                if idx + 1 == len(text) or text[idx + 1].isspace():
+                    return text[:idx].strip(), text[idx + 1 :].strip()
+    return None, None
+
+
+def _parse_scalar(text, anchors):
+    if text.startswith("*"):
+        name = text[1:].strip()
+        return deepcopy(anchors[name])
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_scalar(part, anchors) for part in _split_flow(inner)]
+    if text.startswith("{") and text.endswith("}"):
+        inner = text[1:-1].strip()
+        if not inner:
+            return {}
+        out = {}
+        for part in _split_flow(inner):
+            key, val = _split_kv(part)
+            if key is None:
+                raise ValueError(f"invalid flow mapping entry: {part!r}")
+            out[_parse_scalar(key, anchors)] = _parse_scalar(val, anchors)
+        return out
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return json.loads(text)
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        return text[1:-1].replace("''", "'")
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    if text in ("null", "~", ""):
+        return None
+    if re.fullmatch(r"-?[0-9]+", text):
+        return int(text)
+    return text
+
+
+def parse_workflow_yaml(text):
+    """Minimal stdlib YAML parser supporting the subset used by .github/workflows/ci.yml."""
+    raw_lines = text.splitlines()
+    anchors = {}
+
+    def next_nonempty(idx):
+        while idx < len(raw_lines):
+            stripped = _strip_comment(raw_lines[idx])
+            if stripped.strip():
+                return idx
+            idx += 1
+        return idx
+
+    def parse_block_scalar(idx, parent_indent, indicator):
+        folded = indicator.startswith(">")
+        chomp = "strip" if indicator.endswith("-") else "clip"
+        block_lines = []
+        block_indent = None
+        while idx < len(raw_lines):
+            line = raw_lines[idx]
+            if not line.strip():
+                block_lines.append("")
+                idx += 1
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= parent_indent:
+                break
+            if block_indent is None:
+                block_indent = indent
+            block_lines.append(line[block_indent:] if len(line) >= block_indent else "")
+            idx += 1
+        while block_lines and block_lines[-1] == "" and chomp == "strip":
+            block_lines.pop()
+        if folded:
+            paragraphs = []
+            current = []
+            for line in block_lines:
+                if line == "":
+                    if current:
+                        paragraphs.append(" ".join(current))
+                        current = []
+                    paragraphs.append("")
+                else:
+                    current.append(line.strip())
+            if current:
+                paragraphs.append(" ".join(current))
+            result = "\n".join(paragraphs)
+        else:
+            result = "\n".join(block_lines)
+        if chomp == "clip" and block_lines:
+            result += "\n"
+        return result, idx
+
+    def parse_node(idx, min_indent):
+        idx = next_nonempty(idx)
+        if idx >= len(raw_lines):
+            return None, idx
+        line = _strip_comment(raw_lines[idx])
+        indent = len(line) - len(line.lstrip(" "))
+        if indent < min_indent:
+            return None, idx
+        content = line[indent:]
+        if content == "-" or content.startswith("- "):
+            return parse_seq(idx, indent)
+        return parse_map(idx, indent)
+
+    def parse_seq(idx, seq_indent):
+        items = []
+        while True:
+            idx = next_nonempty(idx)
+            if idx >= len(raw_lines):
+                break
+            line = _strip_comment(raw_lines[idx])
+            indent = len(line) - len(line.lstrip(" "))
+            if indent < seq_indent:
+                break
+            if indent != seq_indent:
+                raise ValueError(f"unexpected sequence indent at line {idx + 1}: {raw_lines[idx]!r}")
+            content = line[indent:]
+            if not (content == "-" or content.startswith("- ")):
+                break
+            rest = content[2:].strip() if content.startswith("- ") else ""
+            if not rest:
+                val, idx = parse_node(idx + 1, seq_indent + 1)
+                items.append(val)
+                continue
+            key, val_text = _split_kv(rest)
+            if key is not None:
+                item = {}
+                key_name = _parse_scalar(key, anchors)
+                val, idx = parse_value(val_text, idx, seq_indent + 2)
+                item[key_name] = val
+                nxt = next_nonempty(idx)
+                if nxt < len(raw_lines):
+                    nxt_line = _strip_comment(raw_lines[nxt])
+                    nxt_indent = len(nxt_line) - len(nxt_line.lstrip(" "))
+                    if nxt_indent > seq_indent and not nxt_line[nxt_indent:].startswith("- "):
+                        extra, idx = parse_map(nxt, nxt_indent)
+                        item.update(extra)
+                items.append(item)
+            else:
+                items.append(_parse_scalar(rest, anchors))
+                idx += 1
+        return items, idx
+
+    def parse_value(val_text, line_idx, parent_indent):
+        anchor = None
+        if val_text.startswith("&"):
+            parts = val_text.split(None, 1)
+            anchor = parts[0][1:]
+            val_text = parts[1].strip() if len(parts) > 1 else ""
+        if val_text in ("|", "|-", ">", ">-"):
+            val, next_idx = parse_block_scalar(line_idx + 1, parent_indent, val_text)
+        elif val_text == "":
+            val, next_idx = parse_node(line_idx + 1, parent_indent + 1)
+        else:
+            val = _parse_scalar(val_text, anchors)
+            next_idx = line_idx + 1
+        if anchor is not None:
+            anchors[anchor] = deepcopy(val)
+        return val, next_idx
+
+    def parse_map(idx, map_indent):
+        mapping = {}
+        while True:
+            idx = next_nonempty(idx)
+            if idx >= len(raw_lines):
+                break
+            line = _strip_comment(raw_lines[idx])
+            indent = len(line) - len(line.lstrip(" "))
+            if indent < map_indent:
+                break
+            if indent != map_indent:
+                raise ValueError(f"unexpected mapping indent at line {idx + 1}: {raw_lines[idx]!r}")
+            content = line[indent:]
+            if content == "-" or content.startswith("- "):
+                break
+            key, val_text = _split_kv(content)
+            if key is None:
+                raise ValueError(f"expected key: value at line {idx + 1}: {raw_lines[idx]!r}")
+            key_name = _parse_scalar(key, anchors)
+            val, idx = parse_value(val_text, idx, map_indent)
+            mapping[key_name] = val
+        return mapping, idx
+
+    doc, _ = parse_node(0, 0)
+    return doc
+
+
+_TOKEN_RE = re.compile(
+    r"\s*(?:"
+    r"(?P<op>&&|\|\||==|!=|!|\(|\))"
+    r"|'(?P<str>(?:[^']|'')*)'"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.-]*(?:\(\))?)"
+    r")"
+)
+_STATUS_FUNCS = ("always()", "success()", "failure()", "cancelled()")
+
+
+def _resolve_path(ctx, path):
+    cur = ctx
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return ""
+    return "" if cur is None else cur
+
+
+def eval_gha_expr(expr, ctx):
+    """Evaluate the GitHub Actions expression subset used by ci.yml."""
+    expr = expr.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    tokens = []
+    pos = 0
+    while pos < len(expr):
+        match = _TOKEN_RE.match(expr, pos)
+        if match is None:
+            raise ValueError(f"unsupported token in GHA expression at {pos}: {expr!r}")
+        if match.group("op"):
+            tokens.append(("OP", match.group("op")))
+        elif match.group("str") is not None:
+            tokens.append(("STR", match.group("str").replace("''", "'")))
+        else:
+            tokens.append(("IDENT", match.group("ident")))
+        pos = match.end()
+    idx = 0
+
+    def peek():
+        return tokens[idx] if idx < len(tokens) else None
+
+    def take(expected=None):
+        nonlocal idx
+        tok = tokens[idx]
+        if expected is not None and tok != expected:
+            raise ValueError(f"expected {expected}, got {tok} in {expr!r}")
+        idx += 1
+        return tok
+
+    def parse_or():
+        left = parse_and()
+        while peek() == ("OP", "||"):
+            take()
+            right = parse_and()
+            left = left or right
+        return left
+
+    def parse_and():
+        left = parse_eq()
+        while peek() == ("OP", "&&"):
+            take()
+            right = parse_eq()
+            left = left and right
+        return left
+
+    def parse_eq():
+        left = parse_unary()
+        while peek() in (("OP", "=="), ("OP", "!=")):
+            _, op = take()
+            right = parse_unary()
+            left = (left == right) if op == "==" else (left != right)
+        return left
+
+    def parse_unary():
+        if peek() == ("OP", "!"):
+            take()
+            return not bool(parse_unary())
+        return parse_primary()
+
+    def parse_primary():
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"unexpected end of expression: {expr!r}")
+        if tok == ("OP", "("):
+            take()
+            val = parse_or()
+            take(("OP", ")"))
+            return val
+        if tok[0] == "STR":
+            take()
+            return tok[1]
+        if tok[0] == "IDENT":
+            _, ident = take()
+            if ident == "true":
+                return True
+            if ident == "false":
+                return False
+            if ident == "cancelled()":
+                return bool(ctx.get("_cancelled", False))
+            if ident == "success()":
+                return bool(ctx.get("_success", True))
+            if ident == "failure()":
+                return not bool(ctx.get("_success", True)) and not bool(ctx.get("_cancelled", False))
+            if ident == "always()":
+                return True
+            return _resolve_path(ctx, ident)
+        raise ValueError(f"unexpected token {tok} in {expr!r}")
+
+    result = parse_or()
+    if idx != len(tokens):
+        raise ValueError(f"trailing tokens {tokens[idx:]} in {expr!r}")
+    return result
+
+
+def eval_condition(raw_if, ctx):
+    """Evaluate a job or step `if:` with GitHub Actions' implicit success() semantics."""
+    if raw_if is None:
+        return bool(ctx.get("_success", True)) and not bool(ctx.get("_cancelled", False))
+    expr = str(raw_if)
+    has_status_fn = any(fn in expr for fn in _STATUS_FUNCS)
+    if not has_status_fn and (not bool(ctx.get("_success", True)) or bool(ctx.get("_cancelled", False))):
+        return False
+    return bool(eval_gha_expr(expr, ctx))
+
+
+def extract_detect_script(workflow):
+    steps = workflow["jobs"]["changes"]["steps"]
+    detect = next(step for step in steps if step.get("id") == "detect")
+    run_text = detect["run"]
+    match = re.search(r"python3 -I - <<'PY'\n(.*?)\nPY\s*$", run_text, re.S)
+    if match is None:
+        raise AssertionError("could not extract inline Python script from changes.steps[id=detect]")
+    return match.group(1)
+
+
+def is_release_step(step):
+    uses = step.get("uses", "")
+    run = step.get("run", "")
+    with_map = step.get("with", {})
+    if "cargo-semver-checks" in str(with_map.get("tool", "")) and "install-action" in uses:
+        return True
+    return any(
+        needle in run
+        for needle in (
+            "scripts/semver.sh",
+            "cargo package --workspace",
+            "scripts/minimum.py",
+            "rustup toolchain install 1.89.0",
+        )
+    )
+
+
+def _eval_linux_runs_prose_only(steps):
+    return any(step.get("run", "").strip() == "make ci-prose" for step in steps)
+
+
+def _eval_linux_runs_full_ci(steps):
+    return any(step.get("run", "").strip() == "make ci" for step in steps)
+
+
+def _is_full_ci_setup_step(step):
+    uses = step.get("uses", "")
+    run = step.get("run", "")
+    return (
+        "Swatinem/rust-cache" in uses
+        or ("install-action" in uses and "cargo-nextest" in str(step.get("with", {}).get("tool", "")))
+        or "apparmor_restrict_unprivileged_userns" in run
+        or "/usr/bin/bwrap --version" in run
+    )
+
+
+def _git_env(root):
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(root),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "GIT_CEILING_DIRECTORIES": str(root.parent),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+
+class MockGitHubAPI:
+    def __init__(self, handler_fn):
+        self._handler_fn = handler_fn
+        self.requests = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parent.requests.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                    }
+                )
+                status, body = parent._handler_fn(self.path, self.headers)
+                payload = body.encode("utf-8") if isinstance(body, str) else body
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+class CiScopeWorkflowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.detect_script = extract_detect_script(cls.workflow)
+
+    def _eval_concurrency_group(self, job, github_ctx):
+        group_expr = job["concurrency"]["group"]
+        prefix = "native-ci-"
+        self.assertTrue(group_expr.startswith(prefix), f"unexpected concurrency group: {group_expr!r}")
+        value = eval_gha_expr(group_expr[len(prefix) :], {"github": github_ctx})
+        return f"{prefix}{value}"
+
+    def _eval_workflow_concurrency_group(self, github_ctx):
+        group_expr = self.workflow["concurrency"]["group"]
+        return re.sub(
+            r"\$\{\{(.*?)\}\}",
+            lambda match: str(eval_gha_expr(match.group(1), {"github": github_ctx})),
+            group_expr,
+        )
+
+    def _init_temp_push_repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        root.mkdir()
+        env = _git_env(root)
+        subprocess.run(["git", "init", "-q", "-b", "agent-main"], cwd=root, env=env, check=True)
+        (root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
+        (root / "docs" / "design").mkdir(parents=True)
+        doc = root / "docs" / "design" / "note.md"
+        doc.write_text("# base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=root, env=env, check=True)
+        base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+        doc.write_text("# push1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "push1"], cwd=root, env=env, check=True)
+        head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+        return root, env, base_sha, head_sha
+
+    def _run_detect_in_repo(self, root, git_env, extra_env):
+        out_file = root.parent / "github_output.txt"
+        if out_file.exists():
+            out_file.unlink()
+        env = dict(git_env)
+        env["GITHUB_OUTPUT"] = str(out_file)
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", self.detect_script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"detect exited {proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        outputs = {}
+        if out_file.exists():
+            for line in out_file.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    outputs[key] = val
+        return outputs
+
+    def _simulate(
+        self,
+        event_name,
+        *,
+        action="",
+        ref="",
+        ref_type="",
+        base_ref="",
+        run_id=1,
+        changes_outputs=None,
+        changes_failed=False,
+        cancelled=False,
+        macos_direct_result=None,
+        macos_scoped_result=None,
+    ):
+        jobs = self.workflow["jobs"]
+        base_github = {
+            "event_name": event_name,
+            "ref": ref,
+            "ref_type": ref_type,
+            "base_ref": base_ref,
+            "run_id": run_id,
+            "event": {"action": action},
+        }
+        changes_ctx = {
+            "github": base_github,
+            "_success": True,
+            "_cancelled": cancelled,
+        }
+        changes_runs = eval_condition(jobs["changes"].get("if"), changes_ctx)
+        if cancelled:
+            changes_result = "cancelled"
+        elif not changes_runs:
+            changes_result = "skipped"
+        elif changes_failed:
+            changes_result = "failure"
+        else:
+            changes_result = "success"
+
+        needs_ctx = {
+            "changes": {
+                "result": changes_result,
+                "outputs": changes_outputs if (changes_result == "success" and changes_outputs) else {},
+            }
+        }
+
+        def eval_job(job_name, runner_os):
+            job = jobs[job_name]
+            needs = job.get("needs", [])
+            if isinstance(needs, str):
+                needs = [needs]
+            deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+            job_ctx = {
+                "github": base_github,
+                "needs": needs_ctx,
+                "_success": deps_ok,
+                "_cancelled": cancelled,
+            }
+            job_runs = eval_condition(job.get("if"), job_ctx)
+            executed_steps = []
+            if job_runs:
+                step_ctx = {
+                    "github": base_github,
+                    "needs": needs_ctx,
+                    "runner": {"os": runner_os},
+                    "_success": True,
+                    "_cancelled": cancelled,
+                }
+                for step in job["steps"]:
+                    if eval_condition(step.get("if"), step_ctx):
+                        executed_steps.append(step)
+            return job_runs, executed_steps
+
+        linux_runs, linux_steps = eval_job("linux", "Linux")
+        macos_direct_runs, macos_direct_steps = eval_job("macos-direct", "macOS")
+        macos_scoped_runs, macos_scoped_steps = eval_job("macos-scoped", "macOS")
+
+        if macos_direct_result is None:
+            macos_direct_result = "cancelled" if (cancelled and macos_direct_runs) else ("success" if macos_direct_runs else "skipped")
+        if macos_scoped_result is None:
+            macos_scoped_result = "cancelled" if (cancelled and macos_scoped_runs) else ("success" if macos_scoped_runs else "skipped")
+        needs_ctx["macos-direct"] = {"result": macos_direct_result, "outputs": {}}
+        needs_ctx["macos-scoped"] = {"result": macos_scoped_result, "outputs": {}}
+        macos_gate_runs, macos_gate_steps = eval_job("macos", "Linux")
+
+        return {
+            "changes_runs": changes_runs,
+            "changes_result": changes_result,
+            "linux_runs": linux_runs,
+            "linux_steps": linux_steps,
+            "macos_direct_runs": macos_direct_runs,
+            "macos_direct_steps": macos_direct_steps,
+            "macos_scoped_runs": macos_scoped_runs,
+            "macos_scoped_steps": macos_scoped_steps,
+            "macos_gate_runs": macos_gate_runs,
+            "macos_gate_steps": macos_gate_steps,
+            "macos_runs": macos_direct_runs or macos_scoped_runs,
+            "macos_steps": macos_direct_steps + macos_scoped_steps,
+        }
+
+    def test_linux_job_depends_on_changes_and_preserves_required_name(self):
+        jobs = self.workflow["jobs"]
+        self.assertEqual(jobs["linux"]["name"], "ci (ubuntu-latest)")
+        self.assertEqual(jobs["linux"].get("needs"), "changes")
+        self.assertIn("prose_only", jobs["changes"].get("outputs", {}))
+        self.assertIn("superseded", jobs["changes"].get("outputs", {}))
+        self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
+        self.assertEqual(
+            jobs["changes"].get("permissions"),
+            {"contents": "read", "actions": "read"},
+        )
+
+    def test_macos_job_graph_and_required_name_uniqueness(self):
+        jobs = self.workflow["jobs"]
+        self.assertNotIn("needs", jobs["macos-direct"])
+        self.assertEqual(jobs["macos-direct"]["runs-on"], "macos-latest")
+        self.assertIs(jobs["macos-direct"]["concurrency"]["cancel-in-progress"], False)
+
+        self.assertEqual(jobs["macos-scoped"]["needs"], "changes")
+        self.assertEqual(jobs["macos-scoped"]["runs-on"], "macos-latest")
+        self.assertIs(jobs["macos-scoped"]["concurrency"]["cancel-in-progress"], False)
+
+        self.assertEqual(jobs["macos"]["name"], "ci (macos-latest)")
+        self.assertEqual(jobs["macos"]["needs"], ["changes", "macos-direct", "macos-scoped"])
+        self.assertEqual(jobs["macos"]["runs-on"], "ubuntu-latest")
+
+        macos_named = [job_id for job_id, job in jobs.items() if job.get("name") == "ci (macos-latest)"]
+        self.assertEqual(
+            macos_named,
+            ["macos"],
+            "only the gate job may report the required ci (macos-latest) check name",
+        )
+        self.assertEqual(jobs["macos-direct"]["env"], jobs["macos-scoped"]["env"])
+        self.assertEqual(jobs["macos-direct"]["steps"], jobs["macos-scoped"]["steps"])
+        self.assertEqual(jobs["macos-direct"]["steps"], jobs["linux"]["steps"])
+
+    def test_macos_gate_fails_closed_on_failure_cancellation_and_superseded(self):
+        step = self.workflow["jobs"]["macos"]["steps"][0]
+        script = step["run"]
+
+        # Gate job must evaluate to running whenever either macOS job fails or is cancelled
+        # (including job-level concurrency cancellation when the workflow itself is not cancelled).
+        for direct_res, scoped_res in (
+            ("failure", "skipped"),
+            ("skipped", "failure"),
+            ("cancelled", "skipped"),
+            ("skipped", "cancelled"),
+        ):
+            with self.subTest(gate_if_direct=direct_res, gate_if_scoped=scoped_res):
+                sim = self._simulate(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    macos_direct_result=direct_res,
+                    macos_scoped_result=scoped_res,
+                )
+                self.assertTrue(sim["macos_gate_runs"])
+
+        # Superseded agent-main push skips macos-scoped but still runs the gate and fails closed
+        # so a later prose-only push cannot treat the superseded commit as covered.
+        superseded_sim = self._simulate(
+            event_name="push",
+            ref="refs/heads/agent-main",
+            ref_type="branch",
+            changes_outputs={"portable": "false", "prose_only": "false", "superseded": "true"},
+        )
+        self.assertFalse(superseded_sim["macos_runs"])
+        self.assertTrue(superseded_sim["macos_gate_runs"])
+
+        shell_cases = [
+            ("success", "skipped", "", 0),
+            ("success", "skipped", "false", 0),
+            ("skipped", "success", "false", 0),
+            ("failure", "skipped", "false", 1),
+            ("skipped", "failure", "false", 1),
+            ("cancelled", "skipped", "false", 1),
+            ("skipped", "cancelled", "false", 1),
+            ("skipped", "skipped", "false", 1),
+            ("skipped", "skipped", "true", 1),
+        ]
+        for direct_res, scoped_res, superseded, expected_rc in shell_cases:
+            with self.subTest(direct_res=direct_res, scoped_res=scoped_res, superseded=superseded):
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "DIRECT_RESULT": direct_res,
+                    "SCOPED_RESULT": scoped_res,
+                    "SUPERSEDED": superseded,
+                }
+                proc = subprocess.run(
+                    ["bash", "-eu", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                if expected_rc == 0:
+                    self.assertEqual(proc.returncode, 0, f"stderr: {proc.stderr}")
+                else:
+                    self.assertNotEqual(proc.returncode, 0, f"expected failure for {direct_res}/{scoped_res}/superseded={superseded}")
+
+    def test_branch_push_macos_queue_order_preserved_with_prose_narrowing(self):
+        """Delayed older push `changes` job must not displace newer pending branch-push macOS job."""
+        jobs = self.workflow["jobs"]
+        macos_job_ids = ("macos-direct", "macos-scoped")
+
+        # Model GitHub Actions concurrency group queue (cancel-in-progress: false):
+        # one running slot and one pending slot; a new entrant replaces the pending slot.
+        def run_queue_trace(push1_outputs):
+            running = {}
+            pending = {}
+            cancelled_jobs = []
+            entered_order = []
+
+            def enter_group(group, job_key, cancel_in_progress):
+                entered_order.append((group, job_key))
+                if group not in running:
+                    running[group] = job_key
+                    return
+                if cancel_in_progress:
+                    cancelled_jobs.append(running[group])
+                    running[group] = job_key
+                    return
+                if group in pending:
+                    cancelled_jobs.append(pending[group])
+                pending[group] = job_key
+
+            def maybe_enqueue(push_label, github_ctx, needs_ctx, ready_jobs):
+                for job_id in ready_jobs:
+                    job = jobs[job_id]
+                    needs = job.get("needs", [])
+                    if isinstance(needs, str):
+                        needs = [needs]
+                    deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+                    ctx = {
+                        "github": github_ctx,
+                        "needs": needs_ctx,
+                        "_success": deps_ok,
+                        "_cancelled": False,
+                    }
+                    if eval_condition(job.get("if"), ctx):
+                        group = self._eval_concurrency_group(job, github_ctx)
+                        cancel_in_progress = bool(job["concurrency"]["cancel-in-progress"])
+                        enter_group(group, f"{push_label}:{job_id}", cancel_in_progress)
+
+            def push_ctx(run_id, ref="refs/heads/agent-main"):
+                return {
+                    "event_name": "push",
+                    "ref": ref,
+                    "ref_type": "branch",
+                    "base_ref": "",
+                    "run_id": run_id,
+                    "event": {"action": ""},
+                }
+
+            immediate_jobs = [jid for jid in macos_job_ids if not jobs[jid].get("needs")]
+            changes_dependent_jobs = [jid for jid in macos_job_ids if jobs[jid].get("needs") == "changes"]
+
+            # Push 0 starts and occupies the running macOS slot.
+            maybe_enqueue("push0", push_ctx(100), {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false", "superseded": "false"}}}, macos_job_ids)
+            # Push 1 (older, prose-only) and Push 2 (newer, code) are dispatched in order.
+            maybe_enqueue("push1", push_ctx(101), {}, immediate_jobs)
+            maybe_enqueue("push2", push_ctx(102), {}, immediate_jobs)
+            # Push 2 finishes `changes` FIRST (no API wait); Push 1 finishes LAST (after API wait).
+            maybe_enqueue(
+                "push2",
+                push_ctx(102),
+                {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false", "superseded": "false"}}},
+                changes_dependent_jobs,
+            )
+            maybe_enqueue(
+                "push1",
+                push_ctx(101),
+                {"changes": {"result": "success", "outputs": push1_outputs}},
+                changes_dependent_jobs,
+            )
+            return running, pending, cancelled_jobs, entered_order
+
+        # Case 1: older push is proven prose-only -> skips macOS completely; Push 2 runs in its own group.
+        running, pending, cancelled_jobs, entered_order = run_queue_trace(
+            {"portable": "false", "prose_only": "true", "superseded": "false"}
+        )
+        self.assertEqual(running["native-ci-100"], "push0:macos-scoped")
+        self.assertEqual(running["native-ci-102"], "push2:macos-scoped")
+        self.assertEqual(pending, {})
+        self.assertEqual(cancelled_jobs, [])
+        self.assertEqual(
+            entered_order,
+            [
+                ("native-ci-100", "push0:macos-scoped"),
+                ("native-ci-102", "push2:macos-scoped"),
+            ],
+        )
+
+        # Case 2: older push was uncovered / API failed, then saw Push 2 as branch tip -> superseded skips macOS; Push 2 runs in its own group.
+        running, pending, cancelled_jobs, entered_order = run_queue_trace(
+            {"portable": "false", "prose_only": "false", "superseded": "true"}
+        )
+        self.assertEqual(running["native-ci-100"], "push0:macos-scoped")
+        self.assertEqual(running["native-ci-102"], "push2:macos-scoped")
+        self.assertEqual(pending, {})
+        self.assertEqual(cancelled_jobs, [])
+        self.assertEqual(
+            entered_order,
+            [
+                ("native-ci-100", "push0:macos-scoped"),
+                ("native-ci-102", "push2:macos-scoped"),
+            ],
+        )
+
+        def push_ctx(run_id, ref="refs/heads/agent-main"):
+            return {
+                "workflow": self.workflow["name"],
+                "event_name": "push",
+                "ref": ref,
+                "ref_type": "branch",
+                "base_ref": "",
+                "run_id": run_id,
+                "event": {"action": ""},
+            }
+
+        # Workflow-level concurrency coalesces agent-main pushes in dispatch order while
+        # isolating main pushes and manual runs and cancelling superseded PR runs.
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(push_ctx(204, "refs/heads/agent-main")),
+            "ci-refs/heads/agent-main",
+        )
+        self.assertIs(
+            eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": push_ctx(204, "refs/heads/agent-main")}),
+            False,
+        )
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(push_ctx(200, "refs/heads/main")),
+            "ci-200",
+        )
+        self.assertIs(
+            eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": push_ctx(200, "refs/heads/main")}),
+            False,
+        )
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(
+                {"workflow": self.workflow["name"], "event_name": "pull_request", "ref": "refs/pull/9/merge", "ref_type": "branch", "base_ref": "main", "run_id": 201, "event": {"action": "opened", "pull_request": {"number": 9}}}
+            ),
+            "ci-9",
+        )
+        self.assertIs(
+            eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": {"event_name": "pull_request"}}),
+            True,
+        )
+        self.assertEqual(
+            self._eval_workflow_concurrency_group(
+                {"workflow": self.workflow["name"], "event_name": "workflow_dispatch", "ref": "refs/heads/agent-main", "ref_type": "branch", "base_ref": "", "run_id": 202, "event": {"action": ""}}
+            ),
+            "ci-202",
+        )
+
+        # Release pushes coalesce in macos-direct; release PRs, manual runs and scoped jobs stay per run.
+        self.assertEqual(
+            self._eval_concurrency_group(jobs["macos-direct"], push_ctx(200, "refs/heads/main")),
+            "native-ci-refs/heads/main",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(
+                jobs["macos-direct"],
+                {"event_name": "pull_request", "ref": "refs/pull/9/merge", "ref_type": "branch", "base_ref": "main", "run_id": 201, "event": {"action": "opened"}},
+            ),
+            "native-ci-201",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(
+                jobs["macos-direct"],
+                {"event_name": "workflow_dispatch", "ref": "refs/heads/agent-main", "ref_type": "branch", "base_ref": "", "run_id": 202, "event": {"action": ""}},
+            ),
+            "native-ci-202",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(
+                jobs["macos-scoped"],
+                {"event_name": "pull_request", "ref": "refs/pull/10/merge", "ref_type": "branch", "base_ref": "agent-main", "run_id": 203, "event": {"action": "synchronize"}},
+            ),
+            "native-ci-203",
+        )
+        self.assertEqual(
+            self._eval_concurrency_group(jobs["macos-scoped"], push_ctx(204, "refs/heads/agent-main")),
+            "native-ci-204",
+        )
+
+    def test_delayed_agent_main_classifier_cannot_displace_newer_pending_native_ci(self):
+        """Delayed uncovered agent-main scope checks (API error or stale tip) must not displace newer pending macOS CI."""
+        jobs = self.workflow["jobs"]
+        macos_job_ids = ("macos-direct", "macos-scoped")
+        root, git_env, base_sha, push1_sha = self._init_temp_push_repo()
+        runs_path = "/repos/constellation-works/satellites/actions/workflows/ci.yml/runs"
+        ref_path = "/repos/constellation-works/satellites/git/ref/heads/agent-main"
+
+        def push_ctx(run_id, ref="refs/heads/agent-main"):
+            return {
+                "workflow": self.workflow["name"],
+                "event_name": "push",
+                "ref": ref,
+                "ref_type": "branch",
+                "base_ref": "",
+                "run_id": run_id,
+                "event": {"action": ""},
+            }
+
+        def run_detect_for_ref(ref_status, ref_payload):
+            def handler(path, _headers):
+                parsed = urllib.parse.urlsplit(path)
+                if parsed.path == runs_path:
+                    return 200, json.dumps({"workflow_runs": []})
+                if parsed.path == ref_path:
+                    return ref_status, json.dumps(ref_payload)
+                return 404, json.dumps({"message": "not found"})
+
+            api = MockGitHubAPI(handler)
+            self.addCleanup(api.close)
+            return self._run_detect_in_repo(
+                root,
+                git_env,
+                {
+                    "EVENT_NAME": "push",
+                    "REF": "refs/heads/agent-main",
+                    "PUSH_BEFORE": base_sha,
+                    "PUSH_FORCED": "false",
+                    "GITHUB_REPOSITORY": "constellation-works/satellites",
+                    "GITHUB_API_URL": api.url,
+                    "GITHUB_TOKEN": "test-token",
+                },
+            )
+
+        def new_slot_queue():
+            running = {}
+            pending = {}
+            cancelled = []
+
+            def enter(group, key, cancel_in_progress):
+                if group not in running:
+                    running[group] = key
+                    return
+                if cancel_in_progress:
+                    cancelled.append(running[group])
+                    running[group] = key
+                    return
+                if group in pending:
+                    cancelled.append(pending[group])
+                pending[group] = key
+
+            return running, pending, cancelled, enter
+
+        def maybe_enqueue_macos(push_label, github_ctx, needs_ctx, enter_job):
+            for job_id in macos_job_ids:
+                job = jobs[job_id]
+                needs = job.get("needs", [])
+                if isinstance(needs, str):
+                    needs = [needs]
+                deps_ok = all(needs_ctx[dep]["result"] == "success" for dep in needs)
+                ctx = {
+                    "github": github_ctx,
+                    "needs": needs_ctx,
+                    "_success": deps_ok,
+                    "_cancelled": False,
+                }
+                if eval_condition(job.get("if"), ctx):
+                    group = self._eval_concurrency_group(job, github_ctx)
+                    cancel_in_progress = bool(job["concurrency"]["cancel-in-progress"])
+                    enter_job(group, f"{push_label}:{job_id}", cancel_in_progress)
+
+        cases = [
+            (
+                "ref API failure leaves superseded=false",
+                500,
+                {"message": "unavailable"},
+            ),
+            (
+                "stale ref response matching older push leaves superseded=false",
+                200,
+                {"ref": "refs/heads/agent-main", "object": {"sha": push1_sha}},
+            ),
+        ]
+
+        for label, ref_status, ref_payload in cases:
+            with self.subTest(label=label):
+                push1_outputs = run_detect_for_ref(ref_status, ref_payload)
+                self.assertEqual(push1_outputs.get("prose_only"), "false")
+                self.assertEqual(push1_outputs.get("superseded"), "false")
+
+                # 1. Direct job-level late-completion replay: Push 0 running, Push 2 queues first,
+                #    then Push 1 finishes `changes` late with `superseded=false`.
+                running, pending, cancelled, enter_job = new_slot_queue()
+                uncovered_changes = {"changes": {"result": "success", "outputs": {"portable": "false", "prose_only": "false", "superseded": "false"}}}
+                maybe_enqueue_macos("push0", push_ctx(100), uncovered_changes, enter_job)
+                maybe_enqueue_macos("push2", push_ctx(102), uncovered_changes, enter_job)
+                maybe_enqueue_macos("push1", push_ctx(101), {"changes": {"result": "success", "outputs": push1_outputs}}, enter_job)
+
+                self.assertNotIn("push0:macos-scoped", cancelled)
+                self.assertNotIn("push2:macos-scoped", cancelled, "older push completing late displaced newer pending push2 native CI")
+                self.assertIn("push2:macos-scoped", set(running.values()) | set(pending.values()))
+                self.assertIn("push0:macos-scoped", running.values())
+
+                # 2. Combined workflow-level dispatch replay: Push 0 running, Push 1 dispatched then Push 2
+                #    dispatched before Push 0 ends. Push 2 replaces pending Push 1 before Push 1's classifier runs.
+                wf_running, wf_pending, wf_cancelled, enter_wf = new_slot_queue()
+                wf_cancel = bool(eval_gha_expr(str(self.workflow["concurrency"]["cancel-in-progress"]), {"github": push_ctx(100)}))
+                enter_wf(self._eval_workflow_concurrency_group(push_ctx(100)), "push0", wf_cancel)
+                enter_wf(self._eval_workflow_concurrency_group(push_ctx(101)), "push1", wf_cancel)
+                enter_wf(self._eval_workflow_concurrency_group(push_ctx(102)), "push2", wf_cancel)
+                wf_group = "ci-refs/heads/agent-main"
+                self.assertEqual(wf_running.get(wf_group), "push0", "already running agent-main workflow must finish")
+                self.assertEqual(wf_pending.get(wf_group), "push2", "newer agent-main push must replace pending older push at dispatch")
+                self.assertEqual(wf_cancelled, ["push1"])
+
+                # 3. Push 1 already running its classifier when Push 2 arrives: Push 1's late `superseded=false`
+                #    must not cancel pending Push 2 at workflow or job level.
+                wf_running2, wf_pending2, wf_cancelled2, enter_wf2 = new_slot_queue()
+                job_running2, job_pending2, job_cancelled2, enter_job2 = new_slot_queue()
+                enter_wf2(self._eval_workflow_concurrency_group(push_ctx(101)), "push1", wf_cancel)
+                enter_wf2(self._eval_workflow_concurrency_group(push_ctx(102)), "push2", wf_cancel)
+                maybe_enqueue_macos("push1", push_ctx(101), {"changes": {"result": "success", "outputs": push1_outputs}}, enter_job2)
+                self.assertEqual(wf_running2.get(wf_group), "push1")
+                self.assertEqual(wf_pending2.get(wf_group), "push2")
+                self.assertEqual(wf_cancelled2, [])
+                self.assertEqual(job_cancelled2, [])
+                self.assertIn("push1:macos-scoped", job_running2.values())
+                self.assertEqual(job_pending2, {})
+
+    def test_ci_prose_excludes_builds_and_tests_and_help_documents_it(self):
+        # STD-04 §R32 structural guard: prose-only runs must execute documentation and policy
+        # checks without Rust builds, test suites or minimum-test fixture compiles.
+        makefile_text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        match = re.search(r"^ci-prose:\s*(.+)$", makefile_text, re.M)
+        self.assertIsNotNone(match, "Makefile must define a ci-prose target for proven prose-only CI")
+        prose_targets = match.group(1).split()
+        for required in (
+            "standards-check",
+            "architecture-map",
+            "readme-releases-test",
+            "advisor-gate-test",
+            "ci-scope-test",
+        ):
+            self.assertIn(required, prose_targets)
+        for forbidden in ("minimum-test", "ci-lint", "test", "hostile-env-test", "build", "clippy", "doc", "deny"):
+            self.assertNotIn(
+                forbidden,
+                prose_targets,
+                f"ci-prose must exclude build/test target {forbidden!r} (STD-04 §R32)",
+            )
+        help_text = subprocess.run(
+            ["make", "help"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+        self.assertIn("make ci-prose", help_text)
+        normalized_help = " ".join(help_text.split())
+        self.assertIn(
+            "the prior-run prerequisite applies only to agent-main pushes, not pull requests",
+            normalized_help,
+            "make help must scope the prior-CI-run prerequisite to agent-main pushes (STD-04 §R13)",
+        )
+        self.assertIn(
+            "a superseded agent-main push that is not proven prose-only skips macos-scoped "
+            "and fails closed at ci (macos-latest) with no native macOS runner",
+            normalized_help,
+            "make help must state the superseded-push native macOS exception (STD-04 §R13)",
+        )
+
+    def _assert_help_identifies_command(self, help_text, command):
+        # Match at an argument boundary: an occurrence followed by an
+        # attached word character or hyphen, or by a space-separated flag,
+        # is a different invocation. Without this, the bare
+        # `python3 -I scripts/minimum.py` is satisfied by the prefix of
+        # `python3 -I scripts/minimum.py --deny` (STD-04 §R10, §R13).
+        pattern = re.escape(command) + r"(?![\w-])(?![ \t]+-[\w-])"
+        self.assertIsNotNone(
+            re.search(pattern, help_text),
+            f"make help must identify the Linux CI minimum-graph command {command!r} "
+            "at an argument boundary so a reader can reproduce it; this protects the STD-04 §R13 help-text claim",
+        )
+
+    def test_make_help_identifies_both_minimum_graph_checks(self):
+        # STD-04 §R13 structural guard: the `make ci` help claim must name
+        # every distinct minimum-graph command the Linux workflow runs.
+        workflow_commands = []
+        for step in self.workflow["jobs"]["linux"]["steps"]:
+            for line in str(step.get("run", "")).splitlines():
+                command = line.strip()
+                if "scripts/minimum.py" in command:
+                    workflow_commands.append(command)
+        self.assertIn(
+            "python3 -I scripts/minimum.py --deny",
+            workflow_commands,
+            "expected the Linux workflow to run the minimum-graph advisory check",
+        )
+        self.assertIn(
+            "python3 -I scripts/minimum.py",
+            workflow_commands,
+            "expected the Linux workflow to run the minimum-dependency build",
+        )
+        help_text = subprocess.run(
+            ["make", "help"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+        for command in workflow_commands:
+            self._assert_help_identifies_command(help_text, command)
+
+    def test_make_help_guard_rejects_help_missing_one_minimum_command(self):
+        # STD-04 §R10/R13 negative coverage: the guard above must fail when
+        # either distinct minimum-graph command is omitted from help text.
+        deny_command = "python3 -I scripts/minimum.py --deny"
+        bare_command = "python3 -I scripts/minimum.py"
+        deny_help = f"{deny_command} (minimum-graph advisory check),\n"
+        bare_help = f"{bare_command} (minimum-dependency build)\n"
+
+        # Positive controls: each command on its own, and both together in
+        # the order `make help` lists them, must pass.
+        self._assert_help_identifies_command(deny_help, deny_command)
+        self._assert_help_identifies_command(bare_help, bare_command)
+        self._assert_help_identifies_command(deny_help + bare_help, deny_command)
+        self._assert_help_identifies_command(deny_help + bare_help, bare_command)
+        self._assert_help_identifies_command(bare_help + deny_help, bare_command)
+        self._assert_help_identifies_command(bare_help + deny_help, deny_command)
+
+        # The --deny invocation must not satisfy the bare command, and the
+        # bare command must not satisfy --deny.
+        with self.assertRaises(AssertionError):
+            self._assert_help_identifies_command(deny_help, bare_command)
+        with self.assertRaises(AssertionError):
+            self._assert_help_identifies_command(bare_help, deny_command)
+
+    def test_workflow_event_and_gating_matrix(self):
+        all_steps = self.workflow["jobs"]["linux"]["steps"]
+        release_steps = [step for step in all_steps if is_release_step(step)]
+        self.assertEqual(
+            len(release_steps),
+            5,
+            "expected all five Linux release steps (semver install, semver, package, minimum, MSRV 1.89)",
+        )
+
+        cases = [
+            (
+                "prose-only PR to agent-main runs ci-prose only, skips builds/tests/release steps/macOS, keeps skip report",
+                dict(
+                    event_name="pull_request",
+                    action="synchronize",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "true", "prose_only": "true", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=True,
+                    release_count=0,
+                    skip_notice=True,
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
+                ),
+            ),
+            (
+                "proven prose-only integration push to agent-main runs ci-prose only, skips builds/tests/release steps/macOS, keeps skip report",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    changes_outputs={"portable": "false", "prose_only": "true", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=True,
+                    release_count=0,
+                    skip_notice=True,
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
+                ),
+            ),
+            (
+                "superseded uncovered integration push to agent-main runs full Linux, skips macos-scoped, fails closed at macos gate",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "true"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "portable Rust PR to agent-main keeps full Linux make ci and release steps while skipping macOS",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "true", "prose_only": "false", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
+                ),
+            ),
+            (
+                "non-prose PR to agent-main keeps full Linux checks and scoped macOS",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="agent-main",
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="scoped",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "uncovered integration push to agent-main keeps full Linux checks and scoped macOS",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="scoped",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "changes job failure on integration push keeps full Linux checks and scoped macOS",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                    changes_failed=True,
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="scoped",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "release PR targeting main bypasses narrowing and runs full Linux and direct macOS checks",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="main",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="direct",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "release push to main bypasses narrowing and runs full Linux and direct macOS checks",
+                dict(
+                    event_name="push",
+                    ref="refs/heads/main",
+                    ref_type="branch",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="direct",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "manual workflow_dispatch bypasses narrowing and runs full Linux and direct macOS checks",
+                dict(
+                    event_name="workflow_dispatch",
+                    ref="refs/heads/agent-main",
+                    ref_type="branch",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="direct",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "changes job failure on PR falls back to full Linux and scoped macOS checks",
+                dict(
+                    event_name="pull_request",
+                    action="synchronize",
+                    base_ref="agent-main",
+                    changes_failed=True,
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="scoped",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "PR with missing base_ref fails closed to scoped macOS path",
+                dict(
+                    event_name="pull_request",
+                    action="opened",
+                    base_ref="",
+                    changes_outputs={"portable": "false", "prose_only": "false", "superseded": "false"},
+                ),
+                dict(
+                    changes_runs=True,
+                    linux_runs=True,
+                    linux_prose_only=False,
+                    release_count=5,
+                    skip_notice=False,
+                    macos_runs=True,
+                    macos_path="scoped",
+                    macos_gate_runs=True,
+                ),
+            ),
+            (
+                "closed PR skips changes, linux and macOS",
+                dict(
+                    event_name="pull_request",
+                    action="closed",
+                    base_ref="agent-main",
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=False,
+                    linux_prose_only=False,
+                    release_count=0,
+                    skip_notice=False,
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
+                ),
+            ),
+            (
+                "cancelled workflow does not run linux or macOS",
+                dict(
+                    event_name="pull_request",
+                    action="synchronize",
+                    base_ref="agent-main",
+                    cancelled=True,
+                ),
+                dict(
+                    changes_runs=False,
+                    linux_runs=False,
+                    linux_prose_only=False,
+                    release_count=0,
+                    skip_notice=False,
+                    macos_runs=False,
+                    macos_path=None,
+                    macos_gate_runs=False,
+                ),
+            ),
+        ]
+
+        for label, kwargs, expected in cases:
+            with self.subTest(label=label):
+                sim = self._simulate(**kwargs)
+                self.assertEqual(sim["changes_runs"], expected["changes_runs"])
+                self.assertEqual(sim["linux_runs"], expected["linux_runs"])
+                self.assertEqual(sim["macos_runs"], expected["macos_runs"])
+                self.assertEqual(sim["macos_direct_runs"], expected["macos_path"] == "direct")
+                self.assertEqual(sim["macos_scoped_runs"], expected["macos_path"] == "scoped")
+                self.assertEqual(sim["macos_gate_runs"], expected["macos_gate_runs"])
+                if sim["linux_runs"]:
+                    self.assertEqual(_eval_linux_runs_prose_only(sim["linux_steps"]), expected["linux_prose_only"])
+                    self.assertEqual(_eval_linux_runs_full_ci(sim["linux_steps"]), not expected["linux_prose_only"])
+                    setup_steps = [s for s in sim["linux_steps"] if _is_full_ci_setup_step(s)]
+                    if expected["linux_prose_only"]:
+                        self.assertEqual(setup_steps, [], "prose-only Linux job must skip Rust cache, test/deny tool installs, sysctl and bwrap checks")
+                    else:
+                        self.assertEqual(len(setup_steps), 4, "full Linux job must run Rust cache, tool installs, sysctl and bwrap checks")
+                linux_release = [s for s in sim["linux_steps"] if is_release_step(s)]
+                self.assertEqual(len(linux_release), expected["release_count"])
+                has_skip_notice = any(
+                    "skipping" in step.get("run", "").lower() and "native macos" in step.get("run", "").lower()
+                    for step in sim["linux_steps"]
+                )
+                self.assertEqual(has_skip_notice, expected["skip_notice"])
+                # Linux-only prose/release steps and skip notices must never leak into macOS via *checks.
+                if sim["macos_runs"]:
+                    self.assertTrue(_eval_linux_runs_full_ci(sim["macos_steps"]))
+                    self.assertFalse(_eval_linux_runs_prose_only(sim["macos_steps"]))
+                macos_release = [s for s in sim["macos_steps"] if is_release_step(s)]
+                self.assertEqual(macos_release, [])
+                self.assertFalse(
+                    any(
+                        "skipping" in step.get("run", "").lower() and "native macos" in step.get("run", "").lower()
+                        for step in sim["macos_steps"]
+                    )
+                )
+
+
+class CiScopeClassifierTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.detect_script = extract_detect_script(cls.workflow)
+
+    def _init_repo(self, initial_files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        root.mkdir()
+        env = _git_env(root)
+        subprocess.run(["git", "init", "-q", "-b", "agent-main"], cwd=root, env=env, check=True)
+        self._write_files(root, initial_files)
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=root, env=env, check=True)
+        base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+        return root, env, base_sha
+
+    def _write_files(self, root, files):
+        for rel, value in files.items():
+            target = root / rel
+            if value is None:
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(value, tuple) and value[0] == "symlink":
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                target.symlink_to(value[1])
+            elif isinstance(value, tuple) and value[0] == "exec":
+                target.write_text(value[1], encoding="utf-8")
+                target.chmod(0o755)
+            elif isinstance(value, bytes):
+                target.write_bytes(value)
+            else:
+                target.write_text(value, encoding="utf-8")
+
+    def _commit(self, root, env, changes, message="change"):
+        self._write_files(root, changes)
+        subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=root, env=env, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, env=env, text=True).strip()
+
+    def _run_detect(self, root, git_env, extra_env):
+        out_file = root.parent / "github_output.txt"
+        if out_file.exists():
+            out_file.unlink()
+        env = dict(git_env)
+        env["GITHUB_OUTPUT"] = str(out_file)
+        env.update(extra_env)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", self.detect_script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"detect exited {proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+        )
+        outputs = {}
+        if out_file.exists():
+            for line in out_file.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    outputs[key] = val
+        return outputs, proc.stdout
+
+    def _base_workspace_files(self):
+        return {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.1.0"\n',
+            "README.md": "# satellites\n",
+            "ARCHITECTURE.md": "# architecture\n",
+            "AGENTS.md": "# agents\n",
+            "docs/design/cw-kit/1_overview.md": "# overview\n",
+            "docs/advisor-review.md": "# advisor\n",
+            "docs/shared.md": "# shared\n",
+            "crates/cw-base/Cargo.toml": '[package]\nname = "cw-base"\nversion = "0.1.0"\nreadme = "README.md"\n',
+            "crates/cw-base/README.md": "# cw-base\n",
+            "crates/cw-base/src/lib.rs": "pub fn answer() -> u32 { 42 }\n",
+            "crates/cw-base/tests/error.rs": "#[test]\nfn ok() { assert_eq!(1, 1); }\n",
+            "crates/cw-sandbox/Cargo.toml": '[package]\nname = "cw-sandbox"\nversion = "0.1.0"\nreadme = "README.md"\n',
+            "crates/cw-sandbox/README.md": "# cw-sandbox\n",
+            "crates/cw-sandbox/src/lib.rs": '#[doc = include_str!("../README.md")]\npub fn check() {}\n',
+            "crates/cw-supervise/Cargo.toml": '[package]\nname = "cw-supervise"\nversion = "0.1.0"\nreadme = "README.md"\n',
+            "crates/cw-supervise/CHANGELOG.md": "# changelog\n",
+            "crates/cw-supervise/src/lib.rs": "pub fn run() {}\n",
+        }
+
+    def test_pr_classification_matrix(self):
+        cases = [
+            (
+                "design doc outside crates is proven prose-only and portable",
+                {"docs/design/cw-kit/1_overview.md": "# overview\nupdated\n"},
+                dict(portable="true", prose_only="true"),
+            ),
+            (
+                "root prose docs are proven prose-only and portable",
+                {"README.md": "# satellites\nclarified\n", "ARCHITECTURE.md": "# architecture\nclarified\n"},
+                dict(portable="true", prose_only="true"),
+            ),
+            (
+                "move within docs is proven prose-only",
+                {"docs/advisor-review.md": None, "docs/advisor-review-renamed.md": "# advisor\n"},
+                dict(portable="true", prose_only="true"),
+            ),
+            (
+                "portable pure Rust in cw-base is portable but NOT prose-only",
+                {"crates/cw-base/src/lib.rs": "pub fn answer() -> u32 { 43 }\n"},
+                dict(portable="true", prose_only="false"),
+            ),
+            (
+                "portable Rust test is portable but NOT prose-only",
+                {"crates/cw-base/tests/error.rs": "#[test]\nfn ok() { assert_eq!(2, 2); }\n"},
+                dict(portable="true", prose_only="false"),
+            ),
+            (
+                "shipped crate README is neither portable nor prose-only",
+                {"crates/cw-base/README.md": "# cw-base\nupdated\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "include_str! crate README is neither portable nor prose-only",
+                {"crates/cw-sandbox/README.md": "# cw-sandbox\nupdated\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "shipped crate CHANGELOG is neither portable nor prose-only",
+                {"crates/cw-supervise/CHANGELOG.md": "# changelog\n- entry\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "move from shipped crate README into docs inspects removed side and stays full",
+                {"crates/cw-base/README.md": None, "docs/moved-readme.md": "# cw-base\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "move from docs into shipped crate README inspects added side and stays full",
+                {"docs/advisor-review.md": None, "crates/cw-base/moved.md": "# advisor\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "build input Cargo.toml alongside prose doc stays full",
+                {"docs/design/cw-kit/1_overview.md": "# updated\n", "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n# comment\n'},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "workflow file change stays full",
+                {".github/workflows/ci.yml": "name: ci\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "script README outside docs and root stays full",
+                {"scripts/redact-bench/README.md": "# bench\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "non-Markdown asset under docs stays full",
+                {"docs/assets/logo.svg": "<svg/>\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "symlink Markdown file is uncertain and stays full",
+                {"docs/link.md": ("symlink", "advisor-review.md")},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "executable Markdown file is uncertain and stays full",
+                {"docs/exec.md": ("exec", "# exec\n")},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "binary NUL byte in Markdown is uncertain and stays full",
+                {"docs/design/cw-kit/1_overview.md": b"# binary\x00doc\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "invalid UTF-8 in Markdown is uncertain and stays full",
+                {"docs/design/cw-kit/1_overview.md": b"\xff\xfeinvalid\n"},
+                dict(portable="false", prose_only="false"),
+            ),
+            (
+                "empty diff is uncertain and stays full",
+                {},
+                dict(portable="false", prose_only="false"),
+            ),
+        ]
+
+        for label, changes, expected in cases:
+            with self.subTest(label=label):
+                root, env, base_sha = self._init_repo(self._base_workspace_files())
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("portable"), expected["portable"])
+                self.assertEqual(outputs.get("prose_only"), expected["prose_only"])
+
+    def test_markdown_referenced_as_build_input_retains_full_coverage(self):
+        cases = [
+            (
+                "docs markdown loaded via relative include_str! in Rust",
+                {"crates/cw-base/src/lib.rs": '#[doc = include_str!("../../../docs/shared.md")]\npub fn a() {}\n'},
+                {"docs/shared.md": "# shared changed\n"},
+            ),
+            (
+                "docs markdown loaded via concat!(env!(CARGO_MANIFEST_DIR), ...) in Rust",
+                {
+                    "crates/cw-base/src/lib.rs": (
+                        '#[doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/shared.md"))]\n'
+                        "pub fn a() {}\n"
+                    )
+                },
+                {"docs/shared.md": "# shared changed\n"},
+            ),
+            (
+                "root README referenced by crate readme = ../../README.md",
+                {"crates/cw-base/Cargo.toml": '[package]\nname = "cw-base"\nversion = "0.1.0"\nreadme = "../../README.md"\n'},
+                {"README.md": "# root readme changed\n"},
+            ),
+            (
+                "root README inherited via workspace.package readme",
+                {
+                    "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n[workspace.package]\nversion = "0.1.0"\nreadme = "README.md"\n',
+                    "crates/cw-base/Cargo.toml": '[package]\nname = "cw-base"\nversion = "0.1.0"\nreadme.workspace = true\n',
+                },
+                {"README.md": "# root readme changed\n"},
+            ),
+            (
+                "docs markdown matched by crate package.include glob",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'include = ["src/**", "../../docs/*.md"]\n'
+                    )
+                },
+                {"docs/shared.md": "# included by package\n"},
+            ),
+            (
+                "docs markdown matched by crate package.include directory entry",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'include = ["src/**", "../../docs"]\n'
+                    )
+                },
+                {"docs/shared.md": "# included by directory\n"},
+            ),
+            (
+                "docs markdown loaded via bracketed include_str![...] macro",
+                {"crates/cw-base/src/lib.rs": 'pub const DOC: &str = include_str!["../../../docs/shared.md"];\n'},
+                {"docs/shared.md": "# bracket include\n"},
+            ),
+            (
+                "root README implicitly shipped by root [package] omitting readme key",
+                {
+                    "Cargo.toml": (
+                        '[package]\nname = "root-pkg"\nversion = "0.1.0"\n'
+                        '[workspace]\nmembers = ["crates/*"]\n'
+                    )
+                },
+                {"README.md": "# implicit root readme\n"},
+            ),
+        ]
+
+        for label, extra_base, changes in cases:
+            with self.subTest(label=label):
+                files = self._base_workspace_files()
+                files.update(extra_base)
+                root, env, base_sha = self._init_repo(files)
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("portable"), "false")
+
+    def test_custom_build_scripts_mark_build_inputs_uncertain(self):
+        root_build_rs = (
+            'use std::{env, fs, path::Path};\n'
+            'fn main() {\n'
+            '    let help = fs::read_to_string("docs/help.md").unwrap();\n'
+            '    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("help.rs");\n'
+            '    fs::write(out, format!("pub const HELP: &str = {help:?};\\n")).unwrap();\n'
+            '}\n'
+        )
+        uncertain_pr_cases = [
+            (
+                "root package auto-discovered build.rs reading docs/help.md",
+                {
+                    "Cargo.toml": '[package]\nname = "root-pkg"\nversion = "0.1.0"\nedition = "2021"\nreadme = false\n',
+                    "build.rs": root_build_rs,
+                    "src/lib.rs": 'include!(concat!(env!("OUT_DIR"), "/help.rs"));\n',
+                    "docs/help.md": "# help\n",
+                },
+                {"docs/help.md": "# help updated\n"},
+            ),
+            (
+                "root package explicit build = custom_build.rs",
+                {
+                    "Cargo.toml": (
+                        '[package]\nname = "root-pkg"\nversion = "0.1.0"\n'
+                        'readme = false\nbuild = "custom_build.rs"\n'
+                    ),
+                    "custom_build.rs": root_build_rs,
+                    "src/lib.rs": "pub fn ok() {}\n",
+                    "docs/help.md": "# help\n",
+                },
+                {"docs/help.md": "# help updated\n"},
+            ),
+            (
+                "member crate auto-discovered build.rs",
+                {"crates/cw-base/build.rs": "fn main() {}\n"},
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate explicit build script path present",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = "scripts/gen.rs"\n'
+                    ),
+                    "crates/cw-base/scripts/gen.rs": "fn main() {}\n",
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate explicit build script path absent fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = "scripts/missing.rs"\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate build = true fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = true\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate build list value fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = ["a.rs"]\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate build table value fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = { workspace = true }\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "member crate falsy non-bool build = 0 fails closed",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = 0\n'
+                    ),
+                },
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "case-variant BUILD.RS at package root fails closed",
+                {"crates/cw-base/BUILD.RS": "fn main() {}\n"},
+                {"docs/shared.md": "# shared updated\n"},
+            ),
+            (
+                "portable Rust plus Markdown PR with auto-discovered build.rs stays full",
+                {"crates/cw-base/build.rs": "fn main() {}\n"},
+                {
+                    "crates/cw-base/src/lib.rs": "pub fn answer() -> u32 { 43 }\n",
+                    "docs/shared.md": "# shared updated\n",
+                },
+            ),
+        ]
+
+        for label, extra_base, changes in uncertain_pr_cases:
+            with self.subTest(label=label):
+                files = self._base_workspace_files()
+                files.update(extra_base)
+                root, env, base_sha = self._init_repo(files)
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("portable"), "false")
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("prose_reason"), "uncertain-build-inputs")
+
+        # Integration push to agent-main must also fail closed when a build script is present.
+        files = self._base_workspace_files()
+        files["crates/cw-base/build.rs"] = "fn main() {}\n"
+        root, env, base_sha = self._init_repo(files)
+        self._commit(root, env, {"docs/shared.md": "# shared updated\n"})
+        api = MockGitHubAPI(
+            lambda _path, _headers: (
+                200,
+                json.dumps(
+                    {
+                        "workflow_runs": [
+                            {
+                                "head_sha": base_sha,
+                                "head_branch": "agent-main",
+                                "event": "push",
+                                "status": "completed",
+                                "conclusion": "success",
+                            }
+                        ]
+                    }
+                ),
+            )
+        )
+        self.addCleanup(api.close)
+        outputs, _ = self._run_detect(
+            root,
+            env,
+            {
+                "EVENT_NAME": "push",
+                "REF": "refs/heads/agent-main",
+                "PUSH_BEFORE": base_sha,
+                "PUSH_FORCED": "false",
+                "GITHUB_REPOSITORY": "constellation-works/satellites",
+                "GITHUB_API_URL": api.url,
+                "GITHUB_TOKEN": "test-token",
+            },
+        )
+        self.assertEqual(outputs.get("portable"), "false")
+        self.assertEqual(outputs.get("prose_only"), "false")
+        self.assertEqual(outputs.get("prose_reason"), "uncertain-build-inputs")
+
+        # Non-active or non-build-script files must still allow prose-only narrowing.
+        narrow_cases = [
+            (
+                "build = false disables unused build.rs discovery",
+                {
+                    "crates/cw-base/Cargo.toml": (
+                        '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                        'readme = "README.md"\nbuild = false\n'
+                    ),
+                    "crates/cw-base/build.rs": "fn main() {}\n",
+                },
+                {"docs/design/cw-kit/1_overview.md": "# overview updated\n"},
+            ),
+            (
+                "integration test named tests/build.rs is not a Cargo build script",
+                {
+                    "crates/cw-mcp/Cargo.toml": (
+                        '[package]\nname = "cw-mcp"\nversion = "0.1.0"\nreadme = "README.md"\n'
+                    ),
+                    "crates/cw-mcp/tests/build.rs": "#[test]\nfn ok() {}\n",
+                },
+                {"docs/design/cw-kit/1_overview.md": "# overview updated\n"},
+            ),
+            (
+                "virtual workspace root build.rs without root [package] is not auto-discovered",
+                {"build.rs": "fn main() {}\n"},
+                {"docs/design/cw-kit/1_overview.md": "# overview updated\n"},
+            ),
+        ]
+
+        for label, extra_base, changes in narrow_cases:
+            with self.subTest(label=label):
+                files = self._base_workspace_files()
+                files.update(extra_base)
+                root, env, base_sha = self._init_repo(files)
+                self._commit(root, env, changes)
+                outputs, _ = self._run_detect(
+                    root,
+                    env,
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "BASE_REF": "agent-main",
+                        "PR_BASE": base_sha,
+                    },
+                )
+                self.assertEqual(outputs.get("portable"), "true")
+                self.assertEqual(outputs.get("prose_only"), "true")
+                self.assertEqual(outputs.get("prose_reason"), "proven-prose-only")
+
+        # Even with build = false, include_str! inside build.rs still marks its target as a build input.
+        files = self._base_workspace_files()
+        files.update(
+            {
+                "crates/cw-base/Cargo.toml": (
+                    '[package]\nname = "cw-base"\nversion = "0.1.0"\n'
+                    'readme = "README.md"\nbuild = false\n'
+                ),
+                "crates/cw-base/build.rs": 'const DOC: &str = include_str!("../../docs/shared.md");\n',
+            }
+        )
+        root, env, base_sha = self._init_repo(files)
+        self._commit(root, env, {"docs/shared.md": "# shared updated\n"})
+        outputs, _ = self._run_detect(
+            root,
+            env,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_REF": "agent-main",
+                "PR_BASE": base_sha,
+            },
+        )
+        self.assertEqual(outputs.get("portable"), "false")
+        self.assertEqual(outputs.get("prose_only"), "false")
+        self.assertEqual(outputs.get("prose_reason"), "build-input-markdown")
+
+    def test_integration_push_coverage_and_fallbacks(self):
+        root, env, base_sha = self._init_repo(self._base_workspace_files())
+        self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated prose\n"})
+
+        def run_push_with_api(status_code, payload_obj, *, extra_env=None):
+            api = MockGitHubAPI(lambda _path, _headers: (status_code, json.dumps(payload_obj)))
+            self.addCleanup(api.close)
+            call_env = {
+                "EVENT_NAME": "push",
+                "REF": "refs/heads/agent-main",
+                "PUSH_BEFORE": base_sha,
+                "PUSH_FORCED": "false",
+                "GITHUB_REPOSITORY": "constellation-works/satellites",
+                "GITHUB_API_URL": api.url,
+                "GITHUB_TOKEN": "test-token",
+            }
+            if extra_env:
+                call_env.update(extra_env)
+            return self._run_detect(root, env, call_env), api.requests
+
+        # 1. Covered previous push on agent-main -> prose_only=true, portable=false (macOS skips on a covered prose-only push).
+        (outputs, _), reqs = run_push_with_api(
+            200,
+            {
+                "workflow_runs": [
+                    {
+                        "head_sha": base_sha,
+                        "head_branch": "agent-main",
+                        "event": "push",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(outputs.get("prose_only"), "true")
+        self.assertEqual(outputs.get("portable"), "false")
+        self.assertEqual(len(reqs), 1)
+        self.assertEqual(reqs[0]["auth"], "Bearer test-token")
+
+        # 2. Covered by successful manual workflow_dispatch on agent-main -> prose_only=true.
+        (outputs, _), _ = run_push_with_api(
+            200,
+            {
+                "workflow_runs": [
+                    {
+                        "head_sha": base_sha,
+                        "head_branch": "agent-main",
+                        "event": "workflow_dispatch",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(outputs.get("prose_only"), "true")
+        self.assertEqual(outputs.get("portable"), "false")
+
+        # 3. Uncovered previous pushes fail closed to full coverage.
+        uncovered_cases = [
+            ("failed previous push", 200, {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T00:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "failure"}]}, {}),
+            ("newer failed run supersedes earlier success", 200, {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T00:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "success"}, {"id": 2, "created_at": "2026-12-20T01:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "workflow_dispatch", "status": "completed", "conclusion": "failure"}]}, {}),
+            ("cancelled previous push", 200, {"workflow_runs": [{"id": 1, "created_at": "2026-12-20T00:00:00Z", "head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "cancelled"}]}, {}),
+            ("in-progress previous push", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "in_progress", "conclusion": None}]}, {}),
+            ("only pull_request run on base sha", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "pull_request", "status": "completed", "conclusion": "success"}]}, {}),
+            ("empty workflow_runs", 200, {"workflow_runs": []}, {}),
+            ("API 500 error", 500, {"message": "error"}, {}),
+            ("API 403 error", 403, {"message": "forbidden"}, {}),
+            ("missing token", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "success"}]}, {"GITHUB_TOKEN": ""}),
+            ("forced push", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "agent-main", "event": "push", "status": "completed", "conclusion": "success"}]}, {"PUSH_FORCED": "true"}),
+            ("zero before SHA (new branch)", 200, {"workflow_runs": []}, {"PUSH_BEFORE": "0" * 40}),
+            ("release branch push to main", 200, {"workflow_runs": [{"head_sha": base_sha, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "success"}]}, {"REF": "refs/heads/main"}),
+        ]
+        for label, code, payload, extra in uncovered_cases:
+            with self.subTest(label=label):
+                (outputs, _), _ = run_push_with_api(code, payload, extra_env=extra)
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("portable"), "false")
+
+    def test_integration_push_superseded_detection(self):
+        root, env, base_sha = self._init_repo(self._base_workspace_files())
+        head_sha = self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated prose\n"})
+        newer_sha = "f" * 40
+
+        def run_push_with_routes(routes, *, extra_env=None):
+            def handler(path, _headers):
+                parsed = urllib.parse.urlsplit(path)
+                if parsed.path in routes:
+                    status_code, payload_obj = routes[parsed.path]
+                    return status_code, json.dumps(payload_obj)
+                return 404, json.dumps({"message": "not found"})
+
+            api = MockGitHubAPI(handler)
+            self.addCleanup(api.close)
+            call_env = {
+                "EVENT_NAME": "push",
+                "REF": "refs/heads/agent-main",
+                "PUSH_BEFORE": base_sha,
+                "PUSH_FORCED": "false",
+                "GITHUB_REPOSITORY": "constellation-works/satellites",
+                "GITHUB_API_URL": api.url,
+                "GITHUB_TOKEN": "test-token",
+            }
+            if extra_env:
+                call_env.update(extra_env)
+            return self._run_detect(root, env, call_env)
+
+        runs_path = "/repos/constellation-works/satellites/actions/workflows/ci.yml/runs"
+        ref_path = "/repos/constellation-works/satellites/git/ref/heads/agent-main"
+        cases = [
+            (
+                "uncovered push superseded by newer agent-main tip sets superseded=true",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": newer_sha}}),
+                },
+                {},
+                dict(prose_only="false", superseded="true"),
+            ),
+            (
+                "uncovered push still at agent-main tip sets superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": head_sha}}),
+                },
+                {},
+                dict(prose_only="false", superseded="false"),
+            ),
+            (
+                "proven prose-only push does not set superseded even if tip moved",
+                {
+                    runs_path: (
+                        200,
+                        {
+                            "workflow_runs": [
+                                {
+                                    "head_sha": base_sha,
+                                    "head_branch": "agent-main",
+                                    "event": "push",
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                }
+                            ]
+                        },
+                    ),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": newer_sha}}),
+                },
+                {},
+                dict(prose_only="true", superseded="false"),
+            ),
+            (
+                "ref API failure fails closed to superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (500, {"message": "error"}),
+                },
+                {},
+                dict(prose_only="false", superseded="false"),
+            ),
+            (
+                "missing token fails closed to superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": newer_sha}}),
+                },
+                {"GITHUB_TOKEN": ""},
+                dict(prose_only="false", superseded="false"),
+            ),
+            (
+                "malformed ref SHA fails closed to superseded=false",
+                {
+                    runs_path: (200, {"workflow_runs": []}),
+                    ref_path: (200, {"ref": "refs/heads/agent-main", "object": {"sha": "not-a-sha"}}),
+                },
+                {},
+                dict(prose_only="false", superseded="false"),
+            ),
+        ]
+        for label, routes, extra, expected in cases:
+            with self.subTest(label=label):
+                outputs, _ = run_push_with_routes(routes, extra_env=extra)
+                self.assertEqual(outputs.get("prose_only"), expected["prose_only"])
+                self.assertEqual(outputs.get("superseded"), expected["superseded"])
+
+    def test_manual_release_and_uncertain_event_bypasses(self):
+        root, env, base_sha = self._init_repo(self._base_workspace_files())
+        self._commit(root, env, {"docs/design/cw-kit/1_overview.md": "# updated\n"})
+        cases = [
+            ("workflow_dispatch bypasses narrowing", {"EVENT_NAME": "workflow_dispatch", "REF": "refs/heads/agent-main"}),
+            ("release PR to main bypasses narrowing", {"EVENT_NAME": "pull_request", "BASE_REF": "main", "PR_BASE": base_sha}),
+            ("PR with missing BASE_REF fails closed", {"EVENT_NAME": "pull_request", "BASE_REF": "", "PR_BASE": base_sha}),
+            ("PR with missing PR_BASE fails closed", {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": ""}),
+            ("PR with unknown non-ancestor SHA fails closed", {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": "a" * 40}),
+        ]
+        for label, extra in cases:
+            with self.subTest(label=label):
+                outputs, _ = self._run_detect(root, env, extra)
+                self.assertEqual(outputs.get("prose_only"), "false")
+                self.assertEqual(outputs.get("portable"), "false")
+
+    def test_real_workspace_manifests_and_include_str(self):
+        """Copy live workspace Cargo.toml and cw-sandbox lib.rs into a temp repo and verify classification."""
+        files = {
+            "Cargo.toml": (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"),
+            "README.md": (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+            "docs/design/cw-kit/1_overview.md": (REPO_ROOT / "docs/design/cw-kit/1_overview.md").read_text(encoding="utf-8"),
+            "crates/cw-sandbox/src/lib.rs": (REPO_ROOT / "crates/cw-sandbox/src/lib.rs").read_text(encoding="utf-8"),
+            "crates/cw-sandbox/README.md": (REPO_ROOT / "crates/cw-sandbox/README.md").read_text(encoding="utf-8"),
+            "crates/cw-mcp/tests/build.rs": (REPO_ROOT / "crates/cw-mcp/tests/build.rs").read_text(encoding="utf-8"),
+        }
+        for manifest in sorted((REPO_ROOT / "crates").glob("*/Cargo.toml")):
+            rel = manifest.relative_to(REPO_ROOT).as_posix()
+            files[rel] = manifest.read_text(encoding="utf-8")
+
+        root, env, base_sha = self._init_repo(files)
+        self._commit(root, env, {"docs/design/cw-kit/1_overview.md": files["docs/design/cw-kit/1_overview.md"] + "\nNote.\n"})
+        outputs, _ = self._run_detect(
+            root,
+            env,
+            {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": base_sha},
+        )
+        self.assertEqual(outputs.get("prose_only"), "true")
+
+        root2, env2, base_sha2 = self._init_repo(files)
+        self._commit(root2, env2, {"crates/cw-sandbox/README.md": files["crates/cw-sandbox/README.md"] + "\nNote.\n"})
+        outputs2, _ = self._run_detect(
+            root2,
+            env2,
+            {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": base_sha2},
+        )
+        self.assertEqual(outputs2.get("prose_only"), "false")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,15 +11,19 @@ use cw_git::{Call, Error, Git, Rev};
 use cw_supervise::{End, Run};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io;
-use std::os::unix::fs::PermissionsExt as _;
+use std::io::{self, Write as _};
+#[cfg(target_os = "macos")]
+use std::mem::{MaybeUninit, size_of};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +54,10 @@ const CHILD_REAP_WAIT: Duration = Duration::from_secs(5);
 
 /// Poll interval while waiting on a helper process or fixture readiness file.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The low bits of a macOS process start time that hold its microseconds.
+#[cfg(target_os = "macos")]
+const MICROSECOND_BITS: u32 = 20;
 
 /// Default bounded abort policy for isolated helpers.
 const DEFAULT_ABORT: AbortPolicy = AbortPolicy {
@@ -179,6 +187,14 @@ impl Helper {
 
     fn pid(&self) -> Pid {
         Pid::from_child(&self.child)
+    }
+
+    /// Whether the watchdog already recorded consuming this helper's exit
+    /// status (or that it was reaped elsewhere): proof that the helper, and
+    /// anything it supervised and reaped with it, is no longer ours to
+    /// probe or signal by number.
+    fn reap_proved(&self) -> bool {
+        self.exit.is_some() || self.reaped_elsewhere
     }
 
     fn signal_group(&self, signal: Signal, name: &str) -> Vec<String> {
@@ -394,40 +410,179 @@ impl Drop for Helper {
     }
 }
 
-/// Kills a known descendant PID on drop unless it was already confirmed gone.
+/// What one identity probe established about a guarded pid.
+///
+/// Absence is the kernel's `ESRCH` answer to signal 0, not a read or parse
+/// failure. An unreadable record stays [`Self::Indeterminate`] so callers
+/// neither report it as disappearance nor signal an ambiguous pid (STD-03
+/// R17, R29).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProcessState {
+    /// The kernel reported `ESRCH`: no process carries the pid.
+    Absent,
+    /// A process carries the pid with this start token.
+    Running(u64),
+    /// Presence or start identity could not be established.
+    Indeterminate(String),
+}
+
+/// What a bounded wait established about a guarded fixture process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GoneOutcome {
+    /// Positive proof that the original fixture is gone: disarmed after an
+    /// owner reap proof, the kernel reported `ESRCH`, or a different start
+    /// token now occupies the pid.
+    Gone,
+    /// The original fixture still carried its captured start token when
+    /// the deadline expired.
+    StillRunning,
+    /// Identity could not be captured or read, so disappearance was not
+    /// established.
+    Indeterminate(String),
+}
+
+/// Ownership state of a [`PidGuard`].
+#[derive(Clone, Debug)]
+enum GuardState {
+    /// The original process's pid and start token were captured.
+    Armed { pid: Pid, start: u64 },
+    /// Initial identity capture failed, so the pid is ambiguous and must
+    /// neither be signaled nor reported as gone.
+    Unidentified { reason: String },
+    /// Disarmed after an owner reap proof or confirmed disappearance.
+    Disarmed,
+}
+
+/// Kills a known descendant process on drop unless it was already confirmed
+/// gone.
+///
+/// A pid alone names the fixture only until its supervising owner reaps it;
+/// after that the number can name a replacement process. The guard therefore
+/// records the original process's kernel start token beside the pid, and
+/// cleanup re-probes that token immediately before each numeric signal --
+/// the group signal and the leader signal separately -- so a replacement
+/// seen at either probe is not signaled by a later signal. A caller holding
+/// a watchdog reap proof disarms it outright. Uncaptured or unreadable
+/// identity stays indeterminate and is neither treated as disappearance nor
+/// signaled (STD-03 R17, R20, R29).
+///
+/// The recheck is not atomic with its signal: the probe and the following
+/// numeric signal are separate operations, POSIX provides no way to join
+/// them, and macOS has no pidfd equivalent. A replacement that takes the
+/// number between the final matching probe and its signal can therefore
+/// still receive that signal. The guarantee is a fresh identity check
+/// immediately before every signal, not that a stale number is never
+/// signaled.
 struct PidGuard {
-    pid: Option<Pid>,
+    state: GuardState,
+    probe: Box<dyn FnMut(Pid) -> ProcessState>,
+    signal: Box<dyn FnMut(Pid, Signal, bool)>,
 }
 
 impl PidGuard {
     fn new(pid: Pid) -> Self {
-        Self { pid: Some(pid) }
+        let state = match probe_process(pid) {
+            ProcessState::Running(start) => GuardState::Armed { pid, start },
+            ProcessState::Absent => GuardState::Unidentified {
+                reason: format!("initial identity unavailable for {pid:?}: process absent (ESRCH)"),
+            },
+            ProcessState::Indeterminate(reason) => GuardState::Unidentified { reason },
+        };
+        Self {
+            state,
+            probe: Box::new(probe_process),
+            signal: Box::new(kernel_signal),
+        }
     }
 
-    fn gone_within(&mut self, within: Duration) -> bool {
-        let Some(pid) = self.pid else {
-            return true;
+    fn with_ops(
+        pid: Pid,
+        initial: Result<u64, String>,
+        probe: Box<dyn FnMut(Pid) -> ProcessState>,
+        signal: Box<dyn FnMut(Pid, Signal, bool)>,
+    ) -> Self {
+        let state = match initial {
+            Ok(start) => GuardState::Armed { pid, start },
+            Err(reason) => GuardState::Unidentified { reason },
+        };
+        Self {
+            state,
+            probe,
+            signal,
+        }
+    }
+
+    /// Stop owning the pid outright: an owner recorded reaping the
+    /// fixture, so the number must never be probed or signaled again.
+    fn disarm(&mut self) {
+        self.state = GuardState::Disarmed;
+    }
+
+    /// Probe the pid's start token and signal only when it still matches
+    /// the captured original. Drop calls this separately for the group and
+    /// leader signals, so a replacement that takes the number between
+    /// them is rechecked before the leader signal.
+    fn signal_if_owned(&mut self, pid: Pid, start: u64, signal: Signal, group: bool) -> bool {
+        if (self.probe)(pid) != ProcessState::Running(start) {
+            return false;
+        }
+        (self.signal)(pid, signal, group);
+        true
+    }
+
+    fn gone_within(&mut self, within: Duration) -> GoneOutcome {
+        let (pid, start) = match &self.state {
+            GuardState::Armed { pid, start } => (*pid, *start),
+            GuardState::Unidentified { reason } => {
+                return GoneOutcome::Indeterminate(reason.clone());
+            }
+            GuardState::Disarmed => return GoneOutcome::Gone,
         };
         let until = Instant::now() + within;
         loop {
-            if test_kill_process(pid) == Err(Errno::SRCH) {
-                self.pid = None;
-                return true;
+            match (self.probe)(pid) {
+                ProcessState::Absent => {
+                    self.disarm();
+                    return GoneOutcome::Gone;
+                }
+                ProcessState::Running(seen) if seen != start => {
+                    // A replacement carrying another start token occupies
+                    // the pid: the original fixture is gone, and the
+                    // replacement is not ours to wait on or signal.
+                    self.disarm();
+                    return GoneOutcome::Gone;
+                }
+                ProcessState::Running(_) => {
+                    let now = Instant::now();
+                    if now >= until {
+                        return GoneOutcome::StillRunning;
+                    }
+                    thread::sleep(POLL_INTERVAL.min(until - now));
+                }
+                ProcessState::Indeterminate(reason) => {
+                    // Keep the guard armed: an unreadable probe is neither
+                    // proof of disappearance nor safe to treat as gone.
+                    let now = Instant::now();
+                    if now >= until {
+                        return GoneOutcome::Indeterminate(reason);
+                    }
+                    thread::sleep(POLL_INTERVAL.min(until - now));
+                }
             }
-            let now = Instant::now();
-            if now >= until {
-                return false;
-            }
-            thread::sleep(POLL_INTERVAL.min(until - now));
         }
     }
 }
 
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            let _ = kill_process_group(pid, Signal::KILL);
-            let _ = kill_process(pid, Signal::KILL);
+        let GuardState::Armed { pid, start } = self.state else {
+            return;
+        };
+        // Probe again before the leader signal: the fixture can exit and
+        // be reaped by its separate supervisor between the group signal
+        // and the leader signal, leaving a replacement at this number.
+        if self.signal_if_owned(pid, start, Signal::KILL, true) {
+            self.signal_if_owned(pid, start, Signal::KILL, false);
         }
     }
 }
@@ -467,6 +622,142 @@ fn probe_pid(path: &Path) -> io::Result<Option<Pid>> {
     }
 }
 
+/// Probe `pid` using signal 0 for kernel absence and the platform start
+/// record for process identity.
+fn probe_process(pid: Pid) -> ProcessState {
+    if let Err(error) = test_kill_process(pid) {
+        if error == Errno::SRCH {
+            return ProcessState::Absent;
+        }
+        return match read_process_start(pid) {
+            Ok(start) => ProcessState::Running(start),
+            Err(read_error) => ProcessState::Indeterminate(format!(
+                "signal 0 for {pid:?} failed ({error}); start read failed ({read_error})"
+            )),
+        };
+    }
+    match read_process_start(pid) {
+        Ok(start) => ProcessState::Running(start),
+        Err(read_error) => {
+            // The process may have exited between signal 0 and reading its
+            // start record; only a subsequent ESRCH proves absence.
+            if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
+                ProcessState::Absent
+            } else {
+                ProcessState::Indeterminate(format!("start read failed for {pid:?}: {read_error}"))
+            }
+        }
+    }
+}
+
+/// The kernel start token of `pid`: Linux field 22 of `/proc/<pid>/stat`,
+/// clock ticks since boot.
+#[cfg(target_os = "linux")]
+fn read_process_start(pid: Pid) -> Result<u64, String> {
+    let raw = pid.as_raw_nonzero().get();
+    let path = format!("/proc/{raw}/stat");
+    let text = fs::read_to_string(&path).map_err(|error| format!("read {path}: {error}"))?;
+    // The command name, field 2, may hold spaces and `)`, so the line is cut
+    // at its last `)`. What follows starts at field 3, making the start
+    // time, field 22, the twentieth field of the tail.
+    let (_, tail) = text
+        .rsplit_once(')')
+        .ok_or_else(|| format!("malformed {path}: missing closing ')'"))?;
+    let field = tail
+        .split_whitespace()
+        .nth(19)
+        .ok_or_else(|| format!("malformed {path}: missing start-time field 22"))?;
+    field
+        .parse()
+        .map_err(|error| format!("malformed {path}: invalid start time {field:?}: {error}"))
+}
+
+/// The kernel start token of `pid`: the macOS start time from
+/// `proc_pidinfo`, seconds shifted left by the microsecond bits.
+#[cfg(target_os = "macos")]
+fn read_process_start(pid: Pid) -> Result<u64, String> {
+    let raw = libc::pid_t::try_from(pid.as_raw_nonzero().get())
+        .map_err(|_| format!("pid {pid:?} does not fit in pid_t"))?;
+    let expected = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>())
+        .map_err(|_| "proc_bsdinfo size does not fit in c_int".to_owned())?;
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    // SAFETY: `info` has `expected` writable bytes, and the trailing
+    // argument asks for zombie records too.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            raw,
+            libc::PROC_PIDTBSDINFO,
+            1,
+            info.as_mut_ptr().cast(),
+            expected,
+        )
+    };
+    if written <= 0 {
+        let error = io::Error::last_os_error();
+        return Err(if error.raw_os_error() == Some(0) {
+            "proc_pidinfo returned no bytes".to_owned()
+        } else {
+            format!("proc_pidinfo failed: {error}")
+        });
+    }
+    if written != expected {
+        return Err(format!(
+            "proc_pidinfo returned {written} bytes, expected {expected}"
+        ));
+    }
+    // SAFETY: libproc reported that it wrote the whole structure.
+    let info = unsafe { info.assume_init() };
+    let microseconds = info.pbi_start_tvusec.min((1 << MICROSECOND_BITS) - 1);
+    Ok((info.pbi_start_tvsec << MICROSECOND_BITS) | microseconds)
+}
+
+/// Send one signal to a process or its group by number. Callers gate each
+/// call on an immediately preceding start-token match; the probe and this
+/// call are still separate operations, so a replacement that takes the
+/// number between them can receive the signal.
+fn kernel_signal(pid: Pid, signal: Signal, group: bool) {
+    if group {
+        let _ = kill_process_group(pid, signal);
+    } else {
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// A guard over recording probe and signal closures that append each call
+/// to `log` and replay `responses` in order (repeating the last entry once
+/// exhausted).
+fn recording_guard(
+    pid: Pid,
+    initial: Result<u64, String>,
+    responses: impl IntoIterator<Item = ProcessState>,
+    log: &Rc<RefCell<Vec<String>>>,
+) -> PidGuard {
+    let mut remaining: VecDeque<ProcessState> = responses.into_iter().collect();
+    let probe_log = Rc::clone(log);
+    let signal_log = Rc::clone(log);
+    PidGuard::with_ops(
+        pid,
+        initial,
+        Box::new(move |probed_pid| {
+            let next = if remaining.len() > 1 {
+                remaining.pop_front()
+            } else {
+                remaining.front().cloned()
+            }
+            .unwrap_or_else(|| ProcessState::Indeterminate("no probe response queued".into()));
+            probe_log
+                .borrow_mut()
+                .push(format!("probe {probed_pid:?} -> {next:?}"));
+            next
+        }),
+        Box::new(move |signaled_pid, signal, group| {
+            signal_log
+                .borrow_mut()
+                .push(format!("signal {signaled_pid:?} {signal:?} group={group}"));
+        }),
+    )
+}
+
 fn isolated_vars() -> [(OsString, OsString); 4] {
     [
         ("PATH".into(), SEARCH_PATH.into()),
@@ -476,9 +767,31 @@ fn isolated_vars() -> [(OsString, OsString); 4] {
     ]
 }
 
+/// Write an executable script through a child process.
+///
+/// Linux refuses to run a file that is open for writing. A descriptor this
+/// process opened would be copied into whatever another test forks meanwhile,
+/// and stay open there until it calls `exec`.
 fn script(path: &Path, body: &str) -> std::io::Result<()> {
-    fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let written = writer
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("the writer has no stdin"))?
+        .write_all(format!("#!/bin/sh\n{body}\n").as_bytes());
+    let status = writer.wait()?;
+    written?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "writing the script: {status}"
+        )))
+    }
 }
 
 #[test]
@@ -837,11 +1150,15 @@ fn watchdog_timeout_stops_helper_and_nested_git_process() -> TestResult {
     );
 
     let started = Instant::now();
-    let error = helper
-        .wait_with(Duration::from_millis(100), Child::try_wait)
+    let outcome = helper.wait_with(Duration::from_millis(100), Child::try_wait);
+    let elapsed = started.elapsed();
+    // Confirm the nested fixture before any assertion can unwind past the
+    // guard: the wait let the helper reap it, so only the captured start
+    // token still tells the original from any replacement at that number.
+    let nested_gone = nested_guard.gone_within(CHILD_REAP_WAIT);
+    let error = outcome
         .err()
         .ok_or("timeout watchdog returned success for a live nested Git helper")?;
-    let elapsed = started.elapsed();
 
     assert!(
         error.contains("did not finish within"),
@@ -856,12 +1173,18 @@ fn watchdog_timeout_stops_helper_and_nested_git_process() -> TestResult {
         Some(Signal::TERM.as_raw())
     );
     assert!(
+        helper.reap_proved(),
+        "watchdog did not record reaping the helper"
+    );
+    assert!(
         elapsed < HELPER_STOP_GRACE + HELPER_REAP_WAIT,
         "watchdog exceeded its abort bound: {elapsed:?}"
     );
-    assert!(
-        nested_guard.gone_within(CHILD_REAP_WAIT),
-        "nested Git process {nested_pid:?} survived watchdog timeout abort"
+    assert_eq!(
+        nested_gone,
+        GoneOutcome::Gone,
+        "nested Git process {nested_pid:?} was not confirmed gone after watchdog timeout abort: \
+         {nested_gone:?}"
     );
     Ok(())
 }
@@ -885,13 +1208,17 @@ fn watchdog_poll_error_stops_helper_and_nested_git_process() -> TestResult {
     );
 
     let started = Instant::now();
-    let error = helper
-        .wait_with(HELPER_DEADLINE, |_| {
-            Err(io::Error::other("injected poll error"))
-        })
+    let outcome = helper.wait_with(HELPER_DEADLINE, |_| {
+        Err(io::Error::other("injected poll error"))
+    });
+    let elapsed = started.elapsed();
+    // Confirm the nested fixture before any assertion can unwind past the
+    // guard: the wait let the helper reap it, so only the captured start
+    // token still tells the original from any replacement at that number.
+    let nested_gone = nested_guard.gone_within(CHILD_REAP_WAIT);
+    let error = outcome
         .err()
         .ok_or("poll-error watchdog returned success for a live nested Git helper")?;
-    let elapsed = started.elapsed();
 
     assert!(
         error.contains("injected poll error"),
@@ -906,12 +1233,18 @@ fn watchdog_poll_error_stops_helper_and_nested_git_process() -> TestResult {
         Some(Signal::TERM.as_raw())
     );
     assert!(
+        helper.reap_proved(),
+        "watchdog did not record reaping the helper"
+    );
+    assert!(
         elapsed < HELPER_STOP_GRACE + HELPER_REAP_WAIT,
         "watchdog exceeded its abort bound: {elapsed:?}"
     );
-    assert!(
-        nested_guard.gone_within(CHILD_REAP_WAIT),
-        "nested Git process {nested_pid:?} survived watchdog poll-error abort"
+    assert_eq!(
+        nested_gone,
+        GoneOutcome::Gone,
+        "nested Git process {nested_pid:?} was not confirmed gone after watchdog poll-error \
+         abort: {nested_gone:?}"
     );
     Ok(())
 }
@@ -942,11 +1275,15 @@ fn watchdog_escalates_to_sigkill_within_bound() -> TestResult {
     let mut child_guard = PidGuard::new(child_pid);
 
     let started = Instant::now();
-    let error = helper
-        .wait_with(Duration::from_millis(100), Child::try_wait)
+    let outcome = helper.wait_with(Duration::from_millis(100), Child::try_wait);
+    let elapsed = started.elapsed();
+    // Confirm the fixture before any assertion can unwind past the guard:
+    // the wait consumed the child's exit status, so only the captured
+    // start token still tells the original from any replacement.
+    let child_gone = child_guard.gone_within(CHILD_REAP_WAIT);
+    let error = outcome
         .err()
         .ok_or("watchdog returned success for a SIGTERM-ignoring helper")?;
-    let elapsed = started.elapsed();
 
     assert!(
         error.contains("helper escalated to SIGKILL"),
@@ -957,13 +1294,353 @@ fn watchdog_escalates_to_sigkill_within_bound() -> TestResult {
         Some(Signal::KILL.as_raw())
     );
     assert!(
+        helper.reap_proved(),
+        "watchdog did not record reaping the helper"
+    );
+    assert!(
         elapsed < Duration::from_secs(3),
         "SIGKILL escalation exceeded its bound: {elapsed:?}"
     );
-    assert!(
-        child_guard.gone_within(CHILD_REAP_WAIT),
-        "helper {child_pid:?} survived SIGKILL escalation"
+    assert_eq!(
+        child_gone,
+        GoneOutcome::Gone,
+        "helper {child_pid:?} was not confirmed gone after SIGKILL escalation: {child_gone:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn stale_pid_guard_never_probes_or_signals_a_replacement() -> TestResult {
+    let pid = Pid::from_raw(424_242).ok_or("fake pid must be valid")?;
+    let original_start = 1_111_u64;
+    let replacement_start = 2_222_u64;
+
+    // Modeled reap proof: the watchdog recorded reaping the fixture and
+    // disarmed the guard, so the number now naming a replacement must
+    // never be probed or signaled through the guard again.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [ProcessState::Running(replacement_start)],
+            &log,
+        );
+        guard.disarm();
+        assert_eq!(guard.gone_within(Duration::ZERO), GoneOutcome::Gone);
+    }
+    assert!(
+        log.borrow().is_empty(),
+        "disarmed guard touched the stale pid: {log:?}"
+    );
+
+    // Modeled reassignment without a disarm: the pid carries a replacement
+    // start token, so the guard reads the original as gone after one
+    // identity probe and stays silent on drop.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [ProcessState::Running(replacement_start)],
+            &log,
+        );
+        assert_eq!(guard.gone_within(Duration::ZERO), GoneOutcome::Gone);
+    }
+    {
+        let entries = log.borrow();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.starts_with("probe"))
+                .count(),
+            1,
+            "reassigned guard should probe identity once: {entries:?}"
+        );
+        assert!(
+            entries.iter().all(|entry| !entry.starts_with("signal")),
+            "reassigned guard signaled a replacement: {entries:?}"
+        );
+    }
+
+    // Confirmed kernel absence (ESRCH): the guard confirms gone after one
+    // probe and disarms so drop neither probes nor signals.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(pid, Ok(original_start), [ProcessState::Absent], &log);
+        assert_eq!(guard.gone_within(Duration::ZERO), GoneOutcome::Gone);
+    }
+    {
+        let entries = log.borrow();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.starts_with("probe"))
+                .count(),
+            1,
+            "absent guard should probe identity once: {entries:?}"
+        );
+        assert!(
+            entries.iter().all(|entry| !entry.starts_with("signal")),
+            "absent guard signaled a missing pid: {entries:?}"
+        );
+    }
+
+    // Matching token: the guard still terminates its owned fixture on
+    // drop, group first, then the leader.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [ProcessState::Running(original_start)],
+            &log,
+        );
+        assert_eq!(guard.gone_within(Duration::ZERO), GoneOutcome::StillRunning);
+    }
+    {
+        let entries = log.borrow();
+        let signals: Vec<&String> = entries
+            .iter()
+            .filter(|entry| entry.starts_with("signal"))
+            .collect();
+        assert_eq!(
+            signals.len(),
+            2,
+            "owned fixture was not terminated: {entries:?}"
+        );
+        assert!(
+            signals[0].contains("group=true"),
+            "group must be signaled first: {entries:?}"
+        );
+        assert!(
+            signals[1].contains("group=false"),
+            "leader must be signaled second: {entries:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pid_guard_rechecks_identity_between_group_and_leader_signals() -> TestResult {
+    let pid = Pid::from_raw(424_242).ok_or("fake pid must be valid")?;
+    let original_start = 1_111_u64;
+    let replacement_start = 2_222_u64;
+
+    // The group-signal callback models the fixture exiting, its separate
+    // supervisor reaping it, and a replacement taking the pid: the first
+    // probe still sees the original identity, every later probe sees the
+    // replacement. No real process is probed or signaled.
+    let current = Rc::new(RefCell::new(ProcessState::Running(original_start)));
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let probe_current = Rc::clone(&current);
+        let probe_log = Rc::clone(&log);
+        let signal_current = Rc::clone(&current);
+        let signal_log = Rc::clone(&log);
+        drop(PidGuard::with_ops(
+            pid,
+            Ok(original_start),
+            Box::new(move |probed_pid| {
+                let seen = probe_current.borrow().clone();
+                probe_log
+                    .borrow_mut()
+                    .push(format!("probe {probed_pid:?} -> {seen:?}"));
+                seen
+            }),
+            Box::new(move |signaled_pid, signal, group| {
+                signal_log
+                    .borrow_mut()
+                    .push(format!("signal {signaled_pid:?} {signal:?} group={group}"));
+                if group {
+                    *signal_current.borrow_mut() = ProcessState::Running(replacement_start);
+                }
+            }),
+        ));
+    }
+    let entries = log.borrow();
+    let signals: Vec<&String> = entries
+        .iter()
+        .filter(|entry| entry.starts_with("signal"))
+        .collect();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.starts_with("probe"))
+            .count(),
+        2,
+        "cleanup must re-probe identity before the leader signal: {entries:?}"
+    );
+    assert_eq!(
+        signals.len(),
+        1,
+        "cleanup signaled the replacement leader after identity changed: {entries:?}"
+    );
+    assert!(
+        signals[0].contains("group=true"),
+        "the owned fixture must still receive the group signal first: {entries:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pid_guard_reports_indeterminate_identity_without_signaling() -> TestResult {
+    let pid = Pid::from_raw(424_242).ok_or("fake pid must be valid")?;
+    let original_start = 1_111_u64;
+    let replacement_start = 2_222_u64;
+
+    // Initial identity capture failure: never claim gone, never probe, and
+    // never signal even when the pid exists or reports absent.
+    for state in [ProcessState::Running(original_start), ProcessState::Absent] {
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        {
+            let mut guard =
+                recording_guard(pid, Err("injected capture failure".into()), [state], &log);
+            assert_eq!(
+                guard.gone_within(Duration::ZERO),
+                GoneOutcome::Indeterminate("injected capture failure".into())
+            );
+        }
+        assert!(
+            log.borrow().is_empty(),
+            "unidentified guard touched an ambiguous pid: {log:?}"
+        );
+    }
+
+    // Failed read followed by the original matching identity: the first
+    // check reports indeterminate and leaves the guard armed so the later
+    // matching token is reported as still running; an unreadable drop probe
+    // still refuses to signal.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [
+                ProcessState::Indeterminate("injected read failure".into()),
+                ProcessState::Running(original_start),
+                ProcessState::Indeterminate("injected drop read failure".into()),
+            ],
+            &log,
+        );
+        assert_eq!(
+            guard.gone_within(Duration::ZERO),
+            GoneOutcome::Indeterminate("injected read failure".into())
+        );
+        assert_eq!(guard.gone_within(Duration::ZERO), GoneOutcome::StillRunning);
+    }
+    {
+        let entries = log.borrow();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.starts_with("probe"))
+                .count(),
+            3,
+            "guard should stay armed across an unreadable read: {entries:?}"
+        );
+        assert!(
+            entries.iter().all(|entry| !entry.starts_with("signal")),
+            "guard signaled when drop probe was unreadable: {entries:?}"
+        );
+    }
+
+    // Failed read followed by a matching drop probe: because the guard was
+    // not disarmed by the unreadable read, drop positively confirms the
+    // original fixture and terminates it (group then leader).
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [
+                ProcessState::Indeterminate("injected read failure".into()),
+                ProcessState::Running(original_start),
+            ],
+            &log,
+        );
+        assert_eq!(
+            guard.gone_within(Duration::ZERO),
+            GoneOutcome::Indeterminate("injected read failure".into())
+        );
+    }
+    {
+        let entries = log.borrow();
+        let signals: Vec<&String> = entries
+            .iter()
+            .filter(|entry| entry.starts_with("signal"))
+            .collect();
+        assert_eq!(
+            signals.len(),
+            2,
+            "guard disarmed on unreadable read and leaked original fixture: {entries:?}"
+        );
+        assert!(
+            signals[0].contains("group=true"),
+            "group must be signaled first: {entries:?}"
+        );
+        assert!(
+            signals[1].contains("group=false"),
+            "leader must be signaled second: {entries:?}"
+        );
+    }
+
+    // Failed read followed by a replacement identity: stays indeterminate
+    // during the failed read and never signals the replacement on drop.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [
+                ProcessState::Indeterminate("injected read failure".into()),
+                ProcessState::Running(replacement_start),
+            ],
+            &log,
+        );
+        assert_eq!(
+            guard.gone_within(Duration::ZERO),
+            GoneOutcome::Indeterminate("injected read failure".into())
+        );
+    }
+    {
+        let entries = log.borrow();
+        assert!(
+            entries.iter().all(|entry| !entry.starts_with("signal")),
+            "guard signaled a replacement after unreadable read: {entries:?}"
+        );
+    }
+
+    // Persistent unreadable read across a bounded wait: reports
+    // indeterminate and never signals on drop.
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let mut guard = recording_guard(
+            pid,
+            Ok(original_start),
+            [ProcessState::Indeterminate("injected read failure".into())],
+            &log,
+        );
+        assert_eq!(
+            guard.gone_within(Duration::from_millis(20)),
+            GoneOutcome::Indeterminate("injected read failure".into())
+        );
+    }
+    {
+        let entries = log.borrow();
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry.starts_with("probe"))
+                .count()
+                >= 2,
+            "expected wait and drop probes for persistent unreadable read: {entries:?}"
+        );
+        assert!(
+            entries.iter().all(|entry| !entry.starts_with("signal")),
+            "guard signaled on persistent unreadable read: {entries:?}"
+        );
+    }
     Ok(())
 }
 

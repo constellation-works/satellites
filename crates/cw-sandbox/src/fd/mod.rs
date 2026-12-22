@@ -5,48 +5,98 @@
 //! every descendant that does not close the number inherits it. Identity
 //! travels on the descriptor, not on the environment or the process tree.
 
+use std::fmt;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::Arc;
 
 use crate::error::{Error, Result};
 
+#[cfg(test)]
+mod tests;
+
+/// An open object handed to a child. It is shared, and stays open for as
+/// long as anything holds it: the caller, a plan or ruleset it was given
+/// to, or the command it was attached to.
+pub type Source = Arc<dyn AsFd + Send + Sync>;
+
 /// An already-open descriptor the parent hands a child at a fixed number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Inherited {
-    /// The parent's descriptor. The caller keeps it open until the child
-    /// has been spawned; `exec` closes the parent's own copy in the child.
-    pub source: RawFd,
+    /// The parent's open object. The command it is attached to holds it, so
+    /// the child gets this object whatever the caller drops before the
+    /// spawn. `exec` closes the parent's own number in the child when it is
+    /// close-on-exec, as the standard library opens every descriptor.
+    ///
+    /// It also stays open in the parent until the command is dropped. A
+    /// parent that waits for the end of a pipe whose other end it handed to
+    /// the child drops the [`Command`] first, and every other holder of
+    /// that end.
+    pub source: Source,
     /// The number the child sees it at.
     pub target: RawFd,
+}
+
+impl fmt::Debug for Inherited {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Inherited")
+            .field("source", &self.source.as_fd())
+            .field("target", &self.target)
+            .finish()
+    }
 }
 
 /// Map `fds` into `command`'s child before `exec`.
 ///
 /// Registered as a `pre_exec` hook, so it runs after the standard streams
-/// are on 0, 1 and 2. A target that collides with one of the parent's own
-/// close-on-exec descriptors only closes it early, which `exec` would have
-/// done anyway; a caller therefore picks targets above the standard streams
-/// and keeps sources clear of them. A descriptor the caller opens for its
-/// own use in the child must sit above every target: see [`clear_of`].
+/// are on 0, 1 and 2. Every source is first copied above the highest
+/// target, so each target gets what its source named before any mapping
+/// ran, in whatever order the pairs are given. A target that collides with
+/// one of the parent's own close-on-exec descriptors closes it early, which
+/// `exec` would have done anyway; a caller therefore picks targets above the
+/// standard streams. A descriptor the caller opens for its own use in the
+/// child must sit above every target, as the Landlock ruleset's is moved to.
+/// `landlock::tcp_connect_only` takes no targets and needs no copy: call it
+/// on the command before this.
+///
+/// The hook holds every source, so each stays open in the parent until
+/// `command` is dropped.
 pub fn attach(command: &mut Command, fds: &[Inherited]) {
     if fds.is_empty() {
         return;
     }
-    let fds = fds.to_vec();
+    // Ask each source for its number before the fork: the caller's `AsFd`
+    // must not run in the child. Its handle stays in the hook beside it.
+    let held: Vec<(Source, RawFd, RawFd)> = fds
+        .iter()
+        .map(|fd| {
+            let number = fd.source.as_fd().as_raw_fd();
+            (Arc::clone(&fd.source), number, fd.target)
+        })
+        .collect();
+    let above = fds.iter().map(|inherited| inherited.target).max();
+    let above = above.map_or(0, |highest| highest.saturating_add(1));
+    // Allocated here: the child must not allocate.
+    let mut staged: Vec<RawFd> = vec![-1; held.len()];
     // SAFETY: the closure runs in the forked child before exec and issues only
-    // async-signal-safe syscalls on descriptors the parent still holds open.
+    // async-signal-safe syscalls on descriptors the closure keeps open.
     unsafe {
         command.pre_exec(move || {
-            for fd in &fds {
-                if fd.source != fd.target && libc::dup2(fd.source, fd.target) < 0 {
+            for (copy, (_, source, _)) in staged.iter_mut().zip(&held) {
+                // The copy closes on `exec`, and takes a free number, so it
+                // overwrites nothing.
+                *copy = libc::fcntl(*source, libc::F_DUPFD_CLOEXEC, above);
+                if *copy < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // `dup2` clears close-on-exec on the descriptor it creates, but
-                // a source that already is the target keeps whatever flags it
-                // had, so the flag is cleared explicitly either way.
-                if libc::fcntl(fd.target, libc::F_SETFD, 0) < 0 {
+            }
+            for (copy, (_, _, target)) in staged.iter().zip(&held) {
+                // A copy is above every target, so `dup2` always creates a
+                // new descriptor, with close-on-exec clear.
+                if libc::dup2(*copy, *target) < 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -69,7 +119,7 @@ pub fn attach(command: &mut Command, fds: &[Inherited]) {
 /// # Errors
 ///
 /// [`Error::Kernel`] when the descriptor cannot be duplicated.
-pub fn clear_of(fd: OwnedFd, fds: &[Inherited]) -> Result<OwnedFd> {
+pub(crate) fn clear_of(fd: OwnedFd, fds: &[Inherited]) -> Result<OwnedFd> {
     let Some(ceiling) = fds.iter().map(|inherited| inherited.target).max() else {
         return Ok(fd);
     };

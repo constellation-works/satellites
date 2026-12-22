@@ -114,7 +114,9 @@ def token_efficiency(rows, source_for, encode):
             counts[truth]["No value"] += 1
             continue
         value = source_for(label.path).data[span.start:span.end].decode("utf-8")
-        # Compare exactly to 2.5. Equality meets the floor.
+        # Exact ratio comparison against the 2.5 upper cutoff (not a floor):
+        # lower ratios are credential-like. This split keeps equality in
+        # "At/above" rather than the published chart classifier's <= 2.5 class.
         tokens = len(encode(value))
         counts[truth]["At/above" if 2 * len(value) >= 5 * tokens else "Below"] += 1
     return counts

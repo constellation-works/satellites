@@ -17,6 +17,13 @@
 //! - [`error`]: the typed [`Error`] all of them fail with.
 //!
 //! Everything is created owner-only (`0700` directories, `0600` files).
+//! Owner-only means the owner and the mode bits: an access control list, which
+//! the mode does not show everywhere (not on macOS, for one), is neither read
+//! nor removed.
+//!
+//! The caller provides directories above its paths that no other user can
+//! change; [`dir::private_root`] checks that once, before the paths are used.
+//! The README lists what each call judges, under "What the caller provides".
 //!
 //! Linux and macOS are supported, and so is Windows through WSL2, which is
 //! Linux. Native Windows is compile-checked only, and there:

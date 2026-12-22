@@ -8,6 +8,9 @@
     )
 )]
 
+#[cfg(all(test, unix))]
+mod tests;
+
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -31,8 +34,15 @@ pub(crate) fn sync_parent(path: &Path) -> Result<()> {
 /// and so is any failure to open the directory.
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    use rustix::fs::OFlags;
     use rustix::io::Errno;
-    let handle = std::fs::File::open(dir)?;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // `O_DIRECTORY` refuses anything else at once, so the open cannot wait on
+    // a FIFO. A link to a directory is followed.
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::DIRECTORY | OFlags::CLOEXEC).bits().cast_signed())
+        .open(dir)?;
     match handle.sync_all() {
         Ok(()) => Ok(()),
         Err(error)

@@ -54,7 +54,8 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
   output for up to 2 s before release. A pre-spawn interruption or error releases any
   acquired hold without a child to sweep or reap. When the last live run releases its
   hold, the supervisor restores its previous actions and sends the recorded signal to its
-  own process. A leader still pending after the reap wait has moved to the background
+  own process. When several arrive while runs are live, the last one is reported and sent
+  again. A leader still pending after the reap wait has moved to the background
   collector and can outlive this boundary. If the process continues and the run returns an
   interrupted outcome, the caller should treat it as failed without retrying.
 - **Every spawned child gets a final sweep attempt**, a clean exit included: `SIGKILL`
@@ -62,9 +63,10 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
   unless `ECHILD` already showed the leader was reaped elsewhere, a
   nonblocking reap. No group signal is sent after the reap. A pending leader transfers
   to the background collector, which retries collection without signalling. For a
-  returned outcome for a spawned child, `Outcome::swept` is true when the final `SIGKILL`
-  reached the group or no live members were found, and the leader was reaped. It is also
-  true when a held signal prevented spawn; it is false when cleanup could not be verified.
+  returned outcome for a spawned child, `Outcome::swept` is true when nothing but the leader
+  was left in the group (see [Limits](#limits) for how each platform tells) and the leader was
+  reaped. It is also true when a held signal prevented spawn; it is false when cleanup could
+  not be verified.
   Later collection does not change it. A drop guard attempts the same sweep and bounded
   reap on a panic or an early return.
 - **Output is never lost silently.** After the sweep attempt and bounded reap, the
@@ -85,9 +87,13 @@ environment. The crate ships no list of names.
 
 ## Limits
 
-- A descendant that calls `setsid` or daemonizes is not swept. A stopped member of
+- A descendant that leaves the group, with `setsid`, `setpgid` or by daemonizing, is not
+  swept. The crate does not see it, so it does not make `Outcome::swept` false. A leader
+  that moved itself to another group does: `swept` is then false. A stopped member of
   the group is continued during the polite stop so it can act on the pending
   `SIGTERM`. A running member can observe `SIGCONT` if it handles that signal.
+- A `pre_exec` hook of the caller's that changes the child's group or session runs after
+  the crate set the group, and undoes the isolation.
 - If the leader is still pending after the bounded reap wait, the run transfers it
   to the shared collector. That leader may be reaped after the run and signal-hold
   boundary; the collector never signals it, and its later collection cannot change
@@ -95,34 +101,62 @@ environment. The crate ships no list of names.
 - `SIGKILL`, a crash or the default action of `SIGQUIT` can end the supervising
   process before it cleans up. Ignored signals and custom handlers keep the
   caller's action.
-- Such a descendant can keep a reader (or stdin writer) thread blocked, with its pipe, after
-  the run returns, until it closes the pipe. The crate is sized for command-line tools.
+- Such a descendant can keep a reader (or stdin writer) thread, with its pipe, after the
+  run returns. A reader keeps none of what it reads by then: under `Cap::truncate` it reads
+  on and discards until the pipe closes, and under `Cap::kill` it closes the pipe at the next
+  bytes it reads. The crate is sized for command-line tools.
 - The grace after `SIGTERM` waits at most the configured duration and ends early when
   the leader exits. The run then attempts the final `SIGKILL` sweep, waits up to 2 s for
   the leader and, unless `ECHILD` already showed the leader was reaped elsewhere,
   tries a nonblocking reap; `Outcome::swept` reports whether cleanup was
   verified.
-- Before spawn, each run reserves one of 64 slots shared with late children.
-  Exhaustion returns `Error::Spawn` with `WouldBlock`. One worker serves the process
-  lifetime. Failure to start that worker prevents this and future spawns.
+- Before spawn, each run reserves one of 64 slots shared with late children, and gives it
+  up as soon as its leader is collected. Exhaustion returns `Error::Spawn` with `WouldBlock`.
+  One worker serves the process lifetime. Failure to start that worker prevents this and
+  future spawns.
 - After attempting `SIGKILL`, the guard waits up to 2 s and, unless `ECHILD`
   already showed the leader was reaped elsewhere, tries a nonblocking
   reap even after a missed exit probe. On normal return, error or unwind the worker
   retains any pending child and polls without signalling until collection or process
   exit. A stalled child keeps its slot. Unverified cleanup leaves `Outcome::swept`
   false. A missing required status returns `Error::Spawn`.
-- On macOS a group signal refused with `EPERM` after the leader exits counts
-  as swept only when a group snapshot confirms the unreaped leader was its sole member
-  and the reap succeeds. If another member appears or the probe cannot confirm membership,
-  `swept` remains false. A successful group signal can leave members alive that the
-  supervisor may not signal.
+- On macOS the run decides by the kernel's list of the group's members: `swept` is true only
+  when the exited, unreaped leader is the only one. While others remain it signals the group
+  again, within the same 2 s it waits for the leader. A member this process may not signal
+  makes `swept` false, and so does a killed member that its own parent, outside the group, has
+  not reaped. On Linux a `SIGKILL` that the group took is enough, and a successful signal can
+  leave members alive that the supervisor may not signal.
 - A deadline or grace longer than about ten years is treated as ten years.
+- The deadline and the grace are measured on a clock that does not count the time the machine
+  sleeps, on macOS and Linux: a run that spans a sleep ends that much later by the wall clock.
+- Another thread stops a run by sending this process `SIGTERM`. This works only while that
+  signal has its default action. The signal is held for the whole process, so every live run
+  in it stops its child, not only one. When the last live run ends, the signal is sent on to
+  the process, before that run returns, and the default action ends the process: this cannot
+  cancel one run and carry on.
 - Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before starting
   supervised runs. Change those actions only when no runs are live.
+- A host that takes those signals with `sigwait` or `signalfd` keeps them, and runs do
+  not see them.
+- Precondition: `SIGPIPE` is ignored, as Rust programs leave it. With the default action
+  restored, a child that stops reading its input ends the supervising process.
 - Precondition: the calling process reaps its children only through this crate: no other
   waiter, and `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`.
 - Linux and macOS only. On any other platform every run returns `Error::Unsupported`; there
   is no weaker fallback.
+
+## What it leaves to others
+
+`cw-supervise` runs one command to its end within bounds, synchronously. It deliberately
+does not offer what these do:
+
+- `process-wrap`, `command-group`: wrappers and handles the caller drives, Windows job
+  objects and async use.
+- `shared_child`: a handle another thread can use to stop one run.
+- `duct`: pipelines and redirections.
+- `tokio::process`: asynchronous I/O and streaming readers.
+- systemd or cgroup kill: containment of the whole process tree. A process group is not
+  that, as the limits above say.
 
 ## Errors
 

@@ -14,9 +14,10 @@
 )]
 
 use cw_sandbox::Error;
+use cw_sandbox::rule::WriteScope;
 use cw_sandbox::seatbelt::{
-    Network, Probe, Profile, WriteScope, deny_rule_reaches, escape, literal, probe_fresh,
-    regex_escape, subpath,
+    Network, Probe, Profile, ReadBoundary, deny_rule_reaches, escape, literal, probe, regex_escape,
+    subpath,
 };
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -85,7 +86,7 @@ fn clauses_are_written_in_the_order_they_are_called() {
          (allow file-write* (subpath \"/cw-golden/ws\"))\n\
          (deny file-write* (subpath \"/cw-golden/ws/.git\"))\n\
          (allow file-write* (subpath \"/cw-golden/ws/.git/objects\"))\n\
-         (deny file-write* (regex \"^/[Cc][Ww]-[Gg][Oo][Ll][Dd][Ee][Nn]/[Ww][Ss]/([^/]+/)*\\\\.[Ee][Nn][Vv]$\"))\n\
+         (deny file-write* (regex \"^/[Cc][Ww]-[Gg][Oo][Ll][Dd][Ee][Nn]/[Ww][Ss]/(.*/)?\\\\.[Ee][Nn][Vv]$\"))\n\
          (allow file-read* (subpath \"/cw-golden/home/.ssh\"))\n\
          (deny file-read* (subpath \"/cw-golden/home/.ssh\"))\n\
          (deny file-write-unlink (subpath \"/cw-golden/home/.ssh\"))\n"
@@ -102,9 +103,18 @@ fn a_glob_becomes_a_regex_that_ignores_case_and_a_trailing_subtree_a_subpath() {
         ("/**", "(subpath \"/\")"),
         ("/cw-1/*.md", "(regex \"^/[Cc][Ww]-1/[^/]*\\\\.[Mm][Dd]$\")"),
         ("/cw-1/?", "(regex \"^/[Cc][Ww]-1/[^/]$\")"),
-        ("/cw-1/**/x", "(regex \"^/[Cc][Ww]-1/([^/]+/)*[Xx]$\")"),
+        ("/cw-1/**/x", "(regex \"^/[Cc][Ww]-1/(.*/)?[Xx]$\")"),
         ("/cw-1/x**", "(regex \"^/[Cc][Ww]-1/[Xx].*$\")"),
-        ("/cw-1/**/*", "(regex \"^/[Cc][Ww]-1/([^/]+/)*[^/]*$\")"),
+        ("/cw-1/**/*", "(regex \"^/[Cc][Ww]-1/(.*/)?[^/]*$\")"),
+        // A trailing `/**` covers the path before it, wildcards or not.
+        (
+            "/cw-1/**/.x/**",
+            "(regex \"^/[Cc][Ww]-1/(.*/)?\\\\.[Xx](/.*)?$\")",
+        ),
+        ("/cw-1/*/x/**", "(regex \"^/[Cc][Ww]-1/[^/]*/[Xx](/.*)?$\")"),
+        ("/cw-1/x*/**", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*(/.*)?$\")"),
+        ("/cw-1/x*/**/", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*(/.*)?$\")"),
+        ("/cw-1/x*/", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*$\")"),
         (
             "/cw-1/*/(a+b)|^$\\{}[]",
             "(regex \"^/[Cc][Ww]-1/[^/]*/\\\\([Aa]\\\\+[Bb]\\\\)\\\\|\\\\^\\\\$\\\\\\\\\\\\{\\\\}\\\\[\\\\]$\")",
@@ -186,6 +196,90 @@ fn every_path_is_written_at_its_physical_location() {
     assert_eq!(
         subpath(&alias).expect("a subpath"),
         format!("(subpath \"{real}\")")
+    );
+}
+
+/// Only a rule's own text holds wildcards. A `*` or a `?` in the directory
+/// its prefix resolves to is part of that directory's name.
+#[test]
+fn a_wildcard_character_in_a_resolved_directory_name_is_itself() {
+    for name in ["a*", "a?", "**"] {
+        let (_dir, root) = root();
+        let target = root.join(name);
+        fs::create_dir(&target).expect("the directory");
+        fs::create_dir(root.join("ab")).expect("a sibling the name would match as a glob");
+        fs::write(target.join("one.key"), b"").expect("a file a glob denies");
+        symlink(&target, root.join("link")).expect("a link to the directory");
+        let link = text(&root.join("link")).to_owned();
+        let subpath = format!("(subpath \"{}\")", target.display());
+
+        let mut profile = Profile::empty();
+        profile
+            .write_rules(&rules(&[&link, &format!("{link}/**")]), None)
+            .expect("write rules");
+        profile
+            .read_denies(&[format!("!{link}/**")])
+            .expect("a read deny");
+        assert_eq!(
+            profile.text(),
+            format!(
+                "(allow file-write* {subpath})\n(allow file-write* {subpath})\n\
+                 (deny file-read* {subpath})\n(deny file-write-unlink {subpath})\n"
+            )
+        );
+
+        let mut profile = Profile::empty();
+        profile
+            .read_denies(&[format!("!{link}/*.key")])
+            .expect("a glob read deny");
+        let literal = name
+            .replace('a', "[Aa]")
+            .replace('*', "\\\\*")
+            .replace('?', "\\\\?");
+        assert!(
+            profile
+                .text()
+                .contains(&format!("/{literal}/[^/]*\\\\.[Kk][Ee][Yy]$\")")),
+            "{}",
+            profile.text()
+        );
+
+        let reaches =
+            |path: &Path| deny_rule_reaches(&format!("{link}/**"), path).expect("an absolute rule");
+        assert!(reaches(&target) && reaches(&target.join("one.key")));
+        assert!(!reaches(&root) && !reaches(&root.join("ab")));
+
+        let mut profile = Profile::empty();
+        profile
+            .pin_denied_ancestors(
+                &[],
+                &rules(&[&format!("{}/**", root.display()), &format!("!{link}/*.key")]),
+                &[],
+            )
+            .expect("pins");
+        assert_eq!(
+            profile.text(),
+            format!(
+                "(deny file-write* (literal \"{}\"))\n(deny file-write* (literal \"{}\"))\n",
+                root.display(),
+                target.display()
+            )
+        );
+    }
+}
+
+#[test]
+fn a_prefix_that_resolves_to_the_root_is_joined_with_one_slash() {
+    let mut profile = Profile::empty();
+    profile
+        .read_denies(&rules(&["!/usr/../*.x", "!/usr/../**/.x/**"]))
+        .expect("read denies");
+    assert_eq!(
+        profile.text(),
+        "(deny file-read* (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
+         (deny file-write-unlink (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
+         (deny file-read* (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n\
+         (deny file-write-unlink (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n"
     );
 }
 
@@ -305,7 +399,11 @@ fn a_relative_rule_or_path_is_refused() {
             .map(|_unlisted| ()),
         profile.mask_subpaths(&[PathBuf::from("ws")]),
         profile.mask_files(&[PathBuf::from("ws")]),
-        profile.read_boundary(&[PathBuf::from("ws")], &[], &[]),
+        profile.read_boundary(ReadBoundary {
+            denied_subpaths: &[PathBuf::from("ws")],
+            readable_subpaths: &[],
+            readable_files: &[],
+        }),
         subpath(Path::new("ws")).map(|_filter| ()),
         deny_rule_reaches("ws/**", Path::new("/ws")).map(|_reaches| ()),
     ];
@@ -389,6 +487,98 @@ fn the_writable_directories_above_a_denied_path_are_pinned() {
         ]
         .concat(),
         "an absent path and its absent parent get no pin"
+    );
+}
+
+/// The pins and the emitted regex agree on a name that holds a newline.
+#[test]
+fn what_holds_a_match_with_a_newline_in_its_name_is_pinned() {
+    let (_dir, root) = root();
+    fs::create_dir(root.join("a")).expect("a directory");
+    fs::write(root.join("a/key\n1"), b"").expect("a file the glob denies");
+    let modify = rules(&[
+        &format!("{}/**", root.display()),
+        &format!("!{}/**/key**", root.display()),
+    ]);
+
+    let mut profile = Profile::empty();
+    profile
+        .pin_denied_ancestors(&[], &modify, &[])
+        .expect("pins");
+
+    assert!(
+        profile.text().contains(&format!(
+            "(deny file-write* (literal \"{}\"))\n",
+            root.join("a").display()
+        )),
+        "{}",
+        profile.text()
+    );
+}
+
+/// The pins follow the case folding of the volume and of `rule::Glob` for
+/// letters outside ASCII too.
+#[test]
+fn what_holds_a_match_in_another_case_is_pinned() {
+    let (_dir, root) = root();
+    for name in ["a/caf\u{e9}", "b/caf\u{c9}", "c/CAF\u{c9}", "d/cafe"] {
+        let path = root.join(name);
+        fs::create_dir(path.parent().expect("a holder")).expect("a directory");
+        fs::write(path, b"").expect("a file in it");
+    }
+    let modify = rules(&[
+        &format!("{}/**", root.display()),
+        &format!("!{}/**/caf\u{e9}", root.display()),
+    ]);
+
+    let mut profile = Profile::empty();
+    profile
+        .pin_denied_ancestors(&[], &modify, &[])
+        .expect("pins");
+
+    let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
+    assert_eq!(
+        profile.text(),
+        [
+            pin(&root),
+            pin(&root.join("a")),
+            pin(&root.join("b")),
+            pin(&root.join("c")),
+        ]
+        .concat()
+    );
+}
+
+/// A trailing `/**` after a wildcard matches the path before it, so what
+/// holds that path is pinned even when nothing is beneath it.
+#[test]
+fn what_holds_an_empty_directory_or_a_file_a_subtree_glob_denies_is_pinned() {
+    let (_dir, root) = root();
+    fs::create_dir_all(root.join("a/b/.git")).expect("an empty denied directory");
+    fs::create_dir_all(root.join("c/d")).expect("a directory for the file");
+    fs::write(root.join("c/d/.git"), b"").expect("a denied file");
+    fs::write(root.join("c/.gitignore"), b"").expect("a longer name");
+    let modify = rules(&[
+        &format!("{}/**", root.display()),
+        &format!("!{}/**/.git/**", root.display()),
+    ]);
+
+    let mut profile = Profile::empty();
+    profile
+        .pin_denied_ancestors(&[], &modify, &[])
+        .expect("pins");
+
+    let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
+    assert_eq!(
+        profile.text(),
+        [
+            pin(&root),
+            pin(&root.join("a")),
+            pin(&root.join("a/b")),
+            pin(&root.join("c")),
+            pin(&root.join("c/d")),
+        ]
+        .concat()
     );
 }
 
@@ -487,7 +677,6 @@ fn loopback_repeats_the_socket_denies_written_before_it() {
     profile
         .mask_subpaths(&[PathBuf::from("/cw-golden/agent")])
         .expect("a mask");
-    profile.network(Network::Any);
     let before = profile.text().to_owned();
     profile.network(Network::Loopback);
 
@@ -541,17 +730,17 @@ fn loopback_repeats_a_socket_deny_whose_path_spans_lines_whole() {
 fn a_read_boundary_lets_resolution_through_the_denied_directories_only() {
     let mut profile = Profile::empty();
     profile
-        .read_boundary(
-            &[
+        .read_boundary(ReadBoundary {
+            denied_subpaths: &[
                 PathBuf::from("/cw-golden/state"),
                 PathBuf::from("/cw-golden/other"),
             ],
-            &[
+            readable_subpaths: &[
                 PathBuf::from("/cw-golden/state/plugins/mine"),
                 PathBuf::from("/cw-golden/elsewhere"),
             ],
-            &[PathBuf::from("/cw-golden/state/sessions/one.json")],
-        )
+            readable_files: &[PathBuf::from("/cw-golden/state/sessions/one.json")],
+        })
         .expect("a read boundary");
 
     // Each denied tree is held in place as well, but for the readable tree
@@ -586,11 +775,95 @@ fn a_deny_rule_reaches_a_path_at_or_beneath_its_literal_prefix() {
     assert!(reaches("/cw-golden/lib/Key*", "/cw-golden/lib/other"));
 }
 
+/// A glob deny at or above a scratch root pins what holds its matches there,
+/// as it does beneath a write rule.
+#[test]
+fn what_holds_a_glob_match_beneath_a_scratch_root_is_pinned() {
+    let (_dir, root) = root();
+    let scratch = root.join("scratch");
+    fs::create_dir_all(scratch.join("a/b")).expect("a nested directory");
+    fs::create_dir(scratch.join("c")).expect("a directory with no match");
+    fs::write(scratch.join("a/b/one.key"), b"").expect("the match");
+    for rule_root in [&scratch, &root] {
+        let mut profile = Profile::empty();
+        profile
+            .pin_denied_ancestors(
+                &[format!("!{}/**/*.key", rule_root.display())],
+                &[],
+                std::slice::from_ref(&scratch),
+            )
+            .expect("pins");
+        assert_eq!(
+            profile.text(),
+            format!(
+                "(deny file-write* (literal \"{0}/a\"))\n(deny file-write* (literal \"{0}/a/b\"))\n",
+                scratch.display()
+            )
+        );
+    }
+}
+
+/// A mask and a read boundary hold the directories above their paths, before
+/// their own clauses.
+#[test]
+fn a_mask_and_a_read_boundary_pin_the_directories_above_them() {
+    let (_dir, root) = root();
+    let holder = root.join("a*/b");
+    fs::create_dir_all(holder.join("tree")).expect("a directory");
+    let tree = [holder.join("tree")];
+    let mut masked = Profile::empty();
+    masked.mask_subpaths(&tree).expect("a mask");
+    let mut file = Profile::empty();
+    file.mask_files(&[holder.join("absent")]).expect("a mask");
+    let mut boundary = Profile::empty();
+    boundary
+        .read_boundary(ReadBoundary {
+            denied_subpaths: &tree,
+            readable_subpaths: &[],
+            readable_files: &[],
+        })
+        .expect("a boundary");
+
+    let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
+    let own = holder.display();
+    for (profile, clauses) in [
+        (
+            masked,
+            format!(
+                "(deny file-read* file-write* (subpath \"{own}/tree\"))\n\
+                 (deny network-outbound (remote unix-socket (subpath \"{own}/tree\")))\n"
+            ),
+        ),
+        (
+            file,
+            format!("(deny file-read* file-write* (literal \"{own}/absent\"))\n"),
+        ),
+        (
+            boundary,
+            format!(
+                "(deny file-read* (subpath \"{own}/tree\"))\n\
+                 (deny file-write-unlink (subpath \"{own}/tree\"))\n"
+            ),
+        ),
+    ] {
+        let pins = [&root, &root.join("a*"), &holder]
+            .map(|path| pin(path))
+            .concat();
+        assert!(
+            profile.text().ends_with(&format!("{pins}{clauses}")),
+            "{}",
+            profile.text()
+        );
+        assert!(!profile.text().contains(&pin(Path::new("/"))));
+        assert!(!profile.text().contains(&pin(&holder.join("tree"))));
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn off_macos_there_is_no_seatbelt_and_no_command() {
-    assert_eq!(probe_fresh(), Probe::NotMacos);
-    assert!(!probe_fresh().available());
+    assert_eq!(probe(), Probe::NotMacos);
+    assert!(!probe().available());
     let error = Profile::deny_default()
         .confine("/bin/true", [""; 0])
         .expect_err("no sandbox-exec");
@@ -600,7 +873,7 @@ fn off_macos_there_is_no_seatbelt_and_no_command() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_command_is_the_trusted_wrapper_with_the_profile_inline() {
-    assert!(!matches!(probe_fresh(), Probe::NotMacos | Probe::Absent(_)));
+    assert!(!matches!(probe(), Probe::NotMacos | Probe::Absent(_)));
     let mut profile = Profile::empty();
     profile.raw("(version 1)\n(allow default)\n");
 
@@ -620,4 +893,21 @@ fn the_command_is_the_trusted_wrapper_with_the_profile_inline() {
             "two"
         ]
     );
+}
+
+/// A character literal is one value: the parenthesis, quote or semicolon in
+/// it opens nothing, so the denies after it are still found.
+#[test]
+fn a_character_literal_does_not_hide_a_later_deny() {
+    let deny = "(deny network-outbound (remote unix-socket (subpath \"/cw-absent\")))";
+    for literal in ["#\\(", "#\\\"", "#\\;"] {
+        let mut profile = Profile::deny_default();
+        profile.raw(&format!("(define marker {literal})\n"));
+        profile
+            .mask_subpaths(&[PathBuf::from("/cw-absent")])
+            .expect("an absolute path");
+        profile.network(Network::Loopback);
+
+        assert_eq!(profile.text().matches(deny).count(), 2, "{literal}");
+    }
 }

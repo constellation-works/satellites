@@ -19,8 +19,22 @@
 #   TMPDIR           a fresh owner-only (0700, whatever the umask) directory
 #                    whose path has a space and a non-ASCII letter, so a
 #                    fixture that splits or re-encodes paths breaks;
-#   umask            0002, so a test that leaves a private root ancestor
-#                    group-writable fails here rather than on a developer host.
+#   umask            0002, whatever the caller's umask, so a fixture that
+#                    relies on the caller's mask to keep newly created
+#                    paths private gets no such stripping here beyond
+#                    the other-write bit (0002, not group-write 0020):
+#                    the created mode is the requested mode with
+#                    other-write cleared, so requested group-write
+#                    survives whenever the requested or default mode
+#                    includes it — a file requested as 0644 stays 0644
+#                    (group/other-readable, not group-writable, as
+#                    requested; 0600 under a caller 0077), a file
+#                    requested as 0664 stays 0664 and comes out
+#                    group-writable, and a directory created 0777 is
+#                    0775 here (other-write cleared, group-write kept).
+#                    The runner does not inspect modes under TMPDIR;
+#                    detecting unsafe permissions there is the suite's
+#                    or its fixture APIs' job.
 #
 # Afterwards it checks that the suite passed, no git hook marker exists, the
 # home tree is byte for byte as it was, and TMPDIR holds nothing (every temp

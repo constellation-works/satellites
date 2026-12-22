@@ -71,3 +71,24 @@ fn a_denied_prefix_is_never_passed() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn an_empty_prefix_passes_nothing_and_denies_everything() -> TestResult {
+    let snapshot = || {
+        [("KEEP", "1"), ("OTHER", "2")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    };
+
+    let mut command = Command::new("/usr/bin/env");
+    Allow::names(["KEEP"])
+        .prefix("")
+        .apply_from(&mut command, snapshot());
+    assert_eq!(child_env(command)?, ["KEEP=1"]);
+
+    let mut command = Command::new("/usr/bin/env");
+    Allow::names(["KEEP"])
+        .deny_prefix("")
+        .apply_from(&mut command, snapshot());
+    assert_eq!(child_env(command)?, [""; 0]);
+    Ok(())
+}

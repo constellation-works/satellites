@@ -8,7 +8,12 @@
 //! without following a link to anywhere else.
 
 mod create;
+mod join;
 mod physical;
+mod place;
 
+pub(crate) use create::create_private_dir;
 pub use create::create_write_root;
+pub(crate) use join::below;
 pub use physical::physical;
+pub(crate) use place::keeps_place;

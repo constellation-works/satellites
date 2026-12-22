@@ -45,19 +45,21 @@ impl Profile {
     pub fn pin_denied_ancestors(&mut self, read: &[String], modify: &[String], scratch_roots: &[PathBuf]) -> Result<Vec<PathBuf>, Error>;
     /// One `file-read*` deny per `!` rule, in order.
     pub fn read_denies(&mut self, read: &[String]) -> Result<(), Error>;
+    /// A caller that wants nothing added does not call it.
     pub fn network(&mut self, network: Network);
     pub fn mask_subpaths(&mut self, subpaths: &[PathBuf]) -> Result<(), Error>;
     pub fn mask_files(&mut self, files: &[PathBuf]) -> Result<(), Error>;
-    pub fn read_boundary(&mut self, denied_subpaths: &[PathBuf], readable_subpaths: &[PathBuf], readable_files: &[PathBuf]) -> Result<(), Error>;
+    pub fn read_boundary(&mut self, boundary: ReadBoundary<'_>) -> Result<(), Error>;
 }
-pub enum Network { None, Loopback, Any }
-pub struct WriteScope<'a> { pub root: &'a Path, pub rules: &'a [String] }
+/// Three lists of one type and opposite meanings, so each is named.
+pub struct ReadBoundary<'a> { pub denied_subpaths: &'a [PathBuf], pub readable_subpaths: &'a [PathBuf], pub readable_files: &'a [PathBuf] }
+pub enum Network { None, Loopback }
+// `WriteScope` is `cw_sandbox::rule::WriteScope`, the one Bubblewrap's rules take too.
 
 pub enum Probe { Applied, Refused(String), Absent(String), Failed(String), NotMacos }
-pub fn probe() -> &'static Probe;      // once for the process
-pub fn probe_fresh() -> Probe;
+pub fn probe() -> Probe;               // asks now
+pub fn probe_once() -> &'static Probe; // once for the process, a refusal included
 pub const WRAPPER: &str = "/usr/bin/sandbox-exec";
-pub fn wrapper() -> Result<PathBuf, Error>;
 
 // For a caller's own clauses.
 pub fn escape(value: &str) -> String;
@@ -77,9 +79,9 @@ Each is ported from Orbit unless section 6 says otherwise, and each is a line in
 2. **Physical, escaped paths.** A rule's literal part, above its first wildcard, and every path argument is resolved through its links before it is written, because the kernel compares physical paths. A `"` and a `\` are escaped (`sbpl_filter.rs:6`). The wildcard part of a rule goes into a regex with every regex metacharacter escaped and each ASCII letter as a two-letter class, since macOS resolves names without regard to case and `sandbox-exec` rejects `(?i)`.
 3. **The caller's order.** Each call appends where the profile ends. The three rule clauses are separate calls so that a caller's lines sit between them, and a read deny placed after a caller's re-allow denies (`compile.rs:326–355`).
 4. **A scoped write rule keeps its place.** A rule listed in the scope is written as given, and only if its literal part is its own physical path and lies under the scope's root (`sbpl_filter.rs:23–34`). A rule the scope does not list is resolved and granted where it physically is.
-5. **What holds a denied path is pinned.** Each existing writable entry above a path that a read or a write rule denies gets `(deny file-write* (literal ...))`. Writable means under a positive write rule, or strictly under a scratch root. For a glob deny, each existing match is found by one walk per search root that follows no link, and the writable directories between the match and the glob's anchor are pinned (`compile.rs:508–610`).
+5. **What holds a denied path is pinned.** Each existing writable entry above a path that a read or a write rule denies gets `(deny file-write* (literal ...))`. Writable means under a positive write rule, or strictly under a scratch root. For a glob deny, each existing match is found by one walk per search root that follows no link, and the writable directories between the match and the glob's anchor are pinned (`compile.rs:508–610`). The masks and the read boundary pin every existing directory above their paths.
 6. **A read-denied path stays where its deny is.** Each read deny is written with `(deny file-write-unlink ...)` on the same filter. A read-denied entry cannot be renamed, an entry inside a read-denied directory cannot be moved out of it, and the directory cannot be swapped with another, so none of it can be read under a new name. The read boundary's denied trees are held the same way, with each readable tree it re-allows left out of the deny, since that tree is readable under any name and its owner deletes and replaces files in it. New in the crate: see section 6.
-7. **No profile, no run.** The probe asks the kernel whether this process is already sandboxed, then applies a permissive profile to `/usr/bin/true` with a ten-second deadline. Only exit 71 with `sandbox_apply` in the error output is a refusal; any other failure is a failure (`probe.rs:151`). A profile that cannot be applied ends `sandbox-exec` before the program runs.
+7. **No profile, no run.** The probe asks the kernel whether this process is already sandboxed, then applies a permissive profile to `/usr/bin/true` with a ten-second deadline. Only exit 71 with `sandbox_apply` in the error output is a refusal; any other failure is a failure (`probe.rs:151`). This stderr check is a narrow `STD-02@16 §R10` waiver recorded in [4_decisions.md](../4_decisions.md#seatbelt-probe-classifies-exit-71-with-sandbox_apply-from-stderr); if the diagnostic wording changes, the probe still fails closed as `Probe::Failed` (`available() == false`). A profile that cannot be applied ends `sandbox-exec` before the program runs.
 8. **An empty environment.** The command's environment is cleared, so nothing of the caller's process reaches the child unless the caller adds it (`spawn.rs`).
 9. **Nothing half-written.** A call that returns an error appends nothing.
 
@@ -128,4 +130,4 @@ Tests named here are in `crates/cw-sandbox/tests/`: `seatbelt.rs` holds the prof
 
 ## 7. Readers and size
 
-The module keeps one value: the probe's answer, once per process. It writes no file and logs nothing. A profile is a string the caller holds; its size is one clause per rule, one per pinned directory and one or two per masked path.
+The module keeps one value: the answer of `probe_once`. It writes no file and logs nothing. A profile is a string the caller holds; its size is one clause per rule, one per pinned directory and one or two per masked path.

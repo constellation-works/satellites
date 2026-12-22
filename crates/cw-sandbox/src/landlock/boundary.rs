@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::carve;
 use super::grant::{PathGrant, dedupe};
-use crate::error::{Result, absolute};
+use crate::error::{Error, Result, absolute};
 use crate::path::{create_write_root, physical};
 use crate::rule;
 
@@ -37,8 +37,9 @@ pub struct Boundary {
     /// and each of their allowed children is granted in its own right: the
     /// ancestors themselves therefore stop being listable. Naming a file in
     /// [`Self::read`] that sits inside a denied directory grants that one
-    /// file and nothing else beside it; naming a directory there re-allows
-    /// that tree, and a [`Self::write`] root beneath it is read-write.
+    /// file and nothing else beside it. Naming a directory there re-allows
+    /// that tree subject to nested denies and [`Self::read_exclusions`].
+    /// See [`Self::write`] for when a write root keeps read access.
     pub read_denies: Vec<PathBuf>,
     /// Absolute glob rules, in the [`rule`] grammar, naming paths beneath
     /// [`Self::read`], [`Self::write`], [`Self::write_files`] or a carved
@@ -70,10 +71,18 @@ pub struct Boundary {
     /// rights: it stays writable, and neither it nor a name created inside
     /// it afterwards is readable. A root inside one of them is granted write
     /// rights only, so the write never reopens what the read restriction
-    /// withholds. The one exception is a root at or beneath a [`Self::read`]
-    /// entry that itself sits strictly inside a read deny: the boundary
-    /// already re-allowed reading that tree, so the root is read-write. A
-    /// root with no overlap is granted whole.
+    /// withholds. A [`Self::read`] entry strictly inside a deny can restore
+    /// read access to a write root at or beneath that entry. The write root
+    /// stays write-only if a deny intervenes between the entry and the root,
+    /// a deny or exclusion lies at or below the root, or an exclusion covers
+    /// the root. A read entry inside a nested deny can itself restore access
+    /// under the same conditions. [`Notice::WriteReadCarved`] reports when
+    /// read rights are withheld. A root with no overlap is granted whole.
+    ///
+    /// A write root needs a [`Scope`](super::Scope) that confines writes;
+    /// without one the child could write anywhere, and `Ruleset::new`
+    /// refuses the grant. That is after the grants are compiled, which do
+    /// not know the scope, so a missing root has been created by then.
     pub write: Vec<PathBuf>,
     /// Single files the child may modify, named one by one so the grant
     /// never reaches their parent directory. Unlike [`Self::write`], an
@@ -83,8 +92,11 @@ pub struct Boundary {
     /// otherwise hand the child a writable grant on whatever it points at.
     ///
     /// A file at or inside a read deny or read exclusion is still writable
-    /// and is not readable, unless a [`Self::read`] entry re-allows it as
-    /// described under [`Self::write`].
+    /// but remains write-only unless a [`Self::read`] entry re-allows it
+    /// under the conditions in [`Self::write`]. An intervening deny or a
+    /// covering exclusion prevents that entry from restoring read access.
+    ///
+    /// It needs a scope that confines writes, as [`Self::write`] does.
     pub write_files: Vec<PathBuf>,
 }
 
@@ -102,7 +114,10 @@ impl Boundary {
     /// `extra`, before anything is created. The errors of
     /// [`create_write_root`] for a write root, [`crate::Error::Glob`] and
     /// [`crate::Error::Unresolved`] for a read exclusion with a wildcard that
-    /// cannot be translated or whose match cannot be resolved, and
+    /// cannot be translated or whose match cannot be resolved,
+    /// [`crate::Error::Unresolved`] also for a carved extra grant that does
+    /// not resolve, before any write root is created, unless it was
+    /// found by walking a directory and is gone, and
     /// [`crate::Error::Io`] when a directory that had to be walked cannot be
     /// read.
     pub fn grants(&self, extra: Extra<'_>) -> Result<Compiled> {
@@ -125,8 +140,9 @@ impl Boundary {
             &mut notices,
         )?;
         // A read root strictly inside a read deny is the boundary re-allowing
-        // that one tree or file. A write root beneath one keeps its read;
-        // every other write root inside a restriction is write-only.
+        // that one tree or file. Keep these candidates for the carve step.
+        // An intervening deny, a covering exclusion or a restriction at or
+        // below the write root prevents a candidate from restoring read.
         let reallowed: BTreeSet<PathBuf> = self
             .read
             .iter()
@@ -137,7 +153,8 @@ impl Boundary {
                     .any(|deny| root != deny && root.starts_with(deny))
             })
             .collect();
-        let mut grants = carve::carve_out_grants(extra.carved.to_vec(), &denied, &excluded)?;
+        let carved = resolve_carved(extra.carved)?;
+        let mut grants = carve::carve_out_grants(carved, &denied, &excluded, &reallowed)?;
         grants.extend(extra.uncarved.iter().cloned());
         for root in &self.read {
             let Some(path) = existing_canonical(root) else {
@@ -215,7 +232,9 @@ impl Boundary {
 pub struct Extra<'a> {
     /// Grants narrowed by the boundary's read restrictions before they are
     /// added, like the boundary's own roots: the runtime and tool state a
-    /// child needs, for example.
+    /// child needs, for example. Each is compiled at its physical path and
+    /// must exist: an absent one is refused, unless it was found by walking
+    /// a directory; such a grant then grants nothing.
     pub carved: &'a [PathGrant],
     /// Grants added as they are, after the carved ones. A grant here can
     /// reach a restricted path, so it belongs to paths the caller knows hold
@@ -225,6 +244,7 @@ pub struct Extra<'a> {
 
 /// A boundary compiled into grants.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Compiled {
     /// The rules for the ruleset, in order, without repeats.
     pub grants: Vec<PathGrant>,
@@ -333,6 +353,30 @@ fn read_exclusion_paths<'a>(
     // The notice names each rule as the caller wrote it.
     notices.push(Notice::ExclusionsHeldAtCompile { rules: asked });
     Ok(excluded)
+}
+
+/// Each carved grant at its physical path, since carving compares paths. One
+/// the caller named must resolve; an enumerated one that has vanished grants
+/// nothing.
+fn resolve_carved(grants: &[PathGrant]) -> Result<Vec<PathGrant>> {
+    let mut resolved = Vec::with_capacity(grants.len());
+    for grant in grants {
+        match grant.path.canonicalize() {
+            Ok(path) => resolved.push(PathGrant {
+                path,
+                ..grant.clone()
+            }),
+            Err(error) if grant.allow_vanished && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(Error::Unresolved {
+                    what: "carved grant",
+                    path: grant.path.clone(),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 /// A read root that is absent grants nothing, and creating it would be a

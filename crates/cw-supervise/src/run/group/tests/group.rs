@@ -13,8 +13,9 @@ use crate::run::group::{Group, Reservation};
 use crate::{Error, Run};
 
 thread_local! {
-    // Reserve the first two slots for the capacity test, including its Run calls.
-    pub(in crate::run::group) static RANGE: Cell<(usize, usize)> = const { Cell::new((2, 64)) };
+    // The first three slots belong to the tests that count places: two to the
+    // capacity test, including its Run calls, and one to the release test.
+    pub(in crate::run::group) static RANGE: Cell<(usize, usize)> = const { Cell::new((3, 64)) };
 }
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -27,10 +28,58 @@ const TRUE: &str = "/usr/bin/true";
 fn a_refused_group_signal_with_a_live_descendant_is_unswept() -> io::Result<()> {
     let mut group = fixture("/bin/sh", &["-c", "/bin/sleep 30 & exit 0"])?;
     assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    group.refuse_kill = true;
 
-    // Inject only the refusal. Probe the actual group while the leader
-    // is still unreaped. The guard can signal the group on drop.
-    assert!(!group.sweep_succeeded(Err(Errno::PERM), true));
+    let until = Instant::now() + Duration::from_millis(100);
+    assert!(!group.group_cleared(Err(Errno::PERM), true, until));
+
+    // The guard ends the descendant on drop.
+    group.refuse_kill = false;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_member_no_signal_has_reached_is_ended_before_swept() -> io::Result<()> {
+    let mut group = fixture("/bin/sh", &["-c", "/bin/sleep 30 & exit 0"])?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+
+    assert!(group.group_cleared(Ok(()), true, Instant::now() + LIMIT));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_leader_still_exiting_at_the_signal_is_waited_for() -> io::Result<()> {
+    // Still running when the check starts, and gone soon after.
+    let mut group = fixture("/bin/sleep", &["0.3"])?;
+
+    assert!(group.group_cleared(Err(Errno::PERM), false, Instant::now() + LIMIT));
+    Ok(())
+}
+
+#[test]
+fn a_stopped_leader_has_not_exited() -> io::Result<()> {
+    let mut group = fixture("/bin/sh", &["-c", "kill -STOP $$; exit 0"])?;
+    let leader = pid(&group)?;
+    await_stop(leader)?;
+
+    assert!(!group.leader_exited());
+
+    assert_eq!(group.signal(Signal::KILL), Ok(()));
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    Ok(())
+}
+
+fn await_stop(pid: Pid) -> io::Result<()> {
+    let until = Instant::now() + LIMIT;
+    let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    while waitid(WaitId::Pid(pid), options)?.is_none() {
+        if Instant::now() >= until {
+            return Err(io::Error::other("the leader did not stop"));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     Ok(())
 }
 
@@ -79,6 +128,20 @@ fn missed_exit_still_collects_waitable_leader() -> io::Result<()> {
     assert!(
         matches!(result.and_then(|reaped| reaped.status), Some(Ok(status)) if status.success())
     );
+    Ok(())
+}
+
+#[test]
+fn a_collected_leader_frees_its_place_while_the_group_is_held() -> io::Result<()> {
+    RANGE.set((2, 3));
+    let mut group = fixture(TRUE, &[])?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    assert!(group.reap().is_some_and(|result| result.swept));
+
+    // The guard still exists, as it does while a run drains its output.
+    let next = Reservation::new();
+    assert!(next.is_ok(), "the one place is still taken");
+    drop(group);
     Ok(())
 }
 

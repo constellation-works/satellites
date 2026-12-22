@@ -1,4 +1,4 @@
-//! Signal operations only for the isolated integration-test helper.
+//! Signal operations for the signal unit and integration test helpers.
 
 use rustix::process::Signal;
 use std::io;
@@ -10,10 +10,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::action;
+use crate::signal::action;
 
 /// Restores the calling thread's signal mask on drop.
-pub(super) struct MaskRestore {
+pub(crate) struct MaskRestore {
     previous: libc::sigset_t,
 }
 
@@ -40,7 +40,8 @@ struct ActionRestore {
 impl Drop for ActionRestore {
     fn drop(&mut self) {
         if let Some(previous) = self.previous {
-            let _ = action::change(self.signal, Some(&previous));
+            // SAFETY: the action libc returned when the fixture replaced it.
+            let _ = unsafe { action::replace(self.signal, &previous) };
         }
     }
 }
@@ -68,13 +69,14 @@ struct WaitTimer {
 impl WaitTimer {
     fn start(wake_signal: Signal, timeout: Duration) -> io::Result<Self> {
         let mask_restore = block_for_spawn(wake_signal)?;
-        let current = action::change(wake_signal, None)?;
+        let current = action::query(wake_signal)?;
         let previous = if current.sa_sigaction == libc::SIG_IGN {
             let mut default = current;
             default.sa_sigaction = libc::SIG_DFL;
             default.sa_flags = libc::SA_RESTART;
             action::empty_mask(&mut default.sa_mask)?;
-            Some(action::change(wake_signal, Some(&default))?)
+            // SAFETY: the action is `SIG_DFL` and runs no handler.
+            Some(unsafe { action::replace(wake_signal, &default) }?)
         } else {
             None
         };
@@ -153,24 +155,29 @@ impl Drop for WaitTimer {
     }
 }
 
-pub(super) fn set(signal: Signal, handler: libc::sighandler_t) -> io::Result<()> {
-    let mut new = action::change(signal, None)?;
+/// Callers pass `SIG_DFL`, `SIG_IGN` or a handler that only stores to an
+/// atomic.
+pub(crate) fn set(signal: Signal, handler: libc::sighandler_t) -> io::Result<()> {
+    let mut new = action::query(signal)?;
     new.sa_sigaction = handler;
     new.sa_flags = libc::SA_RESTART;
     action::empty_mask(&mut new.sa_mask)?;
     add(&mut new.sa_mask, Signal::USR1)?;
-    action::change(signal, Some(&new))?;
+    // SAFETY: the handler is one of those this function's callers may pass.
+    unsafe { action::replace(signal, &new) }?;
     Ok(())
 }
 
-pub(super) fn snapshot(signal: Signal) -> io::Result<(libc::sighandler_t, libc::c_int, bool)> {
-    let current = action::change(signal, None)?;
+#[allow(dead_code, reason = "used by the signal integration test target")]
+pub(crate) fn snapshot(signal: Signal) -> io::Result<(libc::sighandler_t, libc::c_int, bool)> {
+    let current = action::query(signal)?;
     // SAFETY: the mask is initialized by sigaction and SIGUSR1 is valid.
     let contains = unsafe { libc::sigismember(ptr::from_ref(&current.sa_mask), libc::SIGUSR1) };
     Ok((current.sa_sigaction, current.sa_flags, contains == 1))
 }
 
-pub(super) fn raise(signal: Signal) -> io::Result<()> {
+#[allow(dead_code, reason = "used by the signal integration test target")]
+pub(crate) fn raise(signal: Signal) -> io::Result<()> {
     // SAFETY: this sends a valid signal to the isolated helper's own thread.
     if unsafe { libc::raise(signal.as_raw()) } == 0 {
         Ok(())
@@ -179,26 +186,29 @@ pub(super) fn raise(signal: Signal) -> io::Result<()> {
     }
 }
 
-pub(super) fn block_term() -> io::Result<()> {
+#[allow(dead_code, reason = "used by the signal integration test target")]
+pub(crate) fn block_term() -> io::Result<()> {
     block(Signal::TERM)
 }
 
-pub(super) fn block(signal: Signal) -> io::Result<()> {
+pub(crate) fn block(signal: Signal) -> io::Result<()> {
     let _ = change_mask(libc::SIG_BLOCK, signal)?;
     Ok(())
 }
 
-pub(super) fn unblock(signal: Signal) -> io::Result<()> {
+#[allow(dead_code, reason = "used by the signal integration test target")]
+pub(crate) fn unblock(signal: Signal) -> io::Result<()> {
     let _ = change_mask(libc::SIG_UNBLOCK, signal)?;
     Ok(())
 }
 
-pub(super) fn block_for_spawn(signal: Signal) -> io::Result<MaskRestore> {
+pub(crate) fn block_for_spawn(signal: Signal) -> io::Result<MaskRestore> {
     let previous = change_mask(libc::SIG_BLOCK, signal)?;
     Ok(MaskRestore { previous })
 }
 
-pub(super) fn is_blocked(signal: Signal) -> io::Result<bool> {
+#[allow(dead_code, reason = "used by the signal integration test target")]
+pub(crate) fn is_blocked(signal: Signal) -> io::Result<bool> {
     let mut current = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: `current` is writable storage for one libc signal set.
     let error =
@@ -212,7 +222,7 @@ pub(super) fn is_blocked(signal: Signal) -> io::Result<bool> {
     Ok(unsafe { libc::sigismember(ptr::from_ref(&current), signal.as_raw()) } == 1)
 }
 
-pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
+pub(crate) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
     let mask = single_set(signal)?;
     #[cfg(target_os = "linux")]
     {
@@ -290,7 +300,8 @@ pub(super) fn wait_for(signal: Signal, timeout: Duration) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn thread_count() -> io::Result<usize> {
+#[allow(dead_code, reason = "used by the macOS signal integration test target")]
+pub(crate) fn thread_count() -> io::Result<usize> {
     let mut info = MaybeUninit::<libc::proc_taskinfo>::zeroed();
     let Ok(size) = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()) else {
         return Err(io::Error::other("proc_taskinfo size overflow"));
@@ -342,7 +353,7 @@ fn change_mask(how: libc::c_int, signal: Signal) -> io::Result<libc::sigset_t> {
 }
 
 fn single_set(signal: Signal) -> io::Result<libc::sigset_t> {
-    let mut mask = action::change(signal, None)?.sa_mask;
+    let mut mask = action::query(signal)?.sa_mask;
     action::empty_mask(&mut mask)?;
     add(&mut mask, signal)?;
     Ok(mask)

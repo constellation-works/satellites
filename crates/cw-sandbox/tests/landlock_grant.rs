@@ -58,7 +58,10 @@ fn has_no_granted_ancestor(compiled: &Compiled, path: &Path) -> bool {
 
 #[test]
 fn a_scope_is_refused_below_the_abi_each_right_needs() {
-    let reads = Scope::default();
+    let reads = Scope {
+        confine_writes: false,
+        deny_tcp: false,
+    };
     let writes = Scope {
         confine_writes: true,
         deny_tcp: false,
@@ -207,33 +210,6 @@ fn a_read_deny_on_an_absent_path_holds_for_a_name_created_later() {
         &compiled.grants,
         &root.join("state/public/readme")
     ));
-}
-
-/// A grant found by walking a directory may vanish before the ruleset opens
-/// it; a path the boundary names itself may not.
-#[test]
-fn grants_found_by_walking_are_marked_and_named_ones_are_not() {
-    let (_temp, root) = root();
-    write(&root.join("keep/file"), "KEEP");
-    write(&root.join("secrets/key"), "SECRET");
-
-    let carved = compile(&Boundary {
-        read: vec![root.clone()],
-        read_denies: vec![root.join("secrets")],
-        ..Boundary::default()
-    });
-    let sibling = carved
-        .grants
-        .iter()
-        .find(|grant| grant.path == root.join("keep"))
-        .expect("the walk grants the sibling it found");
-    assert!(sibling.allow_vanished, "{sibling:?}");
-
-    let whole = compile(&Boundary {
-        read: vec![root.join("keep")],
-        ..Boundary::default()
-    });
-    assert!(whole.grants.iter().all(|grant| !grant.allow_vanished));
 }
 
 /// A read exclusion keeps its directory listable, unlike a read deny.
@@ -551,26 +527,42 @@ fn a_carved_extra_grant_inside_a_restriction_is_dropped() {
     assert!(compiled.grants.is_empty(), "{:?}", compiled.grants);
 }
 
-/// Repeats collapse, and the named spelling wins: a named target must not be
-/// softened into one that may vanish silently.
 #[test]
-fn a_repeated_grant_is_kept_once_and_stays_required_if_any_spelling_named_it() {
+fn a_carved_extra_write_grant_beneath_a_reallowed_read_root_stays_read_write() {
     let (_temp, root) = root();
-    write(&root.join("file"), "F");
-    let named = PathGrant::read_file(root.join("file"));
+    let plugins = root.join("plugins");
+    let own = plugins.join("mine");
+    let own_state = own.join("state");
+    let own_file = own_state.join("db");
+    let other = plugins.join("other");
+    let other_file = other.join("db");
+    write(&own_file, "MINE");
+    write(&other_file, "OTHER");
 
-    let compiled = Boundary::default()
-        .grants(Extra {
-            carved: &[],
-            uncarved: &[
-                named.clone().enumerated(),
-                named.clone(),
-                named.clone().enumerated(),
-            ],
-        })
-        .expect("compile");
+    let compiled = Boundary {
+        read: vec![own],
+        read_denies: vec![plugins],
+        ..Boundary::default()
+    }
+    .grants(Extra {
+        carved: &[
+            PathGrant::write_tree(own_state.clone()),
+            PathGrant::write_file(own_file.clone()),
+            PathGrant::write_tree(other.clone()),
+            PathGrant::write_file(other_file.clone()),
+        ],
+        uncarved: &[],
+    })
+    .expect("compile");
 
-    assert_eq!(compiled.grants, [named]);
+    assert_eq!(grant_of(&compiled, &own_state), Some(Grant::WriteTree));
+    assert_eq!(grant_of(&compiled, &own_file), Some(Grant::WriteFile));
+    assert_eq!(grant_of(&compiled, &other), Some(Grant::WriteOnlyTree));
+    assert_eq!(grant_of(&compiled, &other_file), Some(Grant::WriteOnlyFile));
+    assert!(grants_read(&compiled.grants, &own_file));
+    assert!(writes(&compiled, &own_file));
+    assert!(!grants_read(&compiled.grants, &other_file));
+    assert!(writes(&compiled, &other_file));
 }
 
 #[test]
@@ -669,6 +661,197 @@ fn a_write_root_beneath_a_reallowed_read_root_is_read_write() {
 }
 
 #[test]
+fn a_carved_extra_write_grant_inside_a_nested_read_deny_is_write_only() {
+    let (_temp, root) = root();
+    let plugins = root.join("plugins");
+    let mine = plugins.join("mine");
+    let secret = mine.join("secret");
+    let inner = secret.join("inner");
+    let key = inner.join("key");
+    let secret_file = secret.join("direct");
+    let ok_dir = mine.join("ok");
+    let ok_file = ok_dir.join("note");
+    write(&key, "SECRET");
+    write(&secret_file, "DIRECT");
+    write(&ok_file, "OK");
+
+    let compiled = Boundary {
+        read: vec![mine],
+        read_denies: vec![plugins, secret.clone()],
+        ..Boundary::default()
+    }
+    .grants(Extra {
+        carved: &[
+            PathGrant::write_tree(secret.clone()),
+            PathGrant::write_tree(inner.clone()),
+            PathGrant::write_file(key.clone()),
+            PathGrant::write_file(secret_file.clone()),
+            PathGrant::write_tree(ok_dir.clone()),
+            PathGrant::write_file(ok_file.clone()),
+        ],
+        uncarved: &[],
+    })
+    .expect("compile");
+
+    assert_eq!(grant_of(&compiled, &secret), Some(Grant::WriteOnlyTree));
+    assert_eq!(grant_of(&compiled, &inner), Some(Grant::WriteOnlyTree));
+    assert_eq!(grant_of(&compiled, &key), Some(Grant::WriteOnlyFile));
+    assert_eq!(
+        grant_of(&compiled, &secret_file),
+        Some(Grant::WriteOnlyFile)
+    );
+    assert_eq!(grant_of(&compiled, &ok_dir), Some(Grant::WriteTree));
+    assert_eq!(grant_of(&compiled, &ok_file), Some(Grant::WriteFile));
+    assert!(!grants_read(&compiled.grants, &key));
+    assert!(!grants_read(&compiled.grants, &secret_file));
+    assert!(!grants_read(
+        &compiled.grants,
+        &secret.join("created-later")
+    ));
+    assert!(!grants_read(&compiled.grants, &inner.join("created-later")));
+    assert!(writes(&compiled, &key));
+    assert!(writes(&compiled, &secret_file));
+    assert!(writes(&compiled, &inner.join("created-later")));
+    assert!(grants_read(&compiled.grants, &ok_file));
+    assert!(writes(&compiled, &ok_file));
+    assert!(compiled.notices.is_empty(), "{:?}", compiled.notices);
+}
+
+#[test]
+fn a_write_root_inside_a_nested_read_deny_is_write_only_and_reports_a_notice() {
+    let (_temp, root) = root();
+    let plugins = root.join("plugins");
+    let mine = plugins.join("mine");
+    let secret = mine.join("secret");
+    let inner = secret.join("inner");
+    let key = inner.join("key");
+    let ok_file = mine.join("ok.txt");
+    write(&key, "SECRET");
+    write(&ok_file, "OK");
+
+    let compiled = compile(&Boundary {
+        read: vec![mine],
+        read_denies: vec![plugins, secret],
+        write: vec![inner.clone()],
+        ..Boundary::default()
+    });
+
+    assert_eq!(grant_of(&compiled, &inner), Some(Grant::WriteOnlyTree));
+    assert!(!grants_read(&compiled.grants, &key));
+    assert!(!grants_read(&compiled.grants, &inner.join("created-later")));
+    assert!(writes(&compiled, &key));
+    assert!(writes(&compiled, &inner.join("created-later")));
+    assert!(grants_read(&compiled.grants, &ok_file));
+    assert_eq!(compiled.notices, [Notice::WriteReadCarved { path: inner }]);
+}
+
+#[test]
+fn a_write_grant_inside_a_nested_read_exclusion_is_write_only() {
+    let (_temp, root) = root();
+    let plugins = root.join("plugins");
+    let mine = plugins.join("mine");
+    let secret = mine.join("secret");
+    let inner = secret.join("inner");
+    let key = inner.join("key");
+    let ok_dir = mine.join("ok");
+    let ok_file = ok_dir.join("note");
+    write(&key, "SECRET");
+    write(&ok_file, "OK");
+
+    let carved = Boundary {
+        read: vec![mine.clone()],
+        read_denies: vec![plugins.clone()],
+        read_exclusions: vec![format!("{}/**", secret.display())],
+        ..Boundary::default()
+    }
+    .grants(Extra {
+        carved: &[
+            PathGrant::write_tree(inner.clone()),
+            PathGrant::write_file(key.clone()),
+            PathGrant::write_tree(ok_dir.clone()),
+            PathGrant::write_file(ok_file.clone()),
+        ],
+        uncarved: &[],
+    })
+    .expect("compile");
+
+    assert_eq!(grant_of(&carved, &inner), Some(Grant::WriteOnlyTree));
+    assert_eq!(grant_of(&carved, &key), Some(Grant::WriteOnlyFile));
+    assert_eq!(grant_of(&carved, &ok_dir), Some(Grant::WriteTree));
+    assert_eq!(grant_of(&carved, &ok_file), Some(Grant::WriteFile));
+    assert!(!grants_read(&carved.grants, &key));
+    assert!(writes(&carved, &key));
+    assert!(grants_read(&carved.grants, &ok_file));
+    assert!(carved.notices.is_empty(), "{:?}", carved.notices);
+
+    let boundary_write = compile(&Boundary {
+        read: vec![mine.clone()],
+        read_denies: vec![plugins.clone()],
+        read_exclusions: vec![format!("{}/**", secret.display())],
+        write: vec![inner.clone()],
+        ..Boundary::default()
+    });
+
+    assert_eq!(
+        grant_of(&boundary_write, &inner),
+        Some(Grant::WriteOnlyTree)
+    );
+    assert!(!grants_read(&boundary_write.grants, &key));
+    assert!(writes(&boundary_write, &key));
+    assert!(grants_read(&boundary_write.grants, &ok_file));
+    assert_eq!(
+        boundary_write.notices,
+        [Notice::WriteReadCarved { path: inner }]
+    );
+
+    let excluded_root = compile(&Boundary {
+        read: vec![mine],
+        read_denies: vec![plugins.clone()],
+        read_exclusions: vec![format!("{}/**", plugins.display())],
+        write: vec![ok_dir.clone()],
+        ..Boundary::default()
+    });
+
+    assert_eq!(
+        grant_of(&excluded_root, &ok_dir),
+        Some(Grant::WriteOnlyTree)
+    );
+    assert!(!grants_read(&excluded_root.grants, &ok_file));
+    assert!(writes(&excluded_root, &ok_file));
+    assert_eq!(
+        excluded_root.notices,
+        [Notice::WriteReadCarved { path: ok_dir }]
+    );
+}
+
+#[test]
+fn a_write_root_inside_a_reallowed_read_root_beneath_a_nested_deny_stays_read_write() {
+    let (_temp, root) = root();
+    let plugins = root.join("plugins");
+    let mine = plugins.join("mine");
+    let secret = mine.join("secret");
+    let leaf = secret.join("ok");
+    let leaf_state = leaf.join("state");
+    let leaf_file = leaf_state.join("db");
+    let hidden_key = secret.join("hidden/key");
+    write(&leaf_file, "OK");
+    write(&hidden_key, "SECRET");
+
+    let compiled = compile(&Boundary {
+        read: vec![mine, leaf],
+        read_denies: vec![plugins, secret],
+        write: vec![leaf_state.clone()],
+        ..Boundary::default()
+    });
+
+    assert_eq!(grant_of(&compiled, &leaf_state), Some(Grant::WriteTree));
+    assert!(grants_read(&compiled.grants, &leaf_file));
+    assert!(writes(&compiled, &leaf_file));
+    assert!(!grants_read(&compiled.grants, &hidden_key));
+    assert!(compiled.notices.is_empty(), "{:?}", compiled.notices);
+}
+
+#[test]
 fn a_write_file_is_granted_only_when_it_is_a_regular_file_under_that_name() {
     let (_temp, root) = root();
     let real = root.join("db.sqlite");
@@ -753,18 +936,47 @@ fn a_link_inside_a_carved_root_is_granted_at_its_target_only_when_it_stays_insid
 }
 
 #[test]
-fn carve_out_leaves_the_holding_directory_list_only() {
+fn carve_out_resolves_its_root_and_denied_paths_itself() {
     let (_temp, root) = root();
-    write(&root.join("config/hosts.yml"), "TOKEN");
-    write(&root.join("config/settings.yml"), "PLAIN");
-    let denied = BTreeSet::from([root.join("config/hosts.yml")]);
+    write(&root.join("tree/secret/key"), "TOKEN");
+    write(&root.join("tree/plain"), "PLAIN");
+    symlink(root.join("tree"), root.join("link")).expect("a link to the tree");
+    let denied = BTreeSet::from([
+        root.join("link/secret/key"),
+        root.join("link/secret/not-there-yet"),
+    ]);
 
-    let grants = carve_out(&root, &denied).expect("carve");
+    let grants = carve_out(&root.join("link"), &denied).expect("carve");
 
-    assert!(!grants_read(&grants, &root.join("config/hosts.yml")));
-    assert!(grants_read(&grants, &root.join("config/settings.yml")));
-    assert!(grants.contains(&PathGrant::list_only(root.clone())));
-    assert!(grants.contains(&PathGrant::list_only(root.join("config")).enumerated()));
+    assert!(!grants_read(&grants, &root.join("tree/secret/key")));
+    assert!(!grants_read(
+        &grants,
+        &root.join("tree/secret/not-there-yet")
+    ));
+    assert!(grants_read(&grants, &root.join("tree/plain")));
+    assert!(grants.contains(&PathGrant::list_only(root.join("tree"))));
+}
+
+#[test]
+fn carve_out_refuses_a_root_that_does_not_resolve_and_a_relative_path() {
+    let (_temp, root) = root();
+    let absent = root.join("absent");
+
+    let unresolved = carve_out(&absent, &BTreeSet::new());
+    assert!(
+        matches!(&unresolved, Err(Error::Unresolved { path, .. }) if *path == absent),
+        "{unresolved:?}"
+    );
+    let relative = BTreeSet::from([PathBuf::from("private")]);
+    for refused in [
+        carve_out(Path::new("tree"), &BTreeSet::new()),
+        carve_out(&root, &relative),
+    ] {
+        assert!(
+            matches!(refused, Err(Error::Relative { .. })),
+            "{refused:?}"
+        );
+    }
 }
 
 /// A relative deny or exclusion matches no physical path, so it would be

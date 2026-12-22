@@ -236,14 +236,15 @@ wire/
 ## `cw-sandbox` — process confinement
 
 Owns the compilation of a confinement and its attachment to a command: path
-rules, inherited descriptors, Linux Landlock and macOS Seatbelt. It does not
-run the child. It also owns the broker: the socket a host serves its confined
+rules, inherited descriptors, Linux Landlock, Linux Bubblewrap and macOS
+Seatbelt. It does not run the child. It also owns the broker: the socket a host serves its confined
 child on, and the check of who is calling. May import `cw-base`, `cw-fs` and
 `cw-supervise`; it uses `cw-supervise` for one thing, the bounded trial run of
-the Seatbelt probe.
+the Seatbelt and Bubblewrap probes.
 
 ```
 broker/
+bwrap/
 error/
 fd/
 landlock/
@@ -254,6 +255,7 @@ seatbelt/
 ```
 
 - `broker/` — a per-run socket directory, the bounded listener, peer authentication against the sandbox the caller spawned, and the client's one exchange. Owns the socket-credential calls in `broker/peer.rs` and carries opaque bytes: a request's meaning is the caller's.
+- `bwrap/` — the Bubblewrap plan: the read-only host start and the empty root, the mounts a rule list compiles to, narrow write grants and their paths on disk, the mask and hide clauses with the mount table reader, descriptor binds, the trusted wrapper and the probe. Owns the `open`, `fstat` and `pre_exec` calls in `bwrap/descriptor.rs` and the identity drop in `bwrap/probe/linux.rs`, Linux only. Writes no mount of a caller's policy: caches, credential paths and runtime tables arrive as arguments or through `Plan::raw`.
 - `error/` — why a confinement could not be compiled or applied, with its error kinds.
 - `fd/` — handing a child chosen descriptors at fixed numbers. Owns the `pre_exec` hook that maps them.
 - `landlock/` — the ABI check, grants, the carve-out that makes a deny from allows, the boundary and the ruleset. Owns the Landlock syscalls in `landlock/ruleset.rs`, Linux only.

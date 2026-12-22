@@ -5,8 +5,8 @@ Confine a child process. The crate compiles a confinement and attaches it to a
 own runner. It reads no environment variable and ships no list of system paths:
 every root arrives as an argument.
 
-This release holds the path rules, the descriptor hand-off, Linux Landlock, macOS
-Seatbelt and the call broker. Bubblewrap follows, by the plan in the
+It holds the path rules, the descriptor hand-off, Linux Landlock, Linux
+Bubblewrap, macOS Seatbelt and the call broker, by the plan in the
 [design](../../docs/design/process-sandbox/1_overview.md).
 
 ```rust,no_run
@@ -16,7 +16,7 @@ Seatbelt and the call broker. Bubblewrap follows, by the plan in the
 #     state: std::path::PathBuf,
 #     runtime: &[cw_sandbox::landlock::PathGrant],
 #     command: &mut std::process::Command,
-# ) -> Result<cw_sandbox::landlock::Guard, cw_sandbox::Error> {
+# ) -> Result<(), cw_sandbox::Error> {
 use cw_sandbox::landlock::{self, Boundary, Extra, Ruleset, Scope};
 
 // 1. Check the rights against the kernel before anything is created.
@@ -33,9 +33,9 @@ let compiled = Boundary {
 .grants(Extra { carved: runtime, uncarved: &[] })?;
 
 // 3. Build the ruleset in the parent and attach it to the command.
-let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
-// Spawn the command, then drop the guard.
-# Ok(guard)
+//    The command holds the ruleset; spawn it when it is ready.
+Ruleset::new(&compiled.grants, scope)?.confine(command)?;
+# Ok(())
 # }
 ```
 
@@ -43,11 +43,11 @@ let guard = Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 |---|---|---|
 | `rule` | any | `Glob`, the path glob grammar; `List`, an ordered rule list where the last match wins; `expand` and `expand_each`, the existing paths rules match |
 | `path` | Unix | `physical`, where a path that need not exist physically lies; `create_write_root`, which creates a directory there |
-| `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `clear_of`, which moves a descriptor above them |
-| `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset`, `Guard` and `tcp_connect_only` |
-| `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `WriteScope`; `probe`, `probe_fresh` and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
-| `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
-| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
+| `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `Source`, a shared open object, for these and for a mount by descriptor |
+| `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
+| `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `ReadBoundary`; `probe`, `probe_once` (asked once and remembered) and `Probe`, whether a child can be confined here; `WRAPPER`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
+| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Network`, `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `WRAPPER`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `PathKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
+| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Request`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
 ## Seatbelt
 
@@ -57,7 +57,8 @@ clauses is the policy. `Profile` appends each clause where the profile now ends 
 moves nothing, and a caller writes its own lines between them with `raw`.
 
 ```rust,no_run
-# use cw_sandbox::seatbelt::{self, Network, Profile, WriteScope};
+# use cw_sandbox::rule::WriteScope;
+# use cw_sandbox::seatbelt::{self, Network, Profile};
 # fn confine(
 #     read: &[String],
 #     modify: &[String],
@@ -92,8 +93,74 @@ let command = profile.confine("/usr/bin/env", ["true"])?;
 
 A rule is an absolute path glob, and one with a leading `!` denies. A rule with no
 wildcard, or with one trailing `/**`, becomes `(subpath ...)`; any other becomes a
-regex over the whole path that ignores the case of ASCII letters. `mask_subpaths`,
-`mask_files` and `read_boundary` take paths, not rules.
+regex over the whole path that ignores the case of ASCII letters. Either way a
+trailing `/**` covers the path before it and everything beneath. Only the rule's own
+`*` and `?` are wildcards: one in the name of a directory that a link in the rule
+resolves to is a character. `mask_subpaths`, `mask_files` and `read_boundary` take
+paths, not rules.
+
+## Bubblewrap
+
+On Linux a child is confined by a mount namespace that `bwrap` builds from an
+ordered list of options. A later mount covers an earlier one, so the order of the
+options is the policy. `Plan` appends each clause where the plan now ends, and a
+caller writes its own options between them with `raw`.
+
+```rust,no_run
+# #[cfg(unix)]
+# fn confine(
+#     modify: &[String],
+#     cache: &str,
+#     hidden: &[std::path::PathBuf],
+#     workspace: &std::path::Path,
+# ) -> Result<std::process::Command, cw_sandbox::Error> {
+use cw_sandbox::bwrap::{Mounts, Plan, Rules, Unmountable, Wrapper};
+
+// 1. One walk of the filesystem for what the rules mount.
+let rules = Rules::expand(modify, None)?;
+
+// 2. The host read-only, with its own /tmp, /dev and /proc.
+let mut plan = Plan::host_readonly(Wrapper::Host)?;
+plan.git_metadata(workspace)?;
+plan.restore_scratch(&rules)?;
+// 3. The next clause counts this earlier writable bind when applying denies.
+plan.raw(["--bind", cache, cache]);
+// 4. The writable binds, then each deny and narrow re-allow in rule order.
+//    What could not be mounted comes back.
+let unmounted = plan.rules(&rules, Unmountable::Refuse)?;
+# drop(unmounted);
+// 5. What must stay hidden, last, so no earlier mount shows it again. A
+//    path that is not there to hide comes back.
+let absent = plan.hide(hidden, &Mounts::host()?)?;
+# drop(absent);
+plan.chdir(workspace)?;
+
+// 6. `bwrap <options> -- <program>`, with an empty environment.
+plan.confine("/bin/sh", ["-c", "make test"])
+# }
+```
+
+A mount holds a path that exists, which the other two backends do not need. A deny
+is a read-only mount over what is there when the plan is written. `Unmountable`
+says what the rule clause does with a deny that no mount can hold, one whose path
+is absent or one with a wildcard: `Refuse` refuses the plan where a writable mount
+reaches it, for a caller that checks nothing afterwards, and `Defer` mounts what
+exists, returns those denies in `Unmounted::denies` and leaves the check after the run
+to the caller: `Rules::expansion` holds what each wildcard matched, to compare with.
+
+`git_metadata` trusts what a checkout's `.git` says. Where `.git` is a file, the
+directory it names, and the one that directory's `commondir` names, are shown
+read-only when they lie under `/tmp`, so whoever can write those files chooses
+which directory holding a `HEAD` is shown. Each pointer is read as a small
+regular file without following a link; a caller that runs untrusted code in a
+checkout keeps `.git` out of what it may write.
+
+A positive rule beneath a deny re-allows one file or one subtree, and it too needs
+its path on disk. `write_grants` lists those rules and `prepare_write_grants`
+creates the missing paths inside a root the caller trusts.
+
+Ask `probe` before building on a plan. A host can have `bwrap` and still refuse the
+user namespace, and then there is nothing weaker to fall back to.
 
 ## The broker
 
@@ -143,13 +210,15 @@ peer may ask for and what the two answered refusals say are the handler's.
   There is no weaker mode and no best-effort flag.
 - **The rights are checked first.** `Scope::require` refuses a scope the kernel
   cannot hold before `Boundary::grants` runs, because compiling grants can create a
-  missing write root. A write-confining scope needs ABI 3 for the truncate right,
-  even with no write root. Refusing TCP needs ABI 4. No ruleset is built below ABI 2,
-  where a denied file could be moved into a readable directory.
+  missing write root. The grants do not know the scope, so `Ruleset::new` refuses one
+  thing later: a write grant under a scope that does not confine writes. A missing
+  write root has been created by then. A write-confining scope needs ABI 3 for the
+  truncate right, even with no write root. Refusing TCP needs ABI 4. No ruleset is built
+  below ABI 2, where a denied file could be moved into a readable directory.
 - **One answer to where a path is.** `physical` resolves every existing component
   through its links and appends the names that do not exist yet. Grants are compiled
   and queried under that one resolution, so a check and the rule it leads to name the
-  same place.
+  same place. `carve_out` resolves what it is given the same way.
 - **A write root is created where it resolved.** `create_write_root` creates each
   missing component owner-only, inspects each without following it, refuses a link or
   a non-directory in the way, and fails if the result resolves anywhere else. An
@@ -163,15 +232,20 @@ peer may ask for and what the two answered refusals say are the handler's.
   exclusion are each resolved to their physical path first, so a restriction written
   through a symbolic link holds. That directory is then walked as a path, so a
   wildcard character or a byte that is not UTF-8 in its resolved name is itself.
-- **A name is matched as itself.** `/` is the only separator: a backslash is a
-  character of a name. `?` is one character, however many bytes encode it. A name
-  that is not UTF-8 is never taken for one that is, the name spelled with the
-  replacement character U+FFFD included.
+- **A name is matched as itself.** Rules separate with `/`. On Unix a backslash
+  is a character of a name; on Windows `Glob::matches` reads each backslash in a
+  path as `/`. `?` is one character, however many bytes encode it. A name that is
+  not UTF-8 is never taken for one that is, the name spelled with the replacement
+  character U+FFFD included.
 - **A named path must exist when the ruleset opens it.** Only a grant found by
   walking a directory may vanish before then; it is skipped and listed by
-  `Ruleset::vanished`.
+  `Ruleset::vanished`. A carved grant is resolved when the grants are
+  compiled, so a named one that is absent is refused there.
 - **The ruleset stays out of the way of inherited descriptors.** `Ruleset::confine`
   moves the ruleset above every number the child remaps before either hook runs.
+- **A child gets the object it was handed.** `Inherited` shares ownership of the open
+  object and the command holds it, so nothing the caller closes or opens before the
+  spawn changes what the child finds at the number.
 - **Every descendant is confined.** The child applies the ruleset between `fork` and
   `exec` with `no_new_privs` set, so everything it spawns inherits it.
 - **Deterministic and quiet.** The same inputs on the same filesystem give the same
@@ -202,6 +276,8 @@ Seatbelt's:
   that a read or a write rule denies gets a write deny on itself alone. For a glob
   deny the matches that exist are found, and the directories above each are pinned.
   Directories that could not be listed are returned, not skipped in silence.
+  `mask_subpaths`, `mask_files` and `read_boundary` hold every existing directory
+  above their paths the same way.
 - **A read-denied path stays where its deny is.** Seatbelt matches names, so each read
   deny is written with a second deny on renaming or removing the same paths. A
   confined process cannot rename a read-denied entry, move a file out of a
@@ -214,6 +290,42 @@ Seatbelt's:
   unconfined fallback.
 - **The child's environment is empty until the caller fills it.** `sandbox-exec`
   would pass its own on.
+
+Bubblewrap's:
+
+- **A trusted wrapper.** `/usr/bin/bwrap` is run by its path and `PATH` is never
+  read. A candidate the caller adds must be owned by root and not writable by group
+  or others, as must every directory above it, with no link on the way, and it is
+  checked again when the command is built.
+- **A read-only host with a private `/tmp`, `/dev` and `/proc`.** Every namespace
+  but the network's is new, and the child dies with its parent.
+- **A deny inside an allow holds.** The rule clause mounts each deny read-only after
+  the writable bind above it and each narrow re-allow after its deny, in rule
+  order. A re-allow that a later deny covers is not mounted.
+- **What holds a deny is a mount point.** Each writable directory above a mounted
+  deny is bound onto itself, so it cannot be renamed aside with the deny in it.
+  `restore_scratch` does the same for the directories Bubblewrap would otherwise
+  create writable on the private `/tmp`.
+- **A deny no mount can hold is refused, or handed over.** `Unmountable::Refuse`
+  refuses a plan whose deny names an absent path or a wildcard under a writable
+  mount, or matches a dangling link. `Unmountable::Defer` mounts what exists and
+  returns exactly those denies, each with the reason it would have been refused for.
+- **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when
+  the child would still reach the path, or what a mount beneath it shows, through a
+  bind of the plan or another mount of the same filesystem, and `hide` when the
+  plan grants a path inside it. The other mounts are those of the table the caller
+  passes: `Mounts::host` reads this process's, which the child's view of the host
+  comes from, and any other table, as a test
+  parses, leaves that part unchecked.
+- **A descriptor mounts the object that was opened.** `bind_by_descriptor`, `pin`
+  and `hold_at` put an open object in place of a path, so replacing the path
+  afterwards changes nothing, and `Plan::evidence` names the object mounted.
+- **A failed probe is a refusal.** Anything but a child that ran is `Failed` or
+  `Unselected`. `probe_as` drops every group and the user before the wrapper runs.
+- **A plan written for reading cannot be launched**, and no plan can off Linux.
+- **The child's environment is what the caller adds.** The command starts with
+  none. Bubblewrap sets one variable itself: `PWD`, the directory it starts the
+  program in.
 
 The broker's:
 
@@ -237,9 +349,11 @@ The broker's:
   carries one exchange.
 - **Waiting is bounded.** Every socket read and write has a timeout. The request
   deadline starts when a worker takes the connection, not when it was queued. At
-  most `Limits::in_flight` calls run and `Limits::queued` wait; the next
-  authenticated peer is answered with the handler's bytes for `Refusal::Busy`
-  without its request being read.
+  most `Limits::in_flight` calls run (from 1 through `Limits::MAX_IN_FLIGHT`) and
+  `Limits::queued` wait (at most `Limits::MAX_QUEUED`). The admission channel and
+  the worker list are allocated for that capacity before the socket is bound, and
+  anything larger is `Error::Limits`. The next authenticated peer is answered
+  with the handler's bytes for `Refusal::Busy` without its request being read.
 - **A handler that panics costs one connection.** A panic that unwinds out of
   `Handler::call`, `Handler::refusal` or `Handler::closed` stays on the connection
   it happened on, on a worker and on the accept thread alike. That peer sees a
@@ -282,8 +396,9 @@ The broker's:
   written in a rule does.
 - Write rights cannot be taken back beneath a write root: a read deny inside one
   stops reads, not writes.
-- A scope without `confine_writes` leaves writes to the kernel's default, and one
-  without `deny_tcp` leaves the network alone. Landlock at these ABIs does not
+- A scope without `confine_writes` leaves writes to the kernel's default, so it takes
+  no write grant, and one without `deny_tcp` leaves the network alone. `Scope` has no
+  default: a caller states both. Landlock at these ABIs does not
   confine UDP, Unix sockets, signals or `ptrace`.
 - An `uncarved` grant is added as given. It can reach a restricted path, so it is
   for paths the caller knows hold nothing restricted.
@@ -292,6 +407,10 @@ The broker's:
   each path again.
 - `landlock::abi` reports a number and applies nothing, so a ruleset can still be
   refused when it is built.
+- A descriptor handed to a child stays open in the parent until the command, and the
+  plan or ruleset it was given to, are dropped. A parent that reads a pipe to its end
+  drops them first when the child holds the other end. A Landlock ruleset stays open
+  the same way, close-on-exec, until its command is dropped.
 - A relative path is not resolved against a working directory: the crate reads none.
   `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
   collapses it by name and leaves it relative.
@@ -309,11 +428,37 @@ The broker's:
 - A profile is checked when it is applied, not when it is written. A clause the
   kernel refuses ends `sandbox-exec` before the program runs.
 - `Network::Loopback` allows every local port and every Unix socket the profile has
-  not masked. There are no per-port rules.
+  not masked. There are no per-port rules. To add nothing about the network, do not
+  call `Profile::network`.
 - `sandbox-exec` finds a program with no `/` in its name on its own default path.
   Pass an absolute path.
 - `deny_rule_reaches` answers for the whole directory above a glob's first wildcard:
   it can say yes where the clause does not reach.
+
+- `Plan::raw` accepts trusted options verbatim. The plan recognizes literal
+  `--bind` and `--ro-bind` triples. Use physical paths. The rule clause accounts
+  for earlier writable `--bind PATH PATH` mounts. Other forms and later mounts
+  remain the caller's responsibility.
+- An alias resolves its source and repeats existing binds in order. It starts
+  read-only unless a covering bind grants writes. A candidate wrapper is
+  checked again at command construction, but its path can change before spawn.
+- Bubblewrap over the host restricts writes, not reads. The child reads what the
+  user can, except what `mask` or `hide` covers. `Plan::empty_root` shows only
+  what the caller binds.
+- `/usr/bin/bwrap` gets no ownership check. The network is the host's unless the
+  plan starts from `empty_root` with `Network::None`. There is no system call filter
+  and no capability drop beyond Bubblewrap's own.
+- A deny holds what exists when the plan is written. A name created later under a
+  wildcard deny has no mount: `Refuse` refuses such a plan where a writable mount
+  reaches it, and `Defer` leaves the check to the caller.
+- `restore_scratch` binds the host's directory read-only, so the child reads what
+  else that directory holds.
+- A file under `hide` cannot be opened at all, where one under `mask` reads empty.
+- A path that does not exist cannot be hidden, and one created there later is open to
+  the child. `hide` returns the paths it skipped for that. `mask` skips a missing file
+  without saying so, and refuses a missing directory.
+- A stop signal sent to the child's process group reaches `bwrap`, which then kills
+  everything in the namespace: the program gets no polite stop.
 
 - The broker separates a confined child from its host. It is not a boundary between
   two unconfined processes of one user, which can do what the handler does without
@@ -322,13 +467,20 @@ The broker's:
 - The socket's path is not a secret, and there is no token. The random part of a
   run directory's name only avoids collisions.
 - The server puts no time limit on `Handler::call` and no cap on what it returns.
-  It sets `cancelled` when the peer closes or sends more input and when the server
-  shuts down; stopping is the handler's part, and `Server::shutdown` waits for it.
+  It sets `Request::cancelled` when the peer closes or sends more input and when
+  the server shuts down; stopping is the handler's part, and `Server::shutdown`
+  waits for it.
+- `cw-supervise`'s `Run` gives no pid, and `Anchor::for_sandbox` needs one, so a
+  run with a broker needs its own runner.
 - On Linux the anchor is a pid namespace, so the broker pairs with a sandbox that
   has one. A child confined by Landlock alone shares the host's pid namespace and
   cannot be anchored. Finding the namespace needs `/proc` and a kernel built with
-  `CONFIG_PROC_CHILDREN`; without them `Anchor::for_sandbox` fails after five
-  seconds.
+  `CONFIG_PROC_CHILDREN`, and the two failures differ in timing: without `/proc`
+  the first `/proc/self/ns/pid` query fails at once, before any search starts, so
+  `Anchor::for_sandbox` fails immediately; a search that starts but finds no
+  leader beneath the sandbox — for example on a kernel without
+  `CONFIG_PROC_CHILDREN`, where no descendant is visible — polls for five seconds
+  and then fails.
 - The socket file's own mode follows the process's umask. Its directory is what
   keeps other users out.
 - A run directory whose owner could not be recorded, because the process's start
@@ -344,37 +496,65 @@ The broker's:
 - `Server::refuse_all` does not reach back. A connection admitted under an anchor
   set earlier is still checked against that anchor and served; shutting the server
   down is what stops those.
+- With the minimum Rust toolchain on Linux, a client write to a peer that has closed
+  raises `SIGPIPE`. A host keeps the signal ignored, as Rust programs do by
+  default.
 - A peer that closes its connection before a worker reads its request, and is still
   running, is closed unserved on macOS. On Linux its request is dispatched, to a
   call that is cancelled.
 - An `exchange` error names the step that failed. It does not say whether the server
   dispatched the request.
 
+### Left out on purpose
+
+- **No system call filter.** No backend installs a seccomp filter. An allowlist
+  does not fit a sandbox for developer tools: shells, compilers, language
+  runtimes and their C libraries make different calls, and a list narrow enough
+  to protect would refuse ordinary work as each of them changes. The crate
+  confines what files a child reaches and, where asked, TCP. It does not narrow
+  what the child may ask of the kernel.
+- **What that leaves open on Linux.** Under Landlock, `deny_tcp` and
+  `tcp_connect_only` cover TCP only: UDP and other kinds of socket are not
+  restricted. Under Bubblewrap the plan does not stop the child from creating
+  user namespaces of its own, so where the host allows them the child reaches
+  the kernel code they open up.
+- **No Landlock ABI 5 or 6 rights.** The crate does not restrict `ioctl` on
+  device files (ABI 5), and does not scope abstract Unix sockets or signals to
+  the sandbox (ABI 6), on any kernel.
+- **Seatbelt reads that stay allowed.** `Profile::deny_default` allows
+  `sysctl-read`, so the child can read system settings and facts about the
+  machine, and `file-read-metadata`, so it can learn whether a path exists and
+  its size, owner and times without reading its content. A later deny of
+  `file-read*`, as masks and read denies write, covers the metadata too.
+
 ## Errors
 
 `Error::kind()` classifies every failure with `cw_base::Kind`: `Io` for a failed
 filesystem or kernel call, `Refused` for a right the kernel cannot hold, a rule that
-does not translate and a path that cannot be used as asked, and `Internal` for a
-state the crate should not reach. `Display` is this crate's sentence; the
-operating-system cause is on `source()`.
+does not translate, a path that cannot be used as asked and broker limits that
+cannot serve, and `Internal` for a state the crate should not reach. `Display` is
+this crate's sentence; the operating-system cause is on `source()`.
 
 ## Platforms
 
 `rule` builds everywhere. `path`, `fd` and the grant half of `landlock` build on
-Unix, so a caller can test what it would grant on macOS. `Ruleset`, `Guard` and
+Unix, so a caller can test what it would grant on macOS. `Ruleset` and
 `tcp_connect_only` exist on Linux only; elsewhere `landlock::abi()` is negative and
 `landlock::probe()` says why. `seatbelt` builds on Unix, so a profile's text can be
 compared with a stored copy on any of them; off macOS `seatbelt::probe()` is
-`NotMacos` and `Profile::confine` finds no wrapper. `process` and `broker` build on
-Unix. They answer on
-Linux and macOS: on another Unix `process::start_key` is `None`,
-`Anchor::for_sandbox` is an error and every peer is closed.
+`NotMacos` and `Profile::confine` finds no wrapper. `bwrap` builds on Unix for the
+same reason; off Linux `bwrap::probe()` is `NotLinux` and `Plan::confine` and
+`Plan::pin` are errors. `broker` builds on Unix. It answers on Linux and macOS: on
+another Unix no process can be identified, so `Anchor::for_sandbox` is an error and
+every peer is closed.
 
 The crate uses `libc` in `src/fd/` and in `src/landlock/ruleset.rs`, for the calls a
 child makes between `fork` and `exec` and for the three Landlock syscalls, and in
 `src/process/` and `src/broker/`, to read a process's identity, a socket peer's
 credentials and a connect's deadline, and in `src/seatbelt/probe/macos.rs`, to ask
-the kernel whether this process is already sandboxed.
+the kernel whether this process is already sandboxed, and in
+`src/bwrap/descriptor.rs` and `src/bwrap/probe/linux.rs`, to open and inspect a mount
+source, keep it open across `exec`, and drop to another user for a trial.
 
 ## Examples
 
@@ -384,6 +564,10 @@ that may read one directory and the system runtime.
 [`examples/seatbelt.rs`](examples/seatbelt.rs) writes a profile for one workspace
 and, on macOS, runs a shell under it: the workspace is writable, one directory in it
 is unreadable, and neither it nor what holds it can be moved.
+
+[`examples/bwrap.rs`](examples/bwrap.rs) writes a plan for one workspace and, on
+Linux, runs a shell under it: the host is read-only, the workspace is writable, and
+one directory in it can be neither written nor moved.
 
 [`examples/broker.rs`](examples/broker.rs) serves one call to a child it starts
 inside a sandbox: `sandbox-exec` on macOS, a pid namespace on Linux.

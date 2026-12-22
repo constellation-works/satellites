@@ -106,15 +106,12 @@ struct PathBeneathAttr {
 
 /// A Landlock ruleset built in the parent, ready to confine one child.
 ///
-/// The ruleset is close-on-exec and stays in the parent; the child applies
-/// it between `fork` and `exec`, so the confined process and everything it
-/// later spawns inherit it.
+/// The ruleset is close-on-exec and belongs to the command it is attached
+/// to; the child applies it between `fork` and `exec`, so the confined
+/// process and everything it later spawns inherit it.
 #[derive(Debug)]
 pub struct Ruleset {
     fd: OwnedFd,
-    /// The filesystem rights this ruleset takes over; a rule may only grant a
-    /// subset of them.
-    handled_fs: u64,
     inherited: Vec<Inherited>,
     vanished: Vec<PathBuf>,
 }
@@ -124,14 +121,22 @@ impl Ruleset {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] when the kernel cannot hold `scope`,
+    /// [`Error::UnconfinedWrite`] for a grant with a write right when
+    /// `scope` does not confine writes, [`Error::Unsupported`] when the kernel cannot hold `scope`,
     /// [`Error::Relative`] for a grant whose path is relative, [`Error::Io`]
-    /// when a grant's path cannot be opened (a grant with
-    /// [`PathGrant::allow_vanished`] whose path is gone is skipped instead;
-    /// see [`Self::vanished`]), [`Error::Nul`] for a path with a NUL byte,
+    /// when a grant's path cannot be opened (a grant found by walking a
+    /// directory whose path is gone is skipped instead; see
+    /// [`Self::vanished`]), [`Error::Nul`] for a path with a NUL byte,
     /// and [`Error::Kernel`] or [`Error::AddRule`] when a Landlock call
     /// fails.
     pub fn new(grants: &[PathGrant], scope: Scope) -> Result<Self> {
+        if !scope.confine_writes
+            && let Some(grant) = grants.iter().find(|grant| grant.writes(&grant.path))
+        {
+            return Err(Error::UnconfinedWrite {
+                path: grant.path.clone(),
+            });
+        }
         let mut ruleset = Self::create(scope, abi_version())?;
         for grant in grants {
             ruleset.add_path(grant)?;
@@ -156,7 +161,6 @@ impl Ruleset {
         })?;
         Ok(Self {
             fd,
-            handled_fs,
             inherited: Vec::new(),
             vanished: Vec::new(),
         })
@@ -192,11 +196,12 @@ impl Ruleset {
             return Err(Error::io("open landlock grant", &grant.path, error));
         }
         let rule = PathBeneathAttr {
-            allowed_access: access_bits(grant.grant) & self.handled_fs,
+            allowed_access: access_bits(grant.grant),
             parent_fd,
         };
         // SAFETY: `rule` holds the live `O_PATH` descriptor opened above and an
-        // access mask that is a subset of the handled set.
+        // access mask that is a subset of the handled set: `Self::new` takes
+        // a write grant only when the write rights are handled.
         let added = unsafe {
             libc::syscall(
                 libc::SYS_landlock_add_rule,
@@ -221,7 +226,8 @@ impl Ruleset {
     }
 
     /// Hand the child `fds` at their fixed numbers as well. They are mapped
-    /// between `fork` and `exec`, before the ruleset is applied.
+    /// between `fork` and `exec`, before the ruleset is applied. The
+    /// command holds their sources open until it is dropped.
     #[must_use]
     pub fn inherit(mut self, fds: &[Inherited]) -> Self {
         self.inherited.extend_from_slice(fds);
@@ -231,14 +237,15 @@ impl Ruleset {
     /// Confine `command`'s child, and everything it later spawns, to this
     /// ruleset.
     ///
-    /// The returned [`Guard`] must stay alive until the child has been
-    /// spawned.
+    /// The command holds the ruleset, so there is nothing for the caller to
+    /// keep. Its descriptor stays open in the parent, close-on-exec, until
+    /// `command` is dropped.
     ///
     /// # Errors
     ///
     /// [`Error::Kernel`] when the ruleset cannot be moved clear of the
     /// inherited descriptors.
-    pub fn confine(self, command: &mut Command) -> Result<Guard> {
+    pub fn confine(self, command: &mut Command) -> Result<()> {
         // The child remaps every inherited target with `dup2` before this
         // ruleset is applied, so a ruleset sitting on one of those numbers is
         // replaced by the inherited descriptor and `landlock_restrict_self`
@@ -251,21 +258,9 @@ impl Ruleset {
         // the restriction does. `dup2` is not a filesystem access, so the
         // order is a readability choice and not a requirement.
         fd::attach(command, &self.inherited);
-        restrict_child(command, ruleset.as_raw_fd());
-        Ok(Guard { _ruleset: ruleset })
+        restrict_child(command, ruleset);
+        Ok(())
     }
-}
-
-/// What must stay open until a confined child has been spawned: the ruleset
-/// the child applies between `fork` and `exec`.
-///
-/// Dropping it before the spawn makes the spawn fail, or, when another
-/// descriptor has taken the number in between, apply nothing the caller
-/// built. Dropping it early is the one misuse the type cannot prevent.
-#[derive(Debug)]
-#[must_use = "the ruleset must stay open until the child has been spawned"]
-pub struct Guard {
-    _ruleset: OwnedFd,
 }
 
 /// Confine `command`'s child, and everything it later spawns, to outbound
@@ -276,13 +271,19 @@ pub struct Guard {
 /// launcher that mounts filesystems: a domain without filesystem rights does
 /// not refuse those mounts.
 ///
-/// The returned [`Guard`] must stay alive until the child has been spawned.
+/// The command holds the ruleset. Its descriptor stays open in the parent,
+/// close-on-exec, until `command` is dropped.
+///
+/// Call this before [`crate::fd::attach`] on the same command. The ruleset
+/// takes a free descriptor number, which may be one of the targets: called
+/// first, the child is restricted before that number is mapped; called
+/// after, the mapping replaces the ruleset and the launch fails.
 ///
 /// # Errors
 ///
 /// [`Error::Unsupported`] below [`NETWORK_ABI`], and [`Error::Kernel`] when
 /// a Landlock call fails.
-pub fn tcp_connect_only(command: &mut Command, port: u16) -> Result<Guard> {
+pub fn tcp_connect_only(command: &mut Command, port: u16) -> Result<()> {
     let abi = abi_version();
     if abi < NETWORK_ABI {
         return Err(unsupported(Right::Tcp, NETWORK_ABI, abi));
@@ -312,8 +313,8 @@ pub fn tcp_connect_only(command: &mut Command, port: u16) -> Result<Guard> {
             source: io::Error::last_os_error(),
         });
     }
-    restrict_child(command, ruleset.as_raw_fd());
-    Ok(Guard { _ruleset: ruleset })
+    restrict_child(command, ruleset);
+    Ok(())
 }
 
 /// Ask the kernel which Landlock ABI it implements. A negative result means
@@ -365,10 +366,11 @@ fn create_ruleset(attr: &RulesetAttr) -> Result<OwnedFd> {
 }
 
 /// Apply the ruleset in the child, between `fork` and `exec`, so the confined
-/// process and every descendant it later spawns inherit it.
-fn restrict_child(command: &mut Command, ruleset_fd: RawFd) {
+/// process and every descendant it later spawns inherit it. The hook owns the
+/// ruleset, so its number names the ruleset for as long as the command exists.
+fn restrict_child(command: &mut Command, ruleset: OwnedFd) {
     // SAFETY: the closure runs in the forked child before exec and issues only
-    // async-signal-safe syscalls on the inherited ruleset descriptor.
+    // async-signal-safe syscalls on the ruleset the closure keeps open.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -376,7 +378,7 @@ fn restrict_child(command: &mut Command, ruleset_fd: RawFd) {
             }
             if libc::syscall(
                 libc::SYS_landlock_restrict_self,
-                libc::c_long::from(ruleset_fd),
+                libc::c_long::from(ruleset.as_raw_fd()),
                 0u32,
             ) != 0
             {
@@ -388,9 +390,7 @@ fn restrict_child(command: &mut Command, ruleset_fd: RawFd) {
 }
 
 /// `REFER` is only meaningful on a directory, so a file grant omits it along
-/// with `READ_DIR`. The write bits are masked to the handled set by the
-/// caller, so a read-only ruleset never asks the kernel for a right it did
-/// not take over.
+/// with `READ_DIR`.
 fn access_bits(grant: Grant) -> u64 {
     match grant {
         Grant::ReadTree => {

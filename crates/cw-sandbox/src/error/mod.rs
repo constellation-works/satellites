@@ -64,6 +64,16 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// A grant lets the child write, and the ruleset's scope does not
+    /// confine writes. Such a ruleset would leave every path writable.
+    #[error(
+        "landlock grant `{}` allows writes and the scope does not confine them",
+        path.display()
+    )]
+    UnconfinedWrite {
+        /// The path of the grant.
+        path: PathBuf,
+    },
     /// The kernel's Landlock cannot hold a right the caller asked for. No
     /// weaker ruleset is built in its place.
     #[error(
@@ -98,7 +108,7 @@ pub enum Error {
     /// A path that had to exist did not resolve to a physical location.
     #[error("{what} `{}` must exist and resolve canonically", path.display())]
     Unresolved {
-        /// What the path is: "glob search root" or "glob match".
+        /// What the path is, such as "glob search root" or "carved grant".
         what: &'static str,
         /// The path.
         path: PathBuf,
@@ -200,6 +210,16 @@ pub enum Error {
         /// What could not be established.
         reason: &'static str,
     },
+    /// A broker's worker limits cannot serve connections.
+    #[error("invalid broker limits (in_flight {in_flight}, queued {queued}): {reason}")]
+    Limits {
+        /// The calls requested to run at once.
+        in_flight: usize,
+        /// The connections requested to wait while all workers are busy.
+        queued: usize,
+        /// Why the limits were refused.
+        reason: &'static str,
+    },
     /// A write rule listed in a scope does not keep its physical path: a
     /// link redirects it, it is not spelled as the filesystem resolves it,
     /// or it lies outside the scope's root.
@@ -211,9 +231,10 @@ pub enum Error {
         /// The rule's literal prefix, above its first wildcard.
         path: PathBuf,
     },
-    /// A path that must be written into a profile is not UTF-8. A profile
-    /// is text, and a clause naming another spelling would not match.
-    #[error("{what} `{}` is not UTF-8 and cannot be written into a profile", path.display())]
+    /// A path that must be written into a profile or an argument list is
+    /// not UTF-8. Both are text, and another spelling would name another
+    /// path.
+    #[error("{what} `{}` is not UTF-8 and cannot be written as text", path.display())]
     NotText {
         /// What the path is: "deny rule", "masked file".
         what: &'static str,
@@ -227,6 +248,98 @@ pub enum Error {
         program: &'static str,
         /// The fixed paths that were tried.
         tried: String,
+    },
+    /// A Bubblewrap wrapper that an unprivileged user could have written
+    /// or replaced.
+    #[error("refusing Bubblewrap wrapper `{}`: {reason}", path.display())]
+    Untrusted {
+        /// The wrapper that was asked for.
+        path: PathBuf,
+        /// Which entry on its path disqualifies it, and why.
+        reason: String,
+    },
+    /// The host's root directory cannot be handed to a sandbox as it is.
+    #[error("cannot build a sandbox on this host's root directory: {reason}")]
+    HostRoot {
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// A deny rule that no mount can hold, in a plan nobody checks
+    /// afterwards.
+    #[error("cannot enforce deny rule `{rule}`: {reason}")]
+    Deny {
+        /// The rule, without its `!`.
+        rule: String,
+        /// Why no mount holds it.
+        reason: String,
+    },
+    /// A write rule that names nothing to mount.
+    #[error("write rule `{rule}` has no path to mount: {reason}")]
+    NoMount {
+        /// The rule.
+        rule: String,
+        /// Why there is nothing to mount.
+        reason: &'static str,
+    },
+    /// A path that cannot be hidden from a sandbox completely.
+    #[error("cannot hide `{}`: {reason}", path.display())]
+    Mask {
+        /// The path to hide, or the stand-in for it.
+        path: PathBuf,
+        /// Why the plan is refused.
+        reason: String,
+    },
+    /// A worktree's Git metadata cannot be mounted.
+    #[error("cannot mount Git metadata `{}`: {reason}", path.display())]
+    Git {
+        /// The pointer file or the directory it names.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// A mount source is open on a descriptor the child uses for its
+    /// standard streams.
+    #[error("mount source descriptor {fd} collides with the child's standard streams")]
+    Descriptor {
+        /// The descriptor.
+        fd: i32,
+    },
+    /// An object to mount by descriptor has no writable bind in the plan.
+    #[error("`{}` has no writable bind in the plan to mount by descriptor", destination.display())]
+    NoBind {
+        /// Where the object was to be mounted.
+        destination: PathBuf,
+    },
+    /// A mount source is no longer the object at its path.
+    #[error("mount source `{}` changed while the plan was prepared", path.display())]
+    Changed {
+        /// The path that was opened.
+        path: PathBuf,
+    },
+    /// The path of a narrow write grant cannot be used or created.
+    #[error("write grant path `{}` (rule `{rule}`) {reason}", path.display())]
+    WritePath {
+        /// The path that must exist for the rule to become a mount.
+        path: PathBuf,
+        /// The rule that grants it.
+        rule: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// Something only Linux can do was asked for elsewhere.
+    #[error("{what} needs Linux")]
+    NotLinux {
+        /// What was asked for.
+        what: &'static str,
+    },
+    /// A plan made to be compared, not run.
+    #[error("a render-only plan cannot be launched")]
+    RenderOnly,
+    /// A rule was mounted without having been expanded. A bug to report.
+    #[error("rule `{rule}` was not expanded before it was mounted")]
+    Unexpanded {
+        /// The rule.
+        rule: String,
     },
     /// A path found by walking a directory is not beneath it. A bug to
     /// report.
@@ -257,7 +370,8 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Io { .. } | Self::Kernel { .. } | Self::AddRule { .. } => Kind::Io,
-            Self::Unsupported { .. }
+            Self::UnconfinedWrite { .. }
+            | Self::Unsupported { .. }
             | Self::Glob { .. }
             | Self::NoAncestor { .. }
             | Self::Unresolved { .. }
@@ -269,10 +383,23 @@ impl Error {
             | Self::Parent { .. }
             | Self::SocketPath { .. }
             | Self::Anchor { .. }
+            | Self::Limits { .. }
             | Self::Scope { .. }
             | Self::NotText { .. }
-            | Self::Wrapper { .. } => Kind::Refused,
-            Self::Escaped { .. } => Kind::Internal,
+            | Self::Wrapper { .. }
+            | Self::Untrusted { .. }
+            | Self::HostRoot { .. }
+            | Self::Deny { .. }
+            | Self::NoMount { .. }
+            | Self::Mask { .. }
+            | Self::Git { .. }
+            | Self::Descriptor { .. }
+            | Self::NoBind { .. }
+            | Self::Changed { .. }
+            | Self::WritePath { .. }
+            | Self::NotLinux { .. }
+            | Self::RenderOnly => Kind::Refused,
+            Self::Escaped { .. } | Self::Unexpanded { .. } => Kind::Internal,
         }
     }
 }

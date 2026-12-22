@@ -7,70 +7,551 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  # Coalesce integration pushes to agent-main at workflow level in dispatch order
+  # so a delayed `changes` job cannot join a shared branch queue late and displace
+  # a newer pending run. Keep main pushes, release PRs and manual runs isolated
+  # here (main pushes coalesce in macos-direct while Linux stays per commit).
+  group: ${{ github.workflow }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/agent-main' && github.ref) || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Inspect both sides of the merge diff. Any uncertainty keeps native CI.
+  # Inspect both sides of the diff. Any uncertainty keeps full CI.
   changes:
-    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'closed' && github.base_ref != 'main')
+      || (github.event_name == 'push' && github.ref == 'refs/heads/agent-main')
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       portable: ${{ steps.detect.outputs.portable }}
+      prose_only: ${{ steps.detect.outputs.prose_only }}
+      prose_reason: ${{ steps.detect.outputs.prose_reason }}
+      superseded: ${{ steps.detect.outputs.superseded }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0, persist-credentials: false }
       - id: detect
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: |
           python3 -I - <<'PY'
+          import fnmatch
+          import json
           import os
+          import posixpath
           import re
           import subprocess
+          import tomllib
+          import urllib.parse
+          import urllib.request
 
-          def git(*args):
-              return subprocess.check_output(["git", *args])
+          SHA_RE = re.compile(r"[0-9a-f]{40}")
+          REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+          PROSE_MD_RE = re.compile(r"(?:docs/(?:[^/\n]+/)*)?[^/\n]+\.md")
+          PORTABLE_RS_RE = re.compile(
+              r"crates/(?:[\w-]+-core/src/(?:app|format)/|cw-base/src/|[\w-]+/(?:src/)?tests/)[\w./-]+\.rs"
+          )
+          RISK_RE = re.compile(
+              r"macos|darwin|apple|unix|windows|linux|cfg(?:!|\s*\((?!test\)))|target_|unsafe|libc|nix::|"
+              r"osstr|objc|mach_|spawn|exec|temp|daemon|pty|tty|waitpid|unicode_normalization|extern|"
+              r"process|command|shell|signal|socket|thread|timeout|path|file|dir|lock|permission|symlink|"
+              r"sqlite|sandbox|std::os|\b(?:fs|env|io)\b|include_|#\[link",
+              re.I,
+          )
+          STRING_LIT_RE = re.compile(r'^(?:r(#*)"([^"]+)"\1|"([^"]+)")$')
+          MANIFEST_CONCAT_RE = re.compile(
+              r'^concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*(?:r(#*)"([^"]+)"\1|"([^"]+)")\s*,?\s*\)$'
+          )
 
-          # Only ordinary text, pure core modules and tests qualify. In particular,
-          # inspect removed lines and both sides of moves, without interpreting filenames.
-          def portable(header, filename):
+          # Keep the token out of git child environments (STD-05 R12).
+          GITHUB_TOKEN = os.environ.pop("GITHUB_TOKEN", "")
+          GIT_ENV = {
+              k: v
+              for k, v in os.environ.items()
+              if k
+              in (
+                  "PATH",
+                  "HOME",
+                  "LANG",
+                  "LC_ALL",
+                  "TMPDIR",
+                  "GIT_CONFIG_GLOBAL",
+                  "GIT_CONFIG_NOSYSTEM",
+                  "GIT_CEILING_DIRECTORIES",
+              )
+          }
+
+          def git(*args, input_bytes=None):
+              return subprocess.check_output(["git", *args], input=input_bytes, env=GIT_ENV)
+
+          def is_ancestor(base):
+              res = subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", base, "HEAD"],
+                  env=GIT_ENV,
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              )
+              return res.returncode == 0
+
+          def read_blobs(oids):
+              if not oids:
+                  return {}
+              raw = git("cat-file", "--batch", input_bytes=("".join(f"{oid}\n" for oid in oids)).encode())
+              out = {}
+              pos = 0
+              for expected in oids:
+                  nl = raw.index(b"\n", pos)
+                  header = raw[pos:nl].decode()
+                  pos = nl + 1
+                  parts = header.split()
+                  if len(parts) != 3 or parts[1] != "blob":
+                      raise ValueError(f"unexpected object for {expected}: {header}")
+                  size = int(parts[2])
+                  out[expected] = raw[pos : pos + size]
+                  pos += size + 1
+              return out
+
+          def normalize_rel(base_dir, rel):
+              joined = posixpath.normpath(posixpath.join(base_dir, rel) if base_dir else rel)
+              if joined in ("", ".") or joined.startswith("/") or joined == ".." or joined.startswith("../"):
+                  return None
+              return joined
+
+          def extract_include_args(text):
+              pairs = {"(": ")", "[": "]", "{": "}"}
+              for match in re.finditer(r"\binclude(?:_str|_bytes)?!\s*([(\[{])", text):
+                  opener = match.group(1)
+                  closer = pairs[opener]
+                  depth = 1
+                  idx = match.end()
+                  in_str = False
+                  esc = False
+                  while idx < len(text) and depth > 0:
+                      ch = text[idx]
+                      if in_str:
+                          if esc:
+                              esc = False
+                          elif ch == "\\":
+                              esc = True
+                          elif ch == '"':
+                              in_str = False
+                      else:
+                          if ch == '"':
+                              in_str = True
+                          elif ch == opener:
+                              depth += 1
+                          elif ch == closer:
+                              depth -= 1
+                      idx += 1
+                  if depth == 0:
+                      yield text[match.end() : idx - 1].strip()
+
+          def collect_build_inputs():
+              try:
+                  tree = git("ls-tree", "-r", "-z", "HEAD")
+              except subprocess.CalledProcessError:
+                  return None
+              manifests = {}
+              rust_files = {}
+              for entry in tree.split(b"\0"):
+                  if not entry:
+                      continue
+                  meta, path_bytes = entry.split(b"\t", 1)
+                  mode, obj_type, oid = meta.decode().split()
+                  try:
+                      path = path_bytes.decode("utf-8")
+                  except UnicodeDecodeError:
+                      continue
+                  is_manifest = path == "Cargo.toml" or path.endswith("/Cargo.toml")
+                  is_rust = path.lower().endswith(".rs")
+                  if not (is_manifest or is_rust):
+                      continue
+                  if obj_type != "blob" or mode not in ("100644", "100755"):
+                      return None
+                  if is_manifest:
+                      manifests[path] = oid
+                  else:
+                      rust_files[path] = oid
+              try:
+                  blobs = read_blobs(list(manifests.values()) + list(rust_files.values()))
+              except Exception:
+                  return None
+
+              exact = set()
+              patterns = []
+              manifest_dirs = {posixpath.dirname(p) for p in manifests}
+              rust_files_lower = {p.lower() for p in rust_files}
+              ws_readme = None
+              ws_license = None
+              if "Cargo.toml" in manifests:
+                  try:
+                      root_toml = tomllib.loads(blobs[manifests["Cargo.toml"]].decode("utf-8"))
+                  except Exception:
+                      return None
+                  ws_pkg = root_toml.get("workspace", {}).get("package", {})
+                  if isinstance(ws_pkg, dict):
+                      if isinstance(ws_pkg.get("readme"), str):
+                          ws_readme = normalize_rel("", ws_pkg["readme"])
+                          if ws_readme is None:
+                              return None
+                      if isinstance(ws_pkg.get("license-file"), str):
+                          ws_license = normalize_rel("", ws_pkg["license-file"])
+                          if ws_license is None:
+                              return None
+
+              for path, oid in manifests.items():
+                  try:
+                      data = tomllib.loads(blobs[oid].decode("utf-8"))
+                  except Exception:
+                      return None
+                  pkg = data.get("package")
+                  if not isinstance(pkg, dict):
+                      continue
+                  mdir = posixpath.dirname(path)
+                  # Custom Cargo build scripts run arbitrary code and may read Markdown at build time.
+                  if "build" in pkg:
+                      if pkg["build"] is not False:
+                          return None
+                  else:
+                      default_build = normalize_rel(mdir, "build.rs")
+                      if default_build is None or default_build.lower() in rust_files_lower:
+                          return None
+                  for key, ws_val, default_name in (
+                      ("readme", ws_readme, "README.md"),
+                      ("license-file", ws_license, None),
+                  ):
+                      if key == "readme" and key not in pkg:
+                          for implicit in ("README.md", "README.txt", "README"):
+                              resolved = normalize_rel(mdir, implicit)
+                              if resolved is not None:
+                                  exact.add(resolved)
+                          continue
+                      val = pkg.get(key)
+                      if isinstance(val, str):
+                          resolved = normalize_rel(mdir, val)
+                          if resolved is None:
+                              return None
+                          exact.add(resolved)
+                      elif isinstance(val, dict) and val.get("workspace") is True:
+                          if ws_val is None:
+                              return None
+                          exact.add(ws_val)
+                      elif val is True and default_name is not None:
+                          resolved = normalize_rel(mdir, default_name)
+                          if resolved is None:
+                              return None
+                          exact.add(resolved)
+                  inc = pkg.get("include")
+                  if inc is not None:
+                      if not isinstance(inc, list):
+                          return None
+                      for item in inc:
+                          if not isinstance(item, str):
+                              return None
+                          cleaned = item.lstrip("/")
+                          if cleaned.startswith("!"):
+                              continue
+                          resolved = normalize_rel(mdir, cleaned)
+                          if resolved is None:
+                              return None
+                          patterns.append(resolved)
+
+              for path, oid in rust_files.items():
+                  try:
+                      text = blobs[oid].decode("utf-8")
+                  except UnicodeDecodeError:
+                      return None
+                  rdir = posixpath.dirname(path)
+                  crate_dir = rdir
+                  while crate_dir not in manifest_dirs and "/" in crate_dir:
+                      crate_dir = posixpath.dirname(crate_dir)
+                  if crate_dir not in manifest_dirs:
+                      crate_dir = "" if "" in manifest_dirs else rdir
+                  for arg in extract_include_args(text):
+                      lit = STRING_LIT_RE.match(arg)
+                      if lit:
+                          target = lit.group(2) if lit.group(2) is not None else lit.group(3)
+                          resolved = normalize_rel(rdir, target)
+                          if resolved is None:
+                              return None
+                          exact.add(resolved)
+                          continue
+                      cat = MANIFEST_CONCAT_RE.match(arg)
+                      if cat:
+                          target = cat.group(2) if cat.group(2) is not None else cat.group(3)
+                          resolved = normalize_rel(crate_dir, target.lstrip("/"))
+                          if resolved is None:
+                              return None
+                          exact.add(resolved)
+                          continue
+                      if ".md" in arg.lower():
+                          return None
+
+              return exact, patterns
+
+          def matches_build_input(path, exact, patterns):
+              if path in exact:
+                  return True
+              for pat in patterns:
+                  if (
+                      path == pat
+                      or path.startswith(pat + "/")
+                      or fnmatch.fnmatchcase(path, pat)
+                      or fnmatch.fnmatchcase(path, pat.replace("/**/", "/"))
+                  ):
+                      return True
+              return False
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          def github_api_get(path):
+              if not GITHUB_TOKEN:
+                  return None
+              repo = os.environ.get("GITHUB_REPOSITORY", "")
+              api_url = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+              if not REPO_RE.fullmatch(repo):
+                  return None
+              parsed = urllib.parse.urlsplit(api_url)
+              if parsed.scheme == "https":
+                  if not parsed.netloc:
+                      return None
+              elif parsed.scheme == "http":
+                  if parsed.hostname not in ("127.0.0.1", "localhost"):
+                      return None
+              else:
+                  return None
+              url = f"{api_url.rstrip('/')}/repos/{repo}/{path.lstrip('/')}"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {GITHUB_TOKEN}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "satellites-ci-scope",
+                  },
+              )
+              try:
+                  opener = urllib.request.build_opener(NoRedirect)
+                  with opener.open(req, timeout=10) as resp:
+                      if resp.status != 200:
+                          return None
+                      return json.loads(resp.read().decode("utf-8"))
+              except Exception:
+                  return None
+
+          def previous_push_covered(base, branch):
+              payload = github_api_get(
+                  f"actions/workflows/ci.yml/runs?head_sha={base}&status=completed&per_page=100"
+              )
+              if not isinstance(payload, dict):
+                  return False
+              runs = payload.get("workflow_runs")
+              if not isinstance(runs, list):
+                  return False
+              matching = [
+                  run
+                  for run in runs
+                  if isinstance(run, dict)
+                  and run.get("head_sha") == base
+                  and run.get("head_branch") == branch
+                  and run.get("event") in ("push", "workflow_dispatch")
+                  and run.get("status") == "completed"
+              ]
+              if not matching:
+                  return False
+              matching.sort(
+                  key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)),
+                  reverse=True,
+              )
+              return matching[0].get("conclusion") == "success"
+
+          def branch_tip_superseded(branch):
+              try:
+                  head_sha = git("rev-parse", "HEAD").decode("ascii").strip()
+              except (subprocess.CalledProcessError, UnicodeDecodeError):
+                  return False
+              if not SHA_RE.fullmatch(head_sha):
+                  return False
+              payload = github_api_get(f"git/ref/heads/{urllib.parse.quote(branch, safe='-._/')}")
+              if not isinstance(payload, dict):
+                  return False
+              obj = payload.get("object")
+              if not isinstance(obj, dict):
+                  return False
+              remote_sha = obj.get("sha")
+              if not isinstance(remote_sha, str) or not SHA_RE.fullmatch(remote_sha):
+                  return False
+              return remote_sha != head_sha
+
+          def parse_diff(base):
+              if not SHA_RE.fullmatch(base) or base == "0" * 40:
+                  return None, "uncertain-base"
+              if not is_ancestor(base):
+                  return None, "uncertain-base"
+              try:
+                  raw = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, "HEAD", "--")
+              except subprocess.CalledProcessError:
+                  return None, "uncertain-diff"
+              items = raw.split(b"\0")[:-1]
+              if not items or len(items) % 2 != 0:
+                  return None, "empty-diff"
+              return list(zip(items[::2], items[1::2])), None
+
+          def is_valid_rel_path(path):
+              return (
+                  bool(path)
+                  and "\n" not in path
+                  and "\r" not in path
+                  and not path.startswith("/")
+                  and all(part not in ("", ".", "..") for part in path.split("/"))
+              )
+
+          def blob_is_utf8_text(oid):
+              if not oid.strip(b"0"):
+                  return True
+              try:
+                  text = git("cat-file", "blob", oid).decode("utf-8")
+              except (subprocess.CalledProcessError, UnicodeDecodeError):
+                  return False
+              return "\0" not in text
+
+          # Only ordinary text, pure core modules and tests qualify for portable macOS skip.
+          # Inspect removed lines and both sides of moves, without interpreting filenames.
+          def is_portable_entry(header, filename):
               old_mode, new_mode, old, new, status = header[1:].split()
               if status not in (b"A", b"M", b"D") or {old_mode, new_mode} - {b"100644", b"000000"}:
                   return False
-              path = filename.decode()
-              if re.fullmatch(r"(?:docs/|npm/)?[^/\n]+\.md|docs/.+\.md", path):
-                  return True
-              if not re.fullmatch(r"crates/(?:[\w-]+-core/src/(?:app|format)/|cw-base/src/|[\w-]+/(?:src/)?tests/)[\w./-]+\.rs", path):
+              try:
+                  path = filename.decode("utf-8")
+              except UnicodeDecodeError:
                   return False
-              risk = re.compile(r"macos|darwin|apple|unix|windows|linux|cfg(?:!|\s*\((?!test\)))|target_|unsafe|libc|nix::|osstr|objc|mach_|spawn|exec|temp|daemon|pty|tty|waitpid|unicode_normalization|extern|process|command|shell|signal|socket|thread|timeout|path|file|dir|lock|permission|symlink|sqlite|sandbox|std::os|\b(?:fs|env|io)\b|include_|#\[link", re.I)
-              if risk.search(path):
+              if not is_valid_rel_path(path):
+                  return False
+              if PROSE_MD_RE.fullmatch(path):
+                  return all(blob_is_utf8_text(oid) for oid in (old, new))
+              if not PORTABLE_RS_RE.fullmatch(path):
+                  return False
+              if RISK_RE.search(path):
                   return False
               for oid in (old, new):
                   if oid.strip(b"0"):
-                      source = git("cat-file", "blob", oid).decode()
-                      if "\0" in source or risk.search(source):
+                      try:
+                          source = git("cat-file", "blob", oid).decode("utf-8")
+                      except (subprocess.CalledProcessError, UnicodeDecodeError):
+                          return False
+                      if "\0" in source or RISK_RE.search(source):
                           return False
               return True
 
-          base = os.environ["BASE"]
-          if not re.fullmatch(r"[0-9a-f]{40}", base):
-              raise ValueError("missing PR base")
-          raw = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, "HEAD", "--")
-          items = raw.split(b"\0")[:-1]
-          skip = bool(items) and len(items) % 2 == 0 and all(
-              portable(h, p) for h, p in zip(items[::2], items[1::2])
+          def is_prose_candidate(header, filename):
+              old_mode, new_mode, old, new, status = header[1:].split()
+              if status not in (b"A", b"M", b"D") or {old_mode, new_mode} - {b"100644", b"000000"}:
+                  return None
+              try:
+                  path = filename.decode("utf-8")
+              except UnicodeDecodeError:
+                  return None
+              if not is_valid_rel_path(path) or not PROSE_MD_RE.fullmatch(path):
+                  return None
+              if not all(blob_is_utf8_text(oid) for oid in (old, new)):
+                  return None
+              return path
+
+          def classify():
+              event = os.environ.get("EVENT_NAME", "")
+              ref = os.environ.get("REF", "")
+              base_ref = os.environ.get("BASE_REF", "")
+
+              if event == "workflow_dispatch":
+                  return False, False, "manual-full-validation"
+
+              if event == "pull_request":
+                  if base_ref == "main":
+                      return False, False, "release-branch"
+                  if not base_ref:
+                      return False, False, "uncertain-base"
+                  entries, err = parse_diff(os.environ.get("PR_BASE", ""))
+                  if err is not None:
+                      return False, False, err
+                  portable = all(is_portable_entry(h, p) for h, p in entries)
+                  prose_paths = [is_prose_candidate(h, p) for h, p in entries]
+                  all_prose = all(p is not None for p in prose_paths)
+                  md_paths = [p for p in prose_paths if p is not None]
+                  if all_prose or (portable and md_paths):
+                      inputs = collect_build_inputs()
+                      if inputs is None:
+                          return False, False, "uncertain-build-inputs"
+                      exact, patterns = inputs
+                      if any(matches_build_input(p, exact, patterns) for p in md_paths):
+                          return False, False, "build-input-markdown"
+                  if not all_prose:
+                      return portable, False, "non-prose-change"
+                  return portable, True, "proven-prose-only"
+
+              if event == "push":
+                  if ref == "refs/heads/main":
+                      return False, False, "release-branch"
+                  if ref != "refs/heads/agent-main":
+                      return False, False, "non-integration-branch"
+                  if os.environ.get("PUSH_FORCED", "").lower() == "true":
+                      return False, False, "forced-push"
+                  base = os.environ.get("PUSH_BEFORE", "")
+                  entries, err = parse_diff(base)
+                  if err is not None:
+                      return False, False, err
+                  prose_paths = [is_prose_candidate(h, p) for h, p in entries]
+                  if any(p is None for p in prose_paths):
+                      return False, False, "non-prose-change"
+                  inputs = collect_build_inputs()
+                  if inputs is None:
+                      return False, False, "uncertain-build-inputs"
+                  exact, patterns = inputs
+                  if any(matches_build_input(p, exact, patterns) for p in prose_paths):
+                      return False, False, "build-input-markdown"
+                  if not previous_push_covered(base, "agent-main"):
+                      return False, False, "previous-push-uncovered"
+                  return False, True, "proven-prose-only"
+
+              return False, False, "unsupported-event"
+
+          portable, prose_only, prose_reason = classify()
+          superseded = (
+              os.environ.get("EVENT_NAME", "") == "push"
+              and os.environ.get("REF", "") == "refs/heads/agent-main"
+              and not prose_only
+              and branch_tip_superseded("agent-main")
           )
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("portable=" + str(skip).lower(), file=output)
+          print(
+              f"ci-scope: event={os.environ.get('EVENT_NAME', '')} "
+              f"portable={str(portable).lower()} prose_only={str(prose_only).lower()} "
+              f"superseded={str(superseded).lower()} reason={prose_reason}"
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("portable=" + str(portable).lower(), file=output)
+              print("prose_only=" + str(prose_only).lower(), file=output)
+              print("prose_reason=" + prose_reason, file=output)
+              print("superseded=" + str(superseded).lower(), file=output)
           PY
   linux:
     name: ci (ubuntu-latest)
-    if: github.event.action != 'closed'
+    needs: changes
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     # A hard wall-clock bound outside the process (STD-03 R22); nextest's
     # per-test timeouts are the inner bound.
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # In CI a missing docs/standards/ vendor is a failure, not a warning.
       # (GitHub also sets CI=true, which makes a missing gate tool fail.)
@@ -83,6 +564,14 @@ jobs:
       # namespace here, `sandbox-exec` on macOS. A host that cannot start
       # one fails the test here and skips it anywhere else.
       CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
+      # cw-sandbox's Bubblewrap tests run real children under `bwrap`. A
+      # host where its probe fails, with no Bubblewrap or no user
+      # namespace, fails them here and skips them anywhere else.
+      CW_SANDBOX_REQUIRE_BWRAP: "1"
+      # advisor_gate_test.py skips waitid-dependent subprocess tests when
+      # Python lacks os.waitid (for example, macOS Python 3.12 or earlier).
+      # Linux runners provide it, so a skip fails here (STD-04 R8, R10).
+      ADVISOR_GATE_REQUIRE_WAITID: "1"
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.
@@ -90,26 +579,65 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1
         with: { toolchain: "1.96.0", components: "rustfmt, clippy" }
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
+      - if: ${{ runner.os != 'Linux' || needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - if: ${{ runner.os != 'Linux' || needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true' }}
+        uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
         with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }
-      # The broker tests make a pid namespace without privilege, through a
-      # user namespace, which this image's AppArmor policy refuses by default.
-      - if: runner.os == 'Linux'
+      # The broker and Bubblewrap tests make namespaces without privilege,
+      # through a user namespace, which this image's AppArmor policy refuses
+      # by default.
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: make ci
-  macos:
+      # Use the runner's installed Bubblewrap without upgrading packages.
+      # The probe also requires descriptor binds and a working child.
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
+        run: |
+          test -x /usr/bin/bwrap
+          /usr/bin/bwrap --version
+      - if: ${{ runner.os == 'Linux' && needs.changes.result == 'success' && needs.changes.outputs.prose_only == 'true' }}
+        run: make ci-prose
+      - if: ${{ runner.os != 'Linux' || needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true' }}
+        run: make ci
+      - name: Report skipped checks
+        if: ${{ runner.os == 'Linux' && needs.changes.result == 'success' && needs.changes.outputs.prose_only == 'true' }}
+        run: |
+          echo "Skipping Rust builds, test suites, packaging, Linux release checks (semver, cargo package, minimum dependencies, Rust 1.89) and native macOS CI for proven prose-only change; make ci-prose documentation and policy checks ran."
+      # Keep these steps inside the required Linux check.
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
+        uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172
+        with: { tool: "cargo-semver-checks@0.52.0" }
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
+        run: sh scripts/semver.sh
+      # Keep unpacked archives out of the workspace target cache.
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
+        run: cargo package --workspace --locked --target-dir "$RUNNER_TEMP/packages"
+      - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
+        run: |
+          python3 -I scripts/minimum.py --deny
+          python3 -I scripts/minimum.py
+      - name: Test the declared minimum Rust version
+        if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
+        run: |
+          test "$(cargo metadata --locked --no-deps --format-version 1 | jq -r '[.packages[].rust_version] | unique | .[]')" = 1.89
+          rustup toolchain install 1.89.0 --profile minimal --no-self-update
+          cargo +1.89.0 nextest run --workspace --all-targets --locked --no-tests=fail
+          cargo +1.89.0 test --workspace --doc --locked
+  macos-direct:
     # Native file handling and process behavior differ from Linux.
-    name: ci (macos-latest)
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.portable != 'true') && github.event.action != 'closed' }}
-    # Coalesce only branch pushes. Keep Linux per commit and isolate release runs.
+    # Run main release pushes, release PRs to main and manual dispatches without
+    # waiting on `changes`; none of these paths may narrow.
+    name: ci (macos-latest, direct)
+    if: ${{ github.event.action != 'closed' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
+    # Coalesce main pushes here and isolate release PRs and manual runs.
+    # Integration pushes to agent-main coalesce at workflow level above so
+    # delayed scope checks cannot reorder the branch queue.
     concurrency:
       group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 30
-    env:
+    env: &macos-env
       STANDARDS_STRICT: "1"
       CW_SANDBOX_REQUIRE_PEER_SANDBOX: "1"
       # cw-sandbox's Seatbelt tests run real children under `sandbox-exec`.
@@ -117,3 +645,70 @@ jobs:
       # with a SKIP line, anywhere else (STD-04 R8, R10).
       CW_SANDBOX_REQUIRE_SEATBELT: "1"
     steps: *checks
+  macos-scoped:
+    # Non-main PRs skip macOS when `changes` proves only portable or prose-only files changed.
+    # Integration pushes to agent-main coalesce at workflow level in dispatch order above;
+    # they skip macOS when `changes` proves a covered prose-only change, or when an
+    # already-running uncovered push observes a newer branch tip (failed closed in the
+    # `macos` gate so a later prose-only push cannot treat it as covered). Job-level
+    # concurrency stays per run so a job behind `needs: changes` can never displace
+    # another run's pending slot.
+    name: ci (macos-latest, scoped)
+    needs: changes
+    if: >-
+      ${{
+        !cancelled()
+        && github.event.action != 'closed'
+        && (
+          (github.event_name == 'pull_request' && github.base_ref != 'main' && (needs.changes.result != 'success' || (needs.changes.outputs.portable != 'true' && needs.changes.outputs.prose_only != 'true')))
+          || (github.event_name == 'push' && github.ref == 'refs/heads/agent-main' && (needs.changes.result != 'success' || (needs.changes.outputs.prose_only != 'true' && needs.changes.outputs.superseded != 'true')))
+        )
+      }}
+    concurrency:
+      group: native-ci-${{ github.run_id }}
+      cancel-in-progress: false
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env: *macos-env
+    steps: *checks
+  macos:
+    # Report one unambiguous required `ci (macos-latest)` check across both paths.
+    name: ci (macos-latest)
+    needs: [changes, macos-direct, macos-scoped]
+    if: >-
+      ${{
+        !cancelled()
+        && github.event.action != 'closed'
+        && (
+          needs.macos-direct.result != 'skipped'
+          || needs.macos-scoped.result != 'skipped'
+          || (needs.changes.result == 'success' && needs.changes.outputs.superseded == 'true')
+        )
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check native macOS result
+        env:
+          DIRECT_RESULT: ${{ needs.macos-direct.result }}
+          SCOPED_RESULT: ${{ needs.macos-scoped.result }}
+          SUPERSEDED: ${{ needs.changes.outputs.superseded }}
+        run: |
+          echo "macos-direct=$DIRECT_RESULT macos-scoped=$SCOPED_RESULT superseded=$SUPERSEDED"
+          for result in "$DIRECT_RESULT" "$SCOPED_RESULT"; do
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "error: native macOS CI did not succeed (direct=$DIRECT_RESULT scoped=$SCOPED_RESULT)" >&2
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$DIRECT_RESULT" = "skipped" ] && [ "$SCOPED_RESULT" = "skipped" ]; then
+            if [ "$SUPERSEDED" = "true" ]; then
+              echo "error: push was superseded by a newer commit on agent-main before native macOS CI started; refusing to report success without macOS coverage" >&2
+            else
+              echo "error: no native macOS job ran" >&2
+            fi
+            exit 1
+          fi

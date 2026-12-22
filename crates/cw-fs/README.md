@@ -11,14 +11,49 @@ no record and no file name.
 | `append(path, line)` | One `write` call and a sync; a short write is an error and may leave a prefix; creates the file `0600` when absent |
 | `read(path, Cap)` | The whole file, refused past the cap; never a link, FIFO or device |
 | `read_tail(path, Cap)` | The last `Cap` bytes, however large the file; may start mid-line; opened and checked as `read` |
-| `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out |
+| `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out; interrupted work's leftovers are listed |
 | `remove(path)` | Remove a regular file and sync the directory |
 | `create_private_dir(path)` | `0700`, each new component |
-| `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations |
+| `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
+
+Which directories these calls rely on is under
+[What the caller provides](#what-the-caller-provides).
+
+## What the caller provides
+
+No other user may be able to change the directories above a path given to this crate.
+`dir::private_root` checks that once, before the paths under it are used. The other calls
+judge only what this table names, on Unix by owner and mode:
+
+| Call | What it judges |
+|---|---|
+| `read`, `read_tail`, `append`, `Lock::acquire`, `inspect_file` | The file |
+| `list`, `inspect_dir` | The directory |
+| `remove` | The file and its directory |
+| `read_consistent` | The live directory and its parent |
+| `stage_copy`, `StagedDir::publish` | The live directory, its parent and every entry in the tree, for `publish` the staged one |
+| `write_atomic`, `create_new` | Neither the directory nor an existing file: the first replaces a file or link of that name, the second refuses any |
+| `create_private_dir` | Nothing that exists |
+| `dir::private_root` | The directory, and every directory above it for being stable |
+
+- **Links above a path.** `stage_copy` and `read_consistent` refuse them. Resolve the path
+  first, then check the result with `dir::private_root`.
+- **Existing directories.** `create_private_dir` leaves the directory and those above it as
+  they are when they exist, also through a link, with whatever owner and mode they have.
+  `inspect_dir` checks the directory alone, `dir::private_root` those above it too.
+- **Access control lists.** Owner-only means the owner and the mode bits. This crate neither
+  reads nor removes access control lists. On a local Linux filesystem with POSIX lists, an
+  entry that grants access to another user shows in the group bits, and what this crate
+  creates starts with such entries masked off. Elsewhere the mode need not show them: on
+  macOS, on network filesystems such as NFSv4 and SMB, and on Windows drives mounted in
+  WSL2. There, keep private data where no list grants others access, neither on the data
+  itself nor by entries that new files inherit from a directory above.
+- **Processes of the same user.** They are trusted: nothing here protects the data from
+  them.
 
 ## Guarantees
 
@@ -35,6 +70,20 @@ no record and no file name.
 - **A file opened by name is a regular file.** `lstat`, then `O_NOFOLLOW | O_NONBLOCK`,
   then a check of the descriptor: a link, FIFO, device or directory is refused without
   blocking.
+
+## Limits
+
+- A process that ends during a write can leave a file named `.cw-fs-tmp-*`; one that ends
+  during a stage or a publication, a directory named `.cw-fs-stage-*`. `list` returns both.
+- A line cut short by a short write stays at the end of the log, and the next `append`
+  follows it on the same line. A writer that must keep records apart ends it first.
+- `create_private_dir` does not flush the parents of what it creates.
+- A "sync directory" error from `write_atomic`, `create_new`, `append` or `remove` comes
+  after the change is already visible.
+- `read_tail` is not a snapshot of a file that is being appended to or cut shorter.
+- A child that forks without running another program shares a held lock.
+- The lock is for a local filesystem. On NFS, SMB or FUSE it may exclude only processes on
+  the same machine.
 
 ## Directory generations
 
@@ -76,7 +125,24 @@ on a file that is never deleted, so the kernel releases it when its holder dies.
 - Every acquire opens the file again, so a second thread of one process waits like another
   process. The same thread asking for a lock it holds gets `Error::Reentrant` at once.
 - The lock file is opened without following a link and refused when it has more than one
-  hard link.
+  hard link. On Unix, once the lock is taken it must still be the file at that path, with the
+  same owner, mode and link checks, or `acquire` returns an error.
+
+## What it leaves to others
+
+These are deliberate limits:
+
+- `tempfile`'s `persist` (used here) renames a temporary file without flushing anything.
+  This crate adds the flushes and typed errors, for a whole buffer and a `0600` file.
+- `atomic-write-file` offers a streaming writer and keeps an existing file's permissions.
+  Here a write is one buffer and the file is always `0600`.
+- `fs4` offers shared, blocking and async locks. Here there is one exclusive lock, polled
+  until a deadline.
+- The standard library's `File::lock` and `try_lock` (used here) also offer shared and
+  blocking locks. This crate adds the checks on the lock file, the deadline and the holder
+  record.
+- `cap-std` resolves every path beneath an open directory handle. Here calls take paths and
+  rely on a checked root.
 
 ## Errors
 
@@ -99,8 +165,8 @@ compile-checked only, and has these limits:
 
 Whether a recorded holder is alive: Linux checks the pid and the process's start time, so an
 exited process, a zombie, a reused pid, or a record with no start time (an older build's, or
-one written when `/proc` could not be read) is not named. macOS checks only that the pid exists,
-so a zombie or a reused pid may be named.
+one written when `/proc` could not be read) is not named. macOS checks only that the pid is a
+process of this user, so a zombie, or another such process that reused the pid, may be named.
 
 ## Example
 
