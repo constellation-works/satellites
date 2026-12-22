@@ -124,9 +124,9 @@ impl Ruleset {
     /// [`Error::UnconfinedWrite`] for a grant with a write right when
     /// `scope` does not confine writes, [`Error::Unsupported`] when the kernel cannot hold `scope`,
     /// [`Error::Relative`] for a grant whose path is relative, [`Error::Io`]
-    /// when a grant's path cannot be opened (a grant with
-    /// [`PathGrant::allow_vanished`] whose path is gone is skipped instead;
-    /// see [`Self::vanished`]), [`Error::Nul`] for a path with a NUL byte,
+    /// when a grant's path cannot be opened (a grant found by walking a
+    /// directory whose path is gone is skipped instead; see
+    /// [`Self::vanished`]), [`Error::Nul`] for a path with a NUL byte,
     /// and [`Error::Kernel`] or [`Error::AddRule`] when a Landlock call
     /// fails.
     pub fn new(grants: &[PathGrant], scope: Scope) -> Result<Self> {

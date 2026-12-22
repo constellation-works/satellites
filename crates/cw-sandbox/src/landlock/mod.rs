@@ -20,6 +20,8 @@ mod grant;
     reason = "the Landlock syscalls and the pre_exec hook that applies a ruleset need libc"
 )]
 mod ruleset;
+#[cfg(all(test, unix))]
+mod tests;
 
 pub use abi::{MINIMUM_ABI, NETWORK_ABI, Probe, Scope, WRITE_ABI, abi, probe};
 pub use boundary::{Boundary, Compiled, Extra, Notice};

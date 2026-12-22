@@ -116,8 +116,8 @@ impl Boundary {
     /// [`crate::Error::Unresolved`] for a read exclusion with a wildcard that
     /// cannot be translated or whose match cannot be resolved,
     /// [`crate::Error::Unresolved`] also for a carved extra grant that does
-    /// not resolve, before any write root is created, unless it is
-    /// [`PathGrant::allow_vanished`] and is gone, and
+    /// not resolve, before any write root is created, unless it was
+    /// found by walking a directory and is gone, and
     /// [`crate::Error::Io`] when a directory that had to be walked cannot be
     /// read.
     pub fn grants(&self, extra: Extra<'_>) -> Result<Compiled> {
@@ -234,7 +234,7 @@ pub struct Extra<'a> {
     /// added, like the boundary's own roots: the runtime and tool state a
     /// child needs, for example. Each is compiled at its physical path and
     /// must exist: an absent one is refused, unless it is
-    /// [`PathGrant::allow_vanished`], which then grants nothing.
+    /// found by walking a directory, which then grants nothing.
     pub carved: &'a [PathGrant],
     /// Grants added as they are, after the carved ones. A grant here can
     /// reach a restricted path, so it belongs to paths the caller knows hold

@@ -50,7 +50,7 @@ pub struct PathGrant {
     /// and the open, and its absence grants nothing. A path a caller names
     /// itself never carries it, so a missing named target is refused when
     /// the ruleset is opened.
-    pub allow_vanished: bool,
+    pub(super) allow_vanished: bool,
 }
 
 impl PathGrant {
@@ -125,10 +125,9 @@ impl PathGrant {
     }
 
     /// Mark a grant found by walking a granted directory: it may have
-    /// vanished by the time the ruleset opens it. See
-    /// [`Self::allow_vanished`].
+    /// vanished by the time the ruleset opens it.
     #[must_use]
-    pub fn enumerated(mut self) -> Self {
+    pub(crate) fn enumerated(mut self) -> Self {
         self.allow_vanished = true;
         self
     }

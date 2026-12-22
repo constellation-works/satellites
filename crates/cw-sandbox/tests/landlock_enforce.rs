@@ -872,25 +872,6 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
     output.assert_withheld("HOST_SENTINEL");
 }
 
-/// A sibling another owner removes between the walk that found it and the
-/// ruleset open must not fail the spawn: it grants nothing.
-#[test]
-fn a_vanished_enumerated_grant_is_skipped_and_reported() {
-    if !kernel_has(MINIMUM_ABI, "a ruleset") {
-        return;
-    }
-    let fixture = Fixture::new();
-    let sibling = fixture.root.join(".tmpSibling");
-    std::fs::create_dir(&sibling).expect("sibling dir");
-    let enumerated = PathGrant::read_tree(sibling.clone()).enumerated();
-    std::fs::remove_dir(&sibling).expect("remove the sibling before the ruleset opens");
-
-    let ruleset = Ruleset::new(&[enumerated], READ_ONLY)
-        .expect("a vanished enumerated grant grants nothing and must be skipped");
-
-    assert_eq!(ruleset.vanished(), [sibling]);
-}
-
 /// The same missing path named by the caller itself is refused, not dropped.
 #[test]
 fn a_missing_named_grant_is_refused_when_the_ruleset_opens() {
