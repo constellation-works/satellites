@@ -2120,6 +2120,55 @@ fn a_scoped_rule_with_a_dot_in_its_path_is_refused() {
     }
 }
 
+/// A rule for the entries of a directory grants each of them and not the
+/// directory itself, scoped or not.
+#[test]
+fn a_rule_for_the_entries_of_a_directory_does_not_name_it() {
+    let (_dir, root) = root();
+    let data = root.join("data");
+    fs::create_dir_all(data.join("sub")).expect("a directory in it");
+    fs::write(data.join("file"), b"").expect("a file in it");
+    let rules = [format!("{}/*", data.display())];
+
+    for scope in [
+        None,
+        Some(WriteScope {
+            root: &root,
+            rules: &rules,
+        }),
+    ] {
+        let rules = Rules::expand(&rules, scope).expect("expand");
+        let mut plan = Plan::render_only();
+        plan.rules(&rules, Unmountable::Refuse)
+            .expect("mount the rule");
+
+        assert_eq!(
+            rules.writable_roots(),
+            [data.join("file"), data.join("sub")]
+        );
+    }
+}
+
+/// A deny for the entries of a link that names one writable file names no
+/// path at all.
+#[test]
+fn a_deny_for_the_entries_of_a_link_to_a_file_names_nothing() {
+    let (_dir, root) = root();
+    let file = root.join("file");
+    fs::write(&file, b"").expect("a file");
+    symlink(&file, root.join("alias")).expect("a link to it");
+    let modify = [
+        exact(&file),
+        deny(&format!("{}/*", root.join("alias").display())),
+    ];
+
+    let rules = Rules::expand(&modify, None).expect("expand");
+    let mut plan = Plan::render_only();
+
+    plan.rules(&rules, Unmountable::Refuse)
+        .expect("mount the rules");
+}
+
 #[test]
 fn deny_overlap_uses_the_same_physical_path_as_the_grant() {
     let (_dir, root) = root();

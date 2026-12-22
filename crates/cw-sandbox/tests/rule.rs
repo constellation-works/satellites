@@ -425,3 +425,16 @@ fn a_rule_expands_to_a_name_that_is_not_utf8_and_tells_it_from_its_sibling() {
     assert_eq!(exact, BTreeSet::from([named.clone()]));
     assert_eq!(suffix, BTreeSet::from([named]));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_exact_rule_through_a_link_finds_its_file() {
+    let (_temp, root) = root();
+    touch(&root.join("real/settings"));
+    std::os::unix::fs::symlink(root.join("real/settings"), root.join("alias")).expect("symlink");
+    let alias = rule(&root, "alias");
+
+    let matches = expand(std::slice::from_ref(&alias)).expect("expand");
+
+    assert_eq!(matches, BTreeSet::from([root.join("real/settings")]));
+}

@@ -10,9 +10,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::mount::{Mounts, below};
+use super::mount::Mounts;
 use super::text;
 use crate::error::{Error, Result};
+use crate::path::below;
 use crate::rule::canonical_existing;
 
 /// Paths a confined child must not read or write: directories, each

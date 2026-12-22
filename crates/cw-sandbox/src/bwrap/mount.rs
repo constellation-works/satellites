@@ -18,6 +18,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::path::below;
 
 /// The mount table of the process that writes the plan: the host view its
 /// read-only binds hand to the child.
@@ -163,16 +164,6 @@ impl Mounts {
             }
         }
         Ok(None)
-    }
-}
-
-/// `rest` below `base`. Joining an empty `rest` would end the path in a
-/// slash, which a file cannot be inspected through.
-pub(super) fn below(base: &Path, rest: &Path) -> PathBuf {
-    if rest.as_os_str().is_empty() {
-        base.to_path_buf()
-    } else {
-        base.join(rest)
     }
 }
 
