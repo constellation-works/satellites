@@ -5,6 +5,7 @@
     reason = "dir list is the directory adapter, the one place that lists a directory"
 )]
 
+use std::io;
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -29,8 +30,14 @@ pub fn list(dir: &Path) -> Result<Vec<String>> {
     if !inspect_dir(dir)? {
         return Ok(Vec::new());
     }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // Removed since the check above found it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Error::io("list", dir, error)),
+    };
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|error| Error::io("list", dir, error))? {
+    for entry in entries {
         let entry = entry.map_err(|error| Error::io("list", dir, error))?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;

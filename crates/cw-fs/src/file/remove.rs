@@ -9,6 +9,7 @@
 use std::io;
 use std::path::Path;
 
+use super::names_no_file;
 use crate::error::{Error, Result};
 use crate::inspect::{check_owner_and_mode, inspect_dir, judge};
 use crate::sync::{parent_of, sync_parent};
@@ -25,10 +26,17 @@ use crate::sync::{parent_of, sync_parent};
 ///
 /// [`Error::Symlink`], [`Error::NotRegular`], [`Error::ForeignOwner`] or
 /// [`Error::Permissions`] when the file or its directory is refused;
-/// [`Error::Io`] when a step fails. An error from the directory flush
-/// ("sync directory") comes after the file is already gone.
+/// [`Error::Io`] for an empty path (its source is
+/// [`std::io::ErrorKind::InvalidInput`]) or when a step fails. An error
+/// from the directory flush ("sync directory") comes after the file is
+/// already gone.
 pub fn remove(path: &Path) -> Result<()> {
-    if !inspect_dir(parent_of(path))? {
+    if path.as_os_str().is_empty() {
+        return Err(names_no_file("remove", path));
+    }
+    // A path with no file name, such as `/`, has no parent to check: it is
+    // judged itself, and no directory is ever removed.
+    if path.file_name().is_some() && !inspect_dir(parent_of(path))? {
         return Ok(());
     }
     let meta = match std::fs::symlink_metadata(path) {

@@ -15,6 +15,43 @@ mod unix {
 
     use super::TestResult;
 
+    /// The second copy runs from a directory that is open to others, so that
+    /// an answer about the current directory would show.
+    #[test]
+    fn remove_judges_a_path_with_no_file_name_from_any_directory() -> TestResult {
+        use cw_fs::remove;
+        const CHILD: &str = "CW_FS_TEST_OPEN_DIRECTORY";
+        const NAME: &str = "unix::remove_judges_a_path_with_no_file_name_from_any_directory";
+
+        for path in ["/", ".."] {
+            let result = remove(std::path::Path::new(path));
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::NotRegular {
+                        found: EntryKind::Directory,
+                        ..
+                    })
+                ),
+                "{path:?}: {result:?}"
+            );
+        }
+        if std::env::var_os(CHILD).is_some() {
+            return Ok(());
+        }
+        let open = tempfile::tempdir()?;
+        std::fs::set_permissions(open.path(), std::fs::Permissions::from_mode(0o755))?;
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", NAME])
+            .env(CHILD, "1")
+            .current_dir(open.path())
+            .output()?;
+        let report = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{report}");
+        assert!(report.contains("1 passed"), "{report}");
+        Ok(())
+    }
+
     #[test]
     fn append_creates_the_file_owner_only() -> TestResult {
         let dir = tempfile::tempdir()?;
@@ -110,7 +147,7 @@ mod unix {
     }
 }
 
-use cw_fs::{Cap, Error, append, create_new, read, write_atomic};
+use cw_fs::{Cap, Error, append, create_new, read, remove, write_atomic};
 use std::io;
 
 const SIZE: usize = 64 * 1024;
@@ -266,4 +303,27 @@ fn read_past_the_cap_is_too_large() -> TestResult {
         "got {err:?}"
     );
     Ok(())
+}
+
+/// Whether `result` is the refusal of a path that names no file.
+fn names_no_file(result: cw_fs::Result<()>) -> bool {
+    let invalid = std::io::ErrorKind::InvalidInput;
+    matches!(result, Err(Error::Io { source, .. }) if source.kind() == invalid)
+}
+
+#[test]
+fn a_write_to_a_path_with_no_file_name_is_refused() {
+    for path in ["/", "..", ""] {
+        let path = std::path::Path::new(path);
+        assert!(names_no_file(write_atomic(path, b"x")), "{path:?}");
+        assert!(names_no_file(create_new(path, b"x")), "{path:?}");
+    }
+}
+
+#[test]
+fn remove_and_append_refuse_an_empty_path() {
+    let empty = std::path::Path::new("");
+
+    assert!(names_no_file(remove(empty)));
+    assert!(names_no_file(append(empty, b"x")));
 }
