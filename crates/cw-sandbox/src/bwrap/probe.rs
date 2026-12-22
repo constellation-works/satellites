@@ -111,8 +111,8 @@ pub fn probe(candidate: Option<&Path>) -> Probe {
 ///
 /// The trial drops every supplementary group, then the group, then the
 /// user, in the child and before the wrapper runs, so membership inherited
-/// from root cannot make the answer yes. `uid` and `gid` must come from a
-/// source the caller trusts.
+/// from root cannot make the answer yes. The arguments are `uid` first,
+/// then `gid`, both from a source the caller trusts.
 #[must_use]
 pub fn probe_as(candidate: Option<&Path>, uid: u32, gid: u32) -> Probe {
     #[cfg(target_os = "linux")]

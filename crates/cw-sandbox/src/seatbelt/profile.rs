@@ -86,7 +86,8 @@ impl Profile {
     }
 
     /// A profile with nothing in it, for a caller that writes its own
-    /// start with [`Self::raw`]. It is not a valid profile until then.
+    /// start with [`Self::raw`]. It denies nothing until the caller has
+    /// written that start, and it is not a valid profile until then.
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -94,7 +95,9 @@ impl Profile {
         }
     }
 
-    /// The profile as written so far.
+    /// The profile as written so far, for reading and comparing. Handing
+    /// this text to `sandbox-exec` by hand loses what [`Self::confine`]
+    /// does: the check of the wrapper and the empty environment.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -141,7 +144,8 @@ impl Profile {
     }
 
     /// Append `text` as it is. A line the caller writes is the caller's:
-    /// the crate neither checks nor escapes it.
+    /// the crate neither checks nor escapes it. SBPL takes the last clause
+    /// that matches, so a line written here can undo an earlier deny.
     pub fn raw(&mut self, text: &str) {
         self.text.push_str(text);
     }

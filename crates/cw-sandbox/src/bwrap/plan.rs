@@ -125,7 +125,10 @@ impl Plan {
         }
     }
 
-    /// The options so far, without the wrapper, the `--` and the program.
+    /// The options so far, without the wrapper, the `--` and the program,
+    /// for reading and comparing. Running them by hand loses what
+    /// [`Self::confine`] does: the check of the wrapper, the empty
+    /// environment and the open descriptors the options name.
     #[must_use]
     pub fn args(&self) -> &[String] {
         &self.args
