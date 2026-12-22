@@ -33,6 +33,7 @@ mod supervise;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
 
+use std::fmt;
 use std::process::Command;
 use std::time::Duration;
 
@@ -56,7 +57,18 @@ const DEFAULT_STDERR: Cap = Cap::truncate(64 << 10);
 /// settings have defaults. [`Run::run`] sets the process group and the three
 /// stdio handles on the command itself, replacing anything the caller set
 /// for them.
-#[derive(Debug)]
+///
+/// Its `Debug` output names the program and the variables the command sets or
+/// removes, and counts the arguments and the input bytes. It holds no
+/// argument, variable value or input.
+///
+/// # Stopping a run from another thread
+///
+/// Send this process `SIGTERM`. This works only while that signal has its
+/// default action. The signal is held for the whole process, so every live
+/// run in it stops its child, not only one. When the last live run ends, the
+/// signal is sent on to the process, before that run returns, and the default
+/// action ends the process: this cannot cancel one run and carry on.
 #[must_use = "a Run does nothing until `run` is called"]
 pub struct Run {
     command: Command,
@@ -69,6 +81,9 @@ pub struct Run {
 impl Run {
     /// A run of `command` that is stopped once `deadline` has passed since
     /// the child started.
+    ///
+    /// The deadline is measured with [`std::time::Instant`], which on macOS
+    /// and Linux does not count the time the machine sleeps.
     ///
     /// Defaults: no input (the child reads end of file), stdout kept up to
     /// 1 MiB and stderr up to 64 KiB, both under [`Overflow::Truncate`], and a
@@ -177,6 +192,33 @@ impl Run {
             drop(self);
             Err(Error::Unsupported)
         }
+    }
+}
+
+/// The arguments, the variables' values and the input can be private, so none
+/// of them is shown.
+impl fmt::Debug for Run {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let set: Vec<_> = self
+            .command
+            .get_envs()
+            .filter_map(|(name, value)| value.map(|_| name))
+            .collect();
+        let removed: Vec<_> = self
+            .command
+            .get_envs()
+            .filter_map(|(name, value)| value.is_none().then_some(name))
+            .collect();
+        f.debug_struct("Run")
+            .field("program", &self.command.get_program())
+            .field("args", &self.command.get_args().len())
+            .field("env_set", &set)
+            .field("env_removed", &removed)
+            .field("deadline", &self.deadline)
+            .field("grace", &self.grace)
+            .field("output", &self.output)
+            .field("input_len", &self.input.as_ref().map(Vec::len))
+            .finish_non_exhaustive()
     }
 }
 
