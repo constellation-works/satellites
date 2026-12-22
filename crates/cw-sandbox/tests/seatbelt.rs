@@ -511,6 +511,39 @@ fn what_holds_a_match_with_a_newline_in_its_name_is_pinned() {
     );
 }
 
+/// The pins follow the case folding of the volume and of `rule::Glob` for
+/// letters outside ASCII too.
+#[test]
+fn what_holds_a_match_in_another_case_is_pinned() {
+    let (_dir, root) = root();
+    for name in ["a/caf\u{e9}", "b/caf\u{c9}", "c/CAF\u{c9}", "d/cafe"] {
+        let path = root.join(name);
+        fs::create_dir(path.parent().expect("a holder")).expect("a directory");
+        fs::write(path, b"").expect("a file in it");
+    }
+    let modify = rules(&[
+        &format!("{}/**", root.display()),
+        &format!("!{}/**/caf\u{e9}", root.display()),
+    ]);
+
+    let mut profile = Profile::empty();
+    profile
+        .pin_denied_ancestors(&[], &modify, &[])
+        .expect("pins");
+
+    let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
+    assert_eq!(
+        profile.text(),
+        [
+            pin(&root),
+            pin(&root.join("a")),
+            pin(&root.join("b")),
+            pin(&root.join("c")),
+        ]
+        .concat()
+    );
+}
+
 /// A trailing `/**` after a wildcard matches the path before it, so what
 /// holds that path is pinned even when nothing is beneath it.
 #[test]
