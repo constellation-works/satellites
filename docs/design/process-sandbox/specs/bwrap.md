@@ -32,7 +32,7 @@ The crate writes no home directory, no cache, no credential path and no runtime 
 Every item's contract is in its doc comment.
 
 ```rust
-pub const HOST: &str = "/usr/bin/bwrap";
+pub const WRAPPER: &str = "/usr/bin/bwrap";
 pub enum Wrapper { Host, Candidate(PathBuf) }
 impl Wrapper {
     pub fn path(&self) -> &Path;
@@ -106,11 +106,11 @@ pub struct Authority { pub destination: PathBuf, pub source: fd::Source }
 #[non_exhaustive]
 pub struct Evidence { pub destination: PathBuf, pub source_fd: i32, pub device: u64, pub inode: u64 }
 
-pub enum AnchorKind { File, Directory }
+pub enum PathKind { File, Directory }
 #[non_exhaustive]
-pub struct WriteGrant { pub rule: String, pub anchor: PathBuf, pub kind: AnchorKind }
+pub struct WriteGrant { pub rule: String, pub path: PathBuf, pub kind: PathKind }
 #[non_exhaustive]
-pub struct Unsatisfied { pub rule: String, pub anchor: PathBuf, pub reason: String }
+pub struct Unsatisfied { pub rule: String, pub path: PathBuf, pub reason: String }
 #[non_exhaustive]
 pub struct Prepared { pub created: Vec<PathBuf>, pub unsatisfied: Vec<Unsatisfied> }
 pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>, Error>;

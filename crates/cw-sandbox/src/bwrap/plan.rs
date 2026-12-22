@@ -373,17 +373,17 @@ impl Plan {
                         mounts.push(("--ro-bind", path));
                     }
                 } else if rules.is_narrow_reallow(index) {
-                    let Some(anchor) = exact_or_subtree_root(rule) else {
+                    let Some(path) = exact_or_subtree_root(rule) else {
                         continue;
                     };
-                    if !rules.list.allows(&anchor) {
+                    if !rules.list.allows(&path) {
                         continue;
                     }
                     let paths = rules.mount_paths(rule, false, true)?;
                     if paths.is_empty() {
                         grants.push(Unsatisfied {
                             rule: rule.clone(),
-                            anchor,
+                            path,
                             reason: "no path on disk matches the rule, so there is nothing to \
                                      bind and the grant stays under the read-only mount around it"
                                 .to_owned(),

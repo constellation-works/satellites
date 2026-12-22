@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{Probe, select};
 use crate::bwrap::root;
-use crate::bwrap::wrapper::{HOST, Wrapper};
+use crate::bwrap::wrapper::{WRAPPER, Wrapper};
 
 /// Namespace setup and a help page answer in milliseconds. A trial
 /// still running after this is a wedged wrapper, which is not usable
@@ -25,8 +25,8 @@ struct Ran {
 }
 
 pub(super) fn probe(candidate: Option<&Path>, identity: Option<(u32, u32)>) -> Probe {
-    let host = is_executable_file(Path::new(HOST))
-        .then(|| advertises_descriptor_binds(Path::new(HOST), identity));
+    let host = is_executable_file(Path::new(WRAPPER))
+        .then(|| advertises_descriptor_binds(Path::new(WRAPPER), identity));
     let wrapper = match select(host, candidate, |path| {
         path.symlink_metadata().ok()?;
         Some(match Wrapper::Candidate(path.to_path_buf()).verified() {

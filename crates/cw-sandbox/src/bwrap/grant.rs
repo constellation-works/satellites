@@ -19,7 +19,7 @@ use crate::rule::List;
 /// the rule's form, never from the path's name: an exact rule names one
 /// file, and `<root>/**` a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnchorKind {
+pub enum PathKind {
     /// One file.
     File,
     /// A directory and everything beneath it.
@@ -34,9 +34,9 @@ pub struct WriteGrant {
     /// The rule, exactly as the list spells it.
     pub rule: String,
     /// The path that must exist.
-    pub anchor: PathBuf,
+    pub path: PathBuf,
     /// What that path must be.
-    pub kind: AnchorKind,
+    pub kind: PathKind,
 }
 
 /// A grant the rules express and the plan cannot mount. It carries the path
@@ -48,7 +48,7 @@ pub struct Unsatisfied {
     /// The rule that grants the path.
     pub rule: String,
     /// The path that would have to exist.
-    pub anchor: PathBuf,
+    pub path: PathBuf,
     /// Why it was not mounted.
     pub reason: String,
 }
@@ -58,7 +58,7 @@ impl fmt::Display for Unsatisfied {
         write!(
             formatter,
             "write grant `{}` (rule `{}`) was not applied: {}",
-            self.anchor.display(),
+            self.path.display(),
             self.rule,
             self.reason
         )
@@ -94,20 +94,20 @@ pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>> {
         if rule.starts_with('!') || !is_narrow_reallow(&modify[..index], rule) {
             continue;
         }
-        let Some(anchor) = exact_or_subtree_root(rule) else {
+        let Some(path) = exact_or_subtree_root(rule) else {
             continue;
         };
-        if !list.allows(&anchor) {
+        if !list.allows(&path) {
             continue;
         }
         let kind = if rule.ends_with("/**") {
-            AnchorKind::Directory
+            PathKind::Directory
         } else {
-            AnchorKind::File
+            PathKind::File
         };
         grants.push(WriteGrant {
             rule: rule.clone(),
-            anchor,
+            path,
             kind,
         });
     }
@@ -125,7 +125,7 @@ pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>> {
 ///
 /// # Errors
 ///
-/// [`Error::WriteAnchor`] for a granted path that is a link, resolves
+/// [`Error::WritePath`] for a granted path that is a link, resolves
 /// through one, leaves `root`, or exists as the wrong kind of file;
 /// [`Error::Io`] and [`Error::Unresolved`] when the filesystem refuses.
 pub fn prepare_write_grants(modify: &[String], root: &Path) -> Result<Prepared> {
@@ -136,29 +136,29 @@ pub fn prepare_write_grants(modify: &[String], root: &Path) -> Result<Prepared> 
     })?;
     let mut prepared = Prepared::default();
     for grant in write_grants(modify)? {
-        if ensure_anchor(&root, &grant, &mut prepared)? {
-            prepared.created.push(grant.anchor);
+        if ensure_path(&root, &grant, &mut prepared)? {
+            prepared.created.push(grant.path);
         }
     }
     Ok(prepared)
 }
 
-/// Whether this call created the anchor.
-fn ensure_anchor(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> Result<bool> {
-    let Ok(relative) = grant.anchor.strip_prefix(root) else {
+/// Whether this call created the path.
+fn ensure_path(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> Result<bool> {
+    let Ok(relative) = grant.path.strip_prefix(root) else {
         return inspect_outside(root, grant, prepared);
     };
-    // The whole chain inside the root is checked before the anchor itself
-    // is looked at: inspecting the anchor follows the links above it, so a
-    // target that exists outside the root would pass for the anchor.
+    // The whole chain inside the root is checked before the path itself
+    // is looked at: inspecting the path follows the links above it, so a
+    // target that exists outside the root would pass for the path.
     validate_components(root, relative, grant)?;
 
-    match grant.anchor.symlink_metadata() {
+    match grant.path.symlink_metadata() {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
                 return Err(refused(grant, "must not be a symbolic link"));
             }
-            let canonical = grant.anchor.canonicalize().map_err(|error| {
+            let canonical = grant.path.canonicalize().map_err(|error| {
                 refused(
                     grant,
                     format!("must resolve inside `{}`: {error}", root.display()),
@@ -179,15 +179,11 @@ fn ensure_anchor(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> Re
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(Error::io(
-                "inspect write grant anchor",
-                &grant.anchor,
-                error,
-            ));
+            return Err(Error::io("inspect write grant path", &grant.path, error));
         }
     }
 
-    if let Some(parent) = grant.anchor.parent() {
+    if let Some(parent) = grant.path.parent() {
         let canonical = crate::path::create_write_root(parent)?;
         if !canonical.starts_with(root) {
             return Err(refused(
@@ -201,26 +197,26 @@ fn ensure_anchor(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> Re
         }
     }
     match grant.kind {
-        AnchorKind::File => {
+        PathKind::File => {
             // Created only if nothing is there, link included, with the
             // mode the user's mask gives an ordinary new file.
             open(
-                &grant.anchor,
+                &grant.path,
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
                 0o666,
             )
-            .map_err(|error| Error::io("create write grant anchor", &grant.anchor, error))?;
+            .map_err(|error| Error::io("create write grant path", &grant.path, error))?;
         }
-        AnchorKind::Directory => {
-            create_private_dir(&grant.anchor)
-                .map_err(|error| Error::io("create write grant anchor", &grant.anchor, error))?;
+        PathKind::Directory => {
+            create_private_dir(&grant.path)
+                .map_err(|error| Error::io("create write grant path", &grant.path, error))?;
         }
     }
     Ok(true)
 }
 
 fn inspect_outside(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> Result<bool> {
-    match grant.anchor.symlink_metadata() {
+    match grant.path.symlink_metadata() {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
                 return Err(refused(grant, "must not be a symbolic link"));
@@ -231,7 +227,7 @@ fn inspect_outside(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             prepared.unsatisfied.push(Unsatisfied {
                 rule: grant.rule.clone(),
-                anchor: grant.anchor.clone(),
+                path: grant.path.clone(),
                 reason: format!(
                     "the path does not exist and lies outside the preparation root `{}`, so its \
                      owner must create it first",
@@ -240,11 +236,7 @@ fn inspect_outside(root: &Path, grant: &WriteGrant, prepared: &mut Prepared) -> 
             });
             Ok(false)
         }
-        Err(error) => Err(Error::io(
-            "inspect write grant anchor",
-            &grant.anchor,
-            error,
-        )),
+        Err(error) => Err(Error::io("inspect write grant path", &grant.path, error)),
     }
 }
 
@@ -279,7 +271,7 @@ fn validate_components(root: &Path, relative: &Path, grant: &WriteGrant) -> Resu
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
             Err(error) => {
                 return Err(Error::io(
-                    "inspect a component of write grant anchor",
+                    "inspect a component of write grant path",
                     current,
                     error,
                 ));
@@ -291,8 +283,8 @@ fn validate_components(root: &Path, relative: &Path, grant: &WriteGrant) -> Resu
 
 fn check_kind(grant: &WriteGrant, metadata: &std::fs::Metadata) -> Result<()> {
     let matches = match grant.kind {
-        AnchorKind::File => metadata.is_file(),
-        AnchorKind::Directory => metadata.is_dir(),
+        PathKind::File => metadata.is_file(),
+        PathKind::Directory => metadata.is_dir(),
     };
     if matches {
         Ok(())
@@ -302,8 +294,8 @@ fn check_kind(grant: &WriteGrant, metadata: &std::fs::Metadata) -> Result<()> {
 }
 
 fn refused(grant: &WriteGrant, reason: impl Into<String>) -> Error {
-    Error::WriteAnchor {
-        anchor: grant.anchor.clone(),
+    Error::WritePath {
+        path: grant.path.clone(),
         rule: grant.rule.clone(),
         reason: reason.into(),
     }

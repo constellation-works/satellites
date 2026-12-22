@@ -20,7 +20,7 @@
 
 use cw_sandbox::Error;
 use cw_sandbox::bwrap::{
-    AnchorKind, Authority, Mask, Mounts, Network, Plan, Rules, Unmountable, Wrapper,
+    Authority, Mask, Mounts, Network, PathKind, Plan, Rules, Unmountable, Wrapper,
     prepare_write_grants, write_grants,
 };
 use cw_sandbox::rule::WriteScope;
@@ -507,7 +507,7 @@ fn write_grants_are_the_narrow_reallows_the_list_still_allows() {
     let grants = write_grants(&modify).expect("the grants");
     let found: Vec<_> = grants
         .iter()
-        .map(|grant| (grant.rule.as_str(), grant.anchor.as_path(), grant.kind))
+        .map(|grant| (grant.rule.as_str(), grant.path.as_path(), grant.kind))
         .collect();
 
     assert_eq!(
@@ -516,12 +516,12 @@ fn write_grants_are_the_narrow_reallows_the_list_still_allows() {
             (
                 "/w/.state/tmp/**",
                 Path::new("/w/.state/tmp"),
-                AnchorKind::Directory
+                PathKind::Directory
             ),
             (
                 "/w/.state/config.d",
                 Path::new("/w/.state/config.d"),
-                AnchorKind::File
+                PathKind::File
             ),
         ]
     );
@@ -552,7 +552,7 @@ fn preparing_grants_creates_what_is_absent_inside_the_root_and_nothing_outside()
     assert_eq!(mode(&cache), 0o700);
     assert_eq!(mode(&workspace.join(".state/deep")), 0o700);
     assert_eq!(prepared.unsatisfied.len(), 1);
-    assert_eq!(prepared.unsatisfied[0].anchor, foreign);
+    assert_eq!(prepared.unsatisfied[0].path, foreign);
     assert!(!foreign.exists());
     assert_eq!(again.created, Vec::<PathBuf>::new());
 }
@@ -584,7 +584,7 @@ fn preparing_grants_refuses_a_path_a_link_redirects() {
     ] {
         let prepared = prepare_write_grants(&grant(rule.clone()), &workspace);
         assert!(
-            matches!(prepared, Err(Error::WriteAnchor { .. })),
+            matches!(prepared, Err(Error::WritePath { .. })),
             "{rule}: {prepared:?}"
         );
     }

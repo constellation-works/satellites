@@ -316,11 +316,11 @@ pub enum Error {
         /// The path that was opened.
         path: PathBuf,
     },
-    /// The anchor of a narrow write grant cannot be used or created.
-    #[error("write grant anchor `{}` (rule `{rule}`) {reason}", anchor.display())]
-    WriteAnchor {
+    /// The path of a narrow write grant cannot be used or created.
+    #[error("write grant path `{}` (rule `{rule}`) {reason}", path.display())]
+    WritePath {
         /// The path that must exist for the rule to become a mount.
-        anchor: PathBuf,
+        path: PathBuf,
         /// The rule that grants it.
         rule: String,
         /// What is wrong with it.
@@ -396,7 +396,7 @@ impl Error {
             | Self::Descriptor { .. }
             | Self::NoBind { .. }
             | Self::Changed { .. }
-            | Self::WriteAnchor { .. }
+            | Self::WritePath { .. }
             | Self::NotLinux { .. }
             | Self::RenderOnly => Kind::Refused,
             Self::Escaped { .. } | Self::Unexpanded { .. } => Kind::Internal,

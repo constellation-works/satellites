@@ -14,12 +14,12 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 
 /// The distribution's Bubblewrap.
-pub const HOST: &str = "/usr/bin/bwrap";
+pub const WRAPPER: &str = "/usr/bin/bwrap";
 
 /// A Bubblewrap a plan may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wrapper {
-    /// [`HOST`], trusted by its path.
+    /// [`WRAPPER`], trusted by its path.
     Host,
     /// The caller's own binary at this absolute path, checked for root
     /// ownership each time it is about to run.
@@ -31,7 +31,7 @@ impl Wrapper {
     #[must_use]
     pub fn path(&self) -> &Path {
         match self {
-            Self::Host => Path::new(HOST),
+            Self::Host => Path::new(WRAPPER),
             Self::Candidate(path) => path,
         }
     }
@@ -49,7 +49,7 @@ impl Wrapper {
     /// [`Error::Untrusted`] for a candidate that fails the check.
     pub(crate) fn verified(&self) -> Result<PathBuf> {
         match self {
-            Self::Host => Ok(PathBuf::from(HOST)),
+            Self::Host => Ok(PathBuf::from(WRAPPER)),
             Self::Candidate(path) => {
                 verify_root_owned(path).map_err(|reason| Error::Untrusted {
                     path: path.clone(),
