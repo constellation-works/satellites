@@ -28,6 +28,7 @@ use std::fs;
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 /// What every plan from `Plan::render_only` starts with.
@@ -66,6 +67,17 @@ enum Shows {
     Parent,
     /// Something inside it. A file has nothing inside it.
     Inside,
+}
+
+/// What stands where a Git pointer file is expected.
+#[derive(Debug, Clone, Copy)]
+enum Pointer {
+    /// A link to a pointer that would otherwise be read.
+    Link,
+    /// A fifo, or for `commondir` a directory.
+    NotAFile,
+    /// A pointer padded past the size limit.
+    TooLarge,
 }
 
 /// One row: a fixture, the mounts in it and the path `alias` reports.
@@ -2539,4 +2551,78 @@ fn a_deny_parent_covered_by_a_broader_bind_is_reanchored() {
     ];
     assert_eq!(added(&from_rules), expected);
     assert_eq!(added(&from_raw), expected);
+}
+
+/// Put `pointer` at `path`, where `text` would be a good pointer.
+fn write_pointer(path: &Path, pointer: Pointer, text: &str) {
+    match pointer {
+        Pointer::Link => {
+            let target = path.with_extension("real");
+            fs::write(&target, text).expect("the linked pointer");
+            symlink(&target, path).expect("the link");
+        }
+        Pointer::NotAFile if path.ends_with("commondir") => {
+            fs::create_dir(path).expect("a directory for a pointer");
+        }
+        Pointer::NotAFile => {
+            let made = Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .expect("run mkfifo");
+            assert!(made.success(), "mkfifo: {made}");
+        }
+        Pointer::TooLarge => {
+            let padded = format!("{text}{}", " ".repeat(8 * 1024));
+            fs::write(path, padded).expect("the large pointer");
+        }
+    }
+}
+
+#[test]
+fn a_git_pointer_that_is_not_a_small_regular_file_is_refused() {
+    for name in [".git", "commondir"] {
+        for pointer in [Pointer::Link, Pointer::NotAFile, Pointer::TooLarge] {
+            let (_dir, root) = root();
+            let (worktree, metadata) = (root.join("worktree"), root.join("metadata"));
+            fs::create_dir(&worktree).expect("the worktree");
+            fs::create_dir(&metadata).expect("the Git directory");
+            let path = if name == ".git" {
+                write_pointer(&worktree.join(name), pointer, "gitdir: ../metadata\n");
+                worktree.join(name)
+            } else {
+                fs::write(worktree.join(".git"), "gitdir: ../metadata\n").expect("the pointer");
+                write_pointer(&metadata.join(name), pointer, ".\n");
+                metadata.join(name)
+            };
+            let mut plan = Plan::render_only();
+
+            let refused = plan.git_metadata(&worktree);
+
+            assert!(
+                matches!(&refused, Err(Error::Io { path: at, .. }) if *at == path),
+                "{name} {pointer:?}: {refused:?}"
+            );
+            assert_eq!(plan.args(), START, "{name} {pointer:?}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_git_directory_under_tmp_without_head_is_refused() {
+    let dir = tempfile::tempdir_in("/tmp").expect("a root under /tmp");
+    let root = dir.path().canonicalize().expect("resolve the root");
+    let (worktree, metadata) = (root.join("worktree"), root.join("metadata"));
+    fs::create_dir(&worktree).expect("the worktree");
+    fs::create_dir(&metadata).expect("a directory without HEAD");
+    fs::write(worktree.join(".git"), "gitdir: ../metadata\n").expect("the pointer");
+    let mut plan = Plan::render_only();
+
+    let refused = plan.git_metadata(&worktree);
+
+    assert!(
+        matches!(&refused, Err(Error::Git { path, .. }) if *path == metadata),
+        "{refused:?}"
+    );
+    assert_eq!(plan.args(), START);
 }
