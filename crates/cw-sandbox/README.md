@@ -307,7 +307,9 @@ Bubblewrap's:
 - **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when
   the child would still reach the path, or what a mount beneath it shows, through a
   bind of the plan or another mount of the same filesystem, and `hide` when the
-  plan grants a path inside it.
+  plan grants a path inside it. The other mounts are those of the table the caller
+  passes: `Mounts::host` reads the child's own, and any other table, as a test
+  parses, leaves that part unchecked.
 - **A descriptor mounts the object that was opened.** `bind_by_descriptor`, `pin`
   and `hold_at` put an open object in place of a path, so replacing the path
   afterwards changes nothing, and `Plan::evidence` names the object mounted.

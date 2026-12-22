@@ -35,8 +35,10 @@ struct Entry {
     mount_point: PathBuf,
 }
 
-/// A mount table.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// A mount table: where else a path can be reached. A plan that hides a
+/// path is checked against [`Self::host`], the table of the host view its
+/// child gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mounts {
     entries: Vec<Entry>,
 }
@@ -56,6 +58,12 @@ impl Mounts {
 
     /// Parse a table in the format of `/proc/self/mountinfo`. A line with
     /// fewer than five fields is not a mount and is left out.
+    ///
+    /// For a test, or for a table read some other way. The check that
+    /// [`Plan::mask`](super::Plan::mask) and [`Plan::hide`](super::Plan::hide)
+    /// make for another path to what they hide sees only the mounts listed
+    /// here. Any table but the one the child's host view comes from, an
+    /// empty one above all, switches that check off.
     #[must_use]
     pub fn parse(text: &[u8]) -> Self {
         let entries = text

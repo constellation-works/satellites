@@ -90,6 +90,7 @@ pub struct Mask { pub sentinel: PathBuf, pub targets: Vec<PathBuf>, pub files: V
 pub struct Mounts { /* a mount table */ }
 impl Mounts {
     pub fn host() -> Result<Self, Error>;
+    /// For a test. Any table but the child's own switches the check for another path off.
     pub fn parse(text: &[u8]) -> Self;
     /// Another path at which `target` is reachable through a second mount.
     pub fn alias(&self, target: &Path) -> Result<Option<PathBuf>, Error>;
