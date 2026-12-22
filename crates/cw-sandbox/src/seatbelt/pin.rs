@@ -11,7 +11,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::filter::{glob_deny_matcher, rule_anchor};
+use super::filter::{escape, glob_deny_matcher, rule_anchor, text};
 use crate::error::{Error, Result, absolute};
 use crate::path::physical;
 
@@ -145,6 +145,29 @@ pub(super) fn pins(read: &[String], modify: &[String], scratch_roots: &[PathBuf]
         }
     }
     Ok(found)
+}
+
+/// The write denies that hold each existing directory above `paths`, which
+/// are physical, so that each keeps the name its clause is written for.
+///
+/// A mask or a read boundary is not told what the profile grants, so every
+/// ancestor but the filesystem root is pinned, writable or not: the clause
+/// changes nothing for one that nothing grants. It covers the directory
+/// entry itself, and names beneath it keep the answer of their own rules.
+pub(super) fn holder_pins(paths: &[String]) -> Result<String> {
+    let holders: BTreeSet<&Path> = paths
+        .iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .filter(|entry| entry.parent().is_some() && entry.symlink_metadata().is_ok())
+        .collect();
+    let mut clauses = String::new();
+    for holder in holders {
+        clauses.push_str(&format!(
+            "(deny file-write* (literal \"{}\"))\n",
+            escape(text("pinned directory", holder)?)
+        ));
+    }
+    Ok(clauses)
 }
 
 /// Append every existing entry strictly beneath `dir`. Links are not

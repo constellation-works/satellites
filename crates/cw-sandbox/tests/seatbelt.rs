@@ -799,6 +799,56 @@ fn what_holds_a_glob_match_beneath_a_scratch_root_is_pinned() {
     }
 }
 
+/// A mask and a read boundary hold the directories above their paths, before
+/// their own clauses.
+#[test]
+fn a_mask_and_a_read_boundary_pin_the_directories_above_them() {
+    let (_dir, root) = root();
+    let holder = root.join("a*/b");
+    fs::create_dir_all(holder.join("tree")).expect("a directory");
+    let tree = [holder.join("tree")];
+    let mut masked = Profile::empty();
+    masked.mask_subpaths(&tree).expect("a mask");
+    let mut file = Profile::empty();
+    file.mask_files(&[holder.join("absent")]).expect("a mask");
+    let mut boundary = Profile::empty();
+    boundary.read_boundary(&tree, &[], &[]).expect("a boundary");
+
+    let pin = |path: &Path| format!("(deny file-write* (literal \"{}\"))\n", path.display());
+    let own = holder.display();
+    for (profile, clauses) in [
+        (
+            masked,
+            format!(
+                "(deny file-read* file-write* (subpath \"{own}/tree\"))\n\
+                 (deny network-outbound (remote unix-socket (subpath \"{own}/tree\")))\n"
+            ),
+        ),
+        (
+            file,
+            format!("(deny file-read* file-write* (literal \"{own}/absent\"))\n"),
+        ),
+        (
+            boundary,
+            format!(
+                "(deny file-read* (subpath \"{own}/tree\"))\n\
+                 (deny file-write-unlink (subpath \"{own}/tree\"))\n"
+            ),
+        ),
+    ] {
+        let pins = [&root, &root.join("a*"), &holder]
+            .map(|path| pin(path))
+            .concat();
+        assert!(
+            profile.text().ends_with(&format!("{pins}{clauses}")),
+            "{}",
+            profile.text()
+        );
+        assert!(!profile.text().contains(&pin(Path::new("/"))));
+        assert!(!profile.text().contains(&pin(&holder.join("tree"))));
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn off_macos_there_is_no_seatbelt_and_no_command() {

@@ -259,6 +259,8 @@ Seatbelt's:
   that a read or a write rule denies gets a write deny on itself alone. For a glob
   deny the matches that exist are found, and the directories above each are pinned.
   Directories that could not be listed are returned, not skipped in silence.
+  `mask_subpaths`, `mask_files` and `read_boundary` hold every existing directory
+  above their paths the same way.
 - **A read-denied path stays where its deny is.** Seatbelt matches names, so each read
   deny is written with a second deny on renaming or removing the same paths. A
   confined process cannot rename a read-denied entry, move a file out of a
@@ -393,9 +395,6 @@ The broker's:
 - A read deny costs the denied entry its removal: Seatbelt has one operation for
   removing a name and renaming it, so a confined process can write a read-denied
   file but cannot delete it, or replace it by renaming another file onto it.
-- `Profile::read_boundary` holds a denied tree and what is beneath it, not what is
-  above it. A denied tree under a writable directory moves when that directory is
-  renamed, unless the caller pins the directory with `pin_denied_ancestors`.
 - A pin is for a path that exists when the profile is written. A glob deny still
   denies a name created later, but the directories above that name are not pinned.
   A match inside a directory that could not be listed has no pin either.
