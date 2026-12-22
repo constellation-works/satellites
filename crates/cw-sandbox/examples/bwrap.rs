@@ -44,7 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Off Linux, or without a usable Bubblewrap, show the options only.
         let rules = Rules::expand(&modify, None)?;
         let mut plan = Plan::render_only();
-        plan.rules(&rules, Unmountable::Refuse)?;
+        for grant in plan.rules(&rules, Unmountable::Refuse)?.grants {
+            println!("{grant}");
+        }
         println!("{}", plan.args().join(" "));
         println!("not run: {found:?}");
         return Ok(());
@@ -55,8 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //    then the rules: a deny that no mount could hold refuses the plan.
     let mut plan = Plan::host_readonly(wrapper.clone())?;
     plan.restore_scratch(&rules)?;
-    for unsatisfied in plan.rules(&rules, Unmountable::Refuse)? {
-        println!("{unsatisfied}");
+    for grant in plan.rules(&rules, Unmountable::Refuse)?.grants {
+        println!("{grant}");
     }
     plan.chdir(&workspace)?;
     println!("{}", plan.args().join(" "));

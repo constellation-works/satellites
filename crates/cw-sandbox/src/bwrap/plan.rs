@@ -11,7 +11,8 @@ use super::descriptor::{Authority, Evidence, another, inherit, prepare, status};
 use super::grant::Unsatisfied;
 use super::mask::Mask;
 use super::mount::Mounts;
-use super::rule::{Rules, exact_or_subtree_root, is_exact_or_subtree, overlaps_writable_root};
+use super::rule::{Rules, exact_or_subtree_root};
+use super::unmounted::{Unmounted, UnmountedDeny, unheld};
 use super::wrapper::Wrapper;
 use super::{git, mask, root, text};
 use crate::error::{Error, Result};
@@ -27,9 +28,12 @@ pub enum Unmountable {
     /// Refuse the plan when such a deny can name a path under a writable
     /// mount. For a caller that checks nothing after the child ends.
     Refuse,
-    /// Mount what exists and go on. For a caller that expands the denies
-    /// again after the child ends and compares the result with
-    /// [`Rules::expansion`], in a tree only this child writes.
+    /// Mount what exists and go on, listing each such deny in
+    /// [`Unmounted::denies`]. For a caller that expands the denies again
+    /// after the child ends and compares the result with
+    /// [`Rules::expansion`], in a tree only this child writes. The
+    /// expansion holds wildcard rules only, so a listed deny with no
+    /// wildcard is one whose own path that caller looks at.
     Defer,
 }
 
@@ -308,9 +312,10 @@ impl Plan {
     /// override it.
     ///
     /// A positive rule that is not a narrow re-allow must match a path
-    /// that exists. A narrow re-allow with no path on disk is returned,
-    /// not dropped in silence. A deny mounts only what exists:
-    /// `unmountable` says what happens to the rest. Earlier writable
+    /// that exists. A narrow re-allow with no path on disk is returned in
+    /// [`Unmounted::grants`]. A deny mounts only what exists:
+    /// `unmountable` says whether the rest refuses the plan or is returned
+    /// in [`Unmounted::denies`]. Earlier writable
     /// `--bind PATH PATH` mounts also count when checking overlap and
     /// anchoring the directories above a deny.
     ///
@@ -320,11 +325,7 @@ impl Plan {
     /// [`Error::Deny`] under [`Unmountable::Refuse`]; [`Error::Scope`] for
     /// a scoped rule whose path a link redirects; [`Error::Unresolved`] and
     /// [`Error::NotText`] for a path that cannot be written.
-    pub fn rules(
-        &mut self,
-        rules: &Rules<'_>,
-        unmountable: Unmountable,
-    ) -> Result<Vec<Unsatisfied>> {
+    pub fn rules(&mut self, rules: &Rules<'_>, unmountable: Unmountable) -> Result<Unmounted> {
         self.transact(|plan| {
             let mut mounts = identity_mounts(&plan.args);
             let mut writable = rules.writable_roots.clone();
@@ -343,12 +344,22 @@ impl Plan {
                     mounts.push(("--bind", path));
                 }
             }
-            let mut dropped = Vec::new();
+            let (mut grants, mut denies) = (Vec::new(), Vec::new());
             for (index, rule) in rules.modify.iter().enumerate() {
                 if let Some(denied) = rule.strip_prefix('!') {
                     let paths = rules.mount_paths(denied, false, false)?;
-                    if unmountable == Unmountable::Refuse {
-                        refuse_unmountable(rules, denied, &paths, &writable)?;
+                    let reason = match (unheld(rules, denied, &paths, &writable), unmountable) {
+                        (Ok(reason), _) => reason,
+                        (Err(error), Unmountable::Refuse) => return Err(error),
+                        // What cannot be inspected is not known to be held.
+                        (Err(error), Unmountable::Defer) => Some(error.to_string()),
+                    };
+                    if let Some(reason) = reason {
+                        let rule = denied.to_owned();
+                        match unmountable {
+                            Unmountable::Refuse => return Err(Error::Deny { rule, reason }),
+                            Unmountable::Defer => denies.push(UnmountedDeny { rule, reason }),
+                        }
                     }
                     for path in paths {
                         anchor_deny_parents(&mut plan.args, &mut mounts, &path)?;
@@ -364,7 +375,7 @@ impl Plan {
                     }
                     let paths = rules.mount_paths(rule, false, true)?;
                     if paths.is_empty() {
-                        dropped.push(Unsatisfied {
+                        grants.push(Unsatisfied {
                             rule: rule.clone(),
                             anchor,
                             reason: "no path on disk matches the rule, so there is nothing to \
@@ -379,7 +390,7 @@ impl Plan {
                     }
                 }
             }
-            Ok(dropped)
+            Ok(Unmounted { grants, denies })
         })
     }
 
@@ -799,65 +810,6 @@ fn descriptor_option(option: &str) -> Option<&'static str> {
         "--ro-bind" => Some("--ro-bind-fd"),
         _ => None,
     }
-}
-
-/// Refuse a deny that no mount holds and that nobody checks afterwards.
-fn refuse_unmountable(
-    rules: &Rules<'_>,
-    denied: &str,
-    paths: &[PathBuf],
-    writable: &[PathBuf],
-) -> Result<()> {
-    // Exact and subtree rules bypass wildcard expansion. A dangling link
-    // still has a directory entry even though it has no mount source.
-    if paths.is_empty()
-        && let Some(root) = exact_or_subtree_root(denied)
-    {
-        match root.symlink_metadata() {
-            Ok(metadata) if metadata.is_symlink() => {
-                return Err(Error::Deny {
-                    rule: denied.to_owned(),
-                    reason: format!("it matches dangling link `{}`", root.display()),
-                });
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Error::io("inspect denied path", root, error)),
-        }
-    }
-    // A missing path cannot receive a read-only mount, and a wildcard
-    // names paths that do not exist yet.
-    if (!is_exact_or_subtree(denied) || paths.is_empty())
-        && overlaps_writable_root(denied, writable)
-    {
-        let reason = if paths.is_empty() && is_exact_or_subtree(denied) {
-            "its path does not exist, so nothing can be mounted read-only there, and a \
-             writable mount reaches it"
-        } else {
-            "a mount cannot hold a wildcard for names created later, and a writable mount \
-             reaches it"
-        };
-        return Err(Error::Deny {
-            rule: denied.to_owned(),
-            reason: reason.to_owned(),
-        });
-    }
-    // A dangling match has nothing to mount read-only, and its target can
-    // be created through it.
-    if let Some(dangling) = rules.expanded.get(denied).and_then(|matches| {
-        matches
-            .iter()
-            .find(|entry| entry.target.resolved().is_none())
-    }) {
-        return Err(Error::Deny {
-            rule: denied.to_owned(),
-            reason: format!(
-                "it matches dangling link `{}`, whose target could be created through it",
-                dangling.entry.display()
-            ),
-        });
-    }
-    Ok(())
 }
 
 fn push_mount(args: &mut Vec<String>, option: &str, path: &Path) -> Result<()> {

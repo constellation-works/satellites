@@ -230,10 +230,20 @@ fn mounted(modify: &[String], unmountable: Unmountable) -> (Plan, Vec<String>) {
     let dropped = plan
         .rules(&rules, unmountable)
         .expect("mount the rules")
+        .grants
         .into_iter()
         .map(|unsatisfied| unsatisfied.rule)
         .collect();
     (plan, dropped)
+}
+
+/// Mount `rules` onto `plan`, with nothing left unmounted.
+fn mount_all(plan: &mut Plan, rules: &Rules<'_>) {
+    let unmounted = plan
+        .rules(rules, Unmountable::Refuse)
+        .expect("mount the rules");
+    assert!(unmounted.grants.is_empty(), "{unmounted:?}");
+    assert!(unmounted.denies.is_empty(), "{unmounted:?}");
 }
 
 /// The error the rule clause gives for `modify`, with the plan it left.
@@ -647,6 +657,21 @@ fn refuse_mode_refuses_a_deny_no_mount_can_hold() {
             START,
             "a refused clause leaves the plan as it was"
         );
+
+        // The other mode lists the same deny with the same reason.
+        let rules = Rules::expand(&modify, None).expect("expand the rules");
+        let deferred = Plan::render_only()
+            .rules(&rules, Unmountable::Defer)
+            .expect("mount what exists");
+        let listed: Vec<_> = deferred
+            .denies
+            .iter()
+            .map(|deny| (&deny.rule, &deny.reason))
+            .collect();
+        assert!(
+            matches!(&error, Error::Deny { rule, reason } if listed == [(rule, reason)]),
+            "{denied}: {error:?}, {deferred:?}"
+        );
     }
     assert!(!workspace.join("Cargo.lock").exists() && !workspace.join("secrets").exists());
 }
@@ -724,6 +749,13 @@ fn refuse_mode_allows_an_absent_deny_no_writable_mount_reaches() {
 
     let workspace = exact(&workspace);
     assert_eq!(added(&plan), ["--bind", &workspace, &workspace]);
+
+    // It needs no mount, so the other mode has nothing to report either.
+    let rules = Rules::expand(&modify, None).expect("expand the rules");
+    let deferred = Plan::render_only()
+        .rules(&rules, Unmountable::Defer)
+        .expect("mount what exists");
+    assert!(deferred.denies.is_empty(), "{deferred:?}");
 }
 
 /// A re-allow that a later deny covers is never bound, so it is not writable
@@ -749,8 +781,7 @@ fn a_shadowed_reallow_is_not_a_writable_root() {
         let rules = Rules::expand(&modify, None).expect("expand the rules");
         assert!(rules.writable_roots().is_empty(), "{modify:?}");
         let mut plan = Plan::render_only();
-        plan.rules(&rules, Unmountable::Refuse)
-            .expect("nothing writable reaches the deny");
+        mount_all(&mut plan, &rules);
         assert!(!added(&plan).contains(&"--bind"), "{:?}", added(&plan));
     }
 
@@ -803,8 +834,17 @@ fn defer_mode_mounts_what_exists_and_gives_the_expansion_to_compare() {
 
     let rules = Rules::expand(&modify, None).expect("expand the rules");
     let mut plan = Plan::render_only();
-    plan.rules(&rules, Unmountable::Defer)
+    let unmounted = plan
+        .rules(&rules, Unmountable::Defer)
         .expect("mount what exists");
+    let listed: Vec<_> = unmounted
+        .denies
+        .iter()
+        .map(|deny| deny.rule.as_str())
+        .collect();
+    let denied: Vec<_> = modify[1..].iter().map(|rule| &rule[1..]).collect();
+    assert_eq!(listed, denied);
+    assert!(unmounted.grants.is_empty(), "{unmounted:?}");
 
     let (workspace_text, app, existing_text) = (
         exact(&workspace),
@@ -2241,8 +2281,7 @@ fn a_rule_for_the_entries_of_a_directory_does_not_name_it() {
     ] {
         let rules = Rules::expand(&rules, scope).expect("expand");
         let mut plan = Plan::render_only();
-        plan.rules(&rules, Unmountable::Refuse)
-            .expect("mount the rule");
+        mount_all(&mut plan, &rules);
 
         assert_eq!(
             rules.writable_roots(),
@@ -2267,8 +2306,7 @@ fn a_deny_for_the_entries_of_a_link_to_a_file_names_nothing() {
     let rules = Rules::expand(&modify, None).expect("expand");
     let mut plan = Plan::render_only();
 
-    plan.rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut plan, &rules);
 }
 
 #[test]
@@ -2389,12 +2427,13 @@ fn rules_cover_an_earlier_writable_identity_bind() {
             let refusal = plan.rules(&rules, Unmountable::Refuse);
             assert!(matches!(refusal, Err(Error::Deny { .. })), "{refusal:?}");
             assert_eq!(plan.args(), before);
-            plan.rules(&rules, Unmountable::Defer).expect("guarded");
+            let unmounted = plan.rules(&rules, Unmountable::Defer).expect("guarded");
+            assert_eq!(unmounted.denies.len(), 1, "{unmounted:?}");
             assert_eq!(plan.args(), before);
         }
         let modify = [deny(&exact(&key))];
         let rules = Rules::expand(&modify, None).expect("rules");
-        plan.rules(&rules, Unmountable::Refuse).expect("mounted");
+        mount_all(&mut plan, &rules);
         assert!(plan.args().ends_with(&[
             "--bind".into(),
             exact(&parent),
@@ -2481,9 +2520,7 @@ fn a_deny_parent_covered_by_a_broader_bind_is_reanchored() {
     from_raw.raw(["--bind".to_owned(), exact(&parent), exact(&parent)]);
     let modify = [subtree(&workspace), deny(&exact(&key))];
     let rules = Rules::expand(&modify, None).expect("expand the rules");
-    from_raw
-        .rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut from_raw, &rules);
 
     let (workspace, parent, key) = (exact(&workspace), exact(&parent), exact(&key));
     let expected = [

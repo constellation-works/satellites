@@ -102,12 +102,20 @@ fn deny(rule: &str) -> String {
     format!("!{rule}")
 }
 
+/// Mount `rules` onto `plan`, with nothing left unmounted.
+fn mount_all(plan: &mut Plan, rules: &Rules<'_>) {
+    let unmounted = plan
+        .rules(rules, Unmountable::Refuse)
+        .expect("mount the rules");
+    assert!(unmounted.grants.is_empty(), "{unmounted:?}");
+    assert!(unmounted.denies.is_empty(), "{unmounted:?}");
+}
+
 /// The host read-only, with the rule clause applied.
 fn host_with_rules(wrapper: Wrapper, modify: &[String]) -> Plan {
     let rules = Rules::expand(modify, None).expect("expand the rules");
     let mut plan = Plan::host_readonly(wrapper).expect("the host view");
-    plan.rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut plan, &rules);
     plan
 }
 
@@ -327,7 +335,7 @@ fn a_directory_above_a_deny_cannot_be_renamed_aside() {
     plan.raw(["--bind".to_owned(), exact(&workspace), exact(&workspace)]);
     let modify = [deny(&exact(&key))];
     let rules = Rules::expand(&modify, None).expect("expand");
-    plan.rules(&rules, Unmountable::Refuse).expect("mount");
+    mount_all(&mut plan, &rules);
 
     let ran = run(
         &plan,
@@ -421,9 +429,7 @@ fn a_deny_parent_covered_by_a_broader_bind_cannot_be_renamed_aside() {
     from_raw.raw(["--bind".to_owned(), exact(&parent), exact(&parent)]);
     let modify = [subtree(&workspace), deny(&exact(&key))];
     let rules = Rules::expand(&modify, None).expect("expand the rules");
-    from_raw
-        .rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut from_raw, &rules);
 
     for (case, plan) in [("narrow positive rule", from_rules), ("raw bind", from_raw)] {
         let ran = run(
@@ -473,9 +479,7 @@ try planted sh -c 'mkdir "$1/workspace" && printf x > "$1/workspace/key"' sh "$R
     restored
         .restore_scratch(&rules)
         .expect("restore the parents");
-    restored
-        .rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut restored, &rules);
     let ran = run(&restored, script, &[("ROOT", &root)]);
     assert_eq!(
         results(&ran),
@@ -487,8 +491,7 @@ try planted sh -c 'mkdir "$1/workspace" && printf x > "$1/workspace/key"' sh "$R
     // The same rules without the restore: the parent moves, and a file is
     // planted where the denied one was.
     let mut bare = Plan::host_readonly(wrapper).expect("the host view");
-    bare.rules(&rules, Unmountable::Refuse)
-        .expect("mount the rules");
+    mount_all(&mut bare, &rules);
     let ran = run(&bare, script, &[("ROOT", &root)]);
     assert_eq!(
         results(&ran),

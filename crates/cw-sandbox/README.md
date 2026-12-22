@@ -46,7 +46,7 @@ Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `fd` | Unix | `Inherited` and `attach`, which hand a child descriptors at fixed numbers; `Source`, a shared open object, for these and for a mount by descriptor; `clear_of`, which moves a descriptor above them |
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `WriteScope`; `probe`, `probe_fresh` and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
-| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
+| `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
 | `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
 | `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
@@ -126,8 +126,9 @@ plan.restore_scratch(&rules)?;
 // 3. The next clause counts this earlier writable bind when applying denies.
 plan.raw(["--bind", cache, cache]);
 // 4. The writable binds, then each deny and narrow re-allow in rule order.
-let unsatisfied = plan.rules(&rules, Unmountable::Refuse)?;
-# drop(unsatisfied);
+//    What could not be mounted comes back.
+let unmounted = plan.rules(&rules, Unmountable::Refuse)?;
+# drop(unmounted);
 // 5. What must stay hidden, last, so no earlier mount shows it again. A
 //    path that is not there to hide comes back.
 let absent = plan.hide(hidden, &Mounts::host()?)?;
@@ -144,7 +145,8 @@ is a read-only mount over what is there when the plan is written. `Unmountable`
 says what the rule clause does with a deny that no mount can hold, one whose path
 is absent or one with a wildcard: `Refuse` refuses the plan where a writable mount
 reaches it, for a caller that checks nothing afterwards, and `Defer` mounts what
-exists and leaves the comparison of `Rules::expansion` after the run to the caller.
+exists, returns those denies in `Unmounted::denies` and leaves the check after the run
+to the caller: `Rules::expansion` holds what each wildcard matched, to compare with.
 
 `git_metadata` trusts what a checkout's `.git` says. Where `.git` is a file, the
 directory it names, and the one that directory's `commondir` names, are shown
@@ -304,8 +306,8 @@ Bubblewrap's:
   create writable on the private `/tmp`.
 - **A deny no mount can hold is refused, or handed over.** `Unmountable::Refuse`
   refuses a plan whose deny names an absent path or a wildcard under a writable
-  mount, or matches a dangling link. `Unmountable::Defer` returns the matches the
-  mounts were made from.
+  mount, or matches a dangling link. `Unmountable::Defer` mounts what exists and
+  returns exactly those denies, each with the reason it would have been refused for.
 - **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when
   the child would still reach the path, or what a mount beneath it shows, through a
   bind of the plan or another mount of the same filesystem, and `hide` when the

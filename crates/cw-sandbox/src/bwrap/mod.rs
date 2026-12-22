@@ -51,6 +51,7 @@ mod root;
 mod rule;
 #[cfg(test)]
 mod tests;
+mod unmounted;
 mod wrapper;
 
 use std::path::Path;
@@ -66,6 +67,7 @@ pub use mount::Mounts;
 pub use plan::{Plan, Unmountable};
 pub use probe::{Probe, Shortfall, probe, probe_as};
 pub use rule::Rules;
+pub use unmounted::{Unmounted, UnmountedDeny};
 pub use wrapper::{HOST, Wrapper};
 
 /// `path` as an argument. An argument list is text here, and another
