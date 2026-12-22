@@ -44,9 +44,6 @@ pub enum Unmountable {
 /// The order is the caller's: its own options go between the clauses with
 /// [`Self::raw`]. A clause that returns an error leaves the plan as it
 /// was.
-///
-/// Equality compares the options and the wrapper, not the open mount
-/// sources.
 pub struct Plan {
     wrapper: Wrapper,
     args: Vec<String>,
@@ -734,14 +731,6 @@ impl fmt::Debug for Plan {
             .finish()
     }
 }
-
-impl PartialEq for Plan {
-    fn eq(&self, other: &Self) -> bool {
-        self.wrapper == other.wrapper && self.args == other.args
-    }
-}
-
-impl Eq for Plan {}
 
 /// Pathname binds onto the same location, in application order. Store the
 /// physical path so an alias and the rules below it use the same spelling.

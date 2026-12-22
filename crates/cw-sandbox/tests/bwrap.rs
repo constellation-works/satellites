@@ -449,7 +449,7 @@ fn a_deny_is_mounted_after_the_writable_root_above_it() {
         ]
     );
     assert_eq!(dropped, Vec::<String>::new());
-    assert_eq!(plan, again);
+    assert_eq!(plan.args(), again.args());
 }
 
 /// Each writable directory above a mounted deny is bound onto itself, so
