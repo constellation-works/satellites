@@ -47,7 +47,6 @@ Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network`, `ReadBoundary` and `WriteScope`; `probe`, `probe_fresh` and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
 | `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
-| `process` | Unix; answers on Linux and macOS | `StartKey`, a pid with its start time; `start_key` and `start_and_parent` |
 | `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
 ## Seatbelt
@@ -540,10 +539,9 @@ Unix, so a caller can test what it would grant on macOS. `Ruleset` and
 compared with a stored copy on any of them; off macOS `seatbelt::probe()` is
 `NotMacos` and `Profile::confine` finds no wrapper. `bwrap` builds on Unix for the
 same reason; off Linux `bwrap::probe()` is `NotLinux` and `Plan::confine` and
-`Plan::pin` are errors. `process` and `broker` build on
-Unix. They answer on
-Linux and macOS: on another Unix `process::start_key` is `None`,
-`Anchor::for_sandbox` is an error and every peer is closed.
+`Plan::pin` are errors. `broker` builds on Unix. It answers on Linux and macOS: on
+another Unix no process can be identified, so `Anchor::for_sandbox` is an error and
+every peer is closed.
 
 The crate uses `libc` in `src/fd/` and in `src/landlock/ruleset.rs`, for the calls a
 child makes between `fork` and `exec` and for the three Landlock syscalls, and in

@@ -9,8 +9,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
+use crate::broker::RunSocket;
 use crate::broker::socket::{Kept, sweep};
-use crate::process::{Presence, StartKey};
+use crate::process::{Presence, StartKey, start_key};
 
 const OWNER: StartKey = StartKey {
     pid: 4242,
@@ -99,4 +100,16 @@ fn a_record_with_a_field_after_the_start_time_is_never_looked_up() {
 
     assert_eq!(swept.kept, [(dir.clone(), Kept::BadOwnerRecord)]);
     assert!(dir.join("broker.sock").exists() && dir.join("owner").exists());
+}
+
+#[test]
+fn a_run_directory_records_this_process_under_its_start_key() {
+    let root = parent();
+    let socket = RunSocket::create(&root.path().join("broker")).expect("a run socket");
+    let own = start_key(std::process::id()).expect("own start key");
+
+    assert_eq!(
+        fs::read_to_string(socket.dir().join("owner")).expect("owner record"),
+        format!("{} {}\n", own.pid, own.start)
+    );
 }

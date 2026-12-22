@@ -51,7 +51,7 @@ Counted from the per-file verdicts, roughly half of the 11,400 non-test lines in
 | `path` | Unix | physical-path resolution with a missing tail; creating a write root one component at a time | 1 |
 | `fd` | Unix | passing chosen descriptors to a child at fixed numbers | 1 |
 | `landlock` | Linux | the ABI query, grants, the carve-out algebra, the boundary, the ruleset writer, the TCP-only ruleset | 1 |
-| `process` | Linux, macOS | a process's start key and parent; on Linux the pid-namespace leader and its identity | 2 |
+| `process` (crate-only) | Linux, macOS | a process's start key and parent; on Linux the pid-namespace leader and its identity | 2 |
 | `broker` | Linux, macOS | the run socket, the anchor, the server, the client exchange ([contract](specs/broker.md)) | 2 |
 | `seatbelt` | Unix to render, macOS to run | the wrapper path, the apply probe, SBPL escaping and filters, the profile writer | 3 |
 | `bwrap` | Linux to run, any to render | wrapper trust, the apply probe, the mountinfo reader, the plan writer | 4 |

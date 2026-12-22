@@ -20,8 +20,6 @@
 //! - [`bwrap`]: a Bubblewrap argument list written clause by clause, the
 //!   trusted wrapper that runs it, and the trial that says whether a child
 //!   can be confined. Unix to write a plan; Linux to run under one.
-//! - [`process`]: what names a process for its whole life, and its parent.
-//!   Unix; it answers on Linux and macOS.
 //! - [`broker`]: a per-run socket on which a host serves calls to its
 //!   confined child, with each peer placed by the kernel. Unix; peers are
 //!   authenticated on Linux and macOS.
@@ -33,7 +31,7 @@
 //!
 //! The crate uses `libc` in [`fd`] and in the Landlock ruleset, for the
 //! calls a child makes between `fork` and `exec` and for the three Landlock
-//! syscalls, in [`process`] and [`broker`], to read a process's identity
+//! syscalls, in [`broker`] and what it asks about a process, to read a process's identity
 //! and a socket peer's credentials, in the Seatbelt probe, to ask the
 //! kernel whether this process is already sandboxed, and in [`bwrap`]'s
 //! `descriptor.rs` and `probe/linux.rs`, to open and inspect a mount
@@ -58,7 +56,7 @@ pub mod landlock;
 #[cfg(unix)]
 pub mod path;
 #[cfg(unix)]
-pub mod process;
+mod process;
 pub mod rule;
 #[cfg(unix)]
 pub mod seatbelt;
