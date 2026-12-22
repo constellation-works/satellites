@@ -102,7 +102,8 @@ impl Run {
 
     /// Give the child `bytes` on its stdin, written from a thread; the pipe
     /// is closed when the write ends. A child that exits without reading all
-    /// of it is not an error.
+    /// of it is not an error, while `SIGPIPE` is ignored, as Rust programs
+    /// leave it.
     pub fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
         self.input = Some(bytes.into());
         self
