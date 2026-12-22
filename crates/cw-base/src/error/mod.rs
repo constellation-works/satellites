@@ -12,6 +12,19 @@
 //! known. A caller that does know the unit gets the typed error back with
 //! [`Error::downcast_ref`].
 //!
+//! # Limits
+//!
+//! - [`Error::downcast_ref`] looks at the error given to [`Error::new`], not
+//!   at that error's sources. A unit that receives an [`Error`] forwards it;
+//!   wrapping it in another hides the first unit's typed error from the
+//!   downcast.
+//! - A code is not checked. Which [`Kind`] and which code a failure has are
+//!   behavior that callers rely on, and changing either breaks them without a
+//!   compile error.
+//! - `Display`, `Debug` and the source chain are passed on as they are,
+//!   neither redacted nor escaped. Keep secrets out of a unit's error, and
+//!   escape what is printed to a terminal.
+//!
 //! The code belongs to the project, not to a kit crate: a kit crate's error
 //! has a [`Kind`] and no code, and the unit that wraps it names the code,
 //! because the code is that project's contract with its users.

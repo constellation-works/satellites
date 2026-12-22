@@ -22,7 +22,12 @@ impl Clock {
         }
     }
 
-    /// A clock that always answers `at`, in UTC.
+    /// A clock that always answers `at`, in UTC. It never advances.
+    ///
+    /// # Panics
+    ///
+    /// When `at` in UTC is outside the years the `time` crate holds, which an
+    /// offset can bring about at either end of them.
     #[must_use]
     pub fn fixed(at: OffsetDateTime) -> Self {
         Self {
@@ -31,6 +36,9 @@ impl Clock {
     }
 
     /// The current time, in UTC.
+    ///
+    /// The system clock is wall-clock time: it can be set, and can answer an
+    /// earlier time than it did before. Do not measure durations with it.
     #[must_use]
     pub fn now(&self) -> OffsetDateTime {
         match self.source {
@@ -44,7 +52,8 @@ impl Clock {
     /// # Errors
     ///
     /// [`TimestampError::Format`] when the time is outside the years RFC 3339
-    /// can write (0 to 9999), which only a pinned clock can reach.
+    /// can write (0 to 9999). A clock pinned to what
+    /// [`parse_rfc3339`](super::parse_rfc3339) returned is always inside them.
     pub fn now_rfc3339(&self) -> Result<String, TimestampError> {
         format_rfc3339(self.now())
     }
