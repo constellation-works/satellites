@@ -65,10 +65,10 @@ impl Plan {
     pub fn args(&self) -> &[String];
     pub fn wrapper(&self) -> &Wrapper;
     pub fn evidence(&self) -> &[Evidence];
-    /// `<wrapper> <options> -- <program> <args>`, with an empty environment.
     /// Descriptors for the child. A mount source on or below a target is
     /// passed as a copy above every target.
     pub fn inherit(&mut self, fds: &[Inherited]);
+    /// `<wrapper> <options> -- <program> <args>`, with an empty environment.
     pub fn confine(&self, program, args) -> Result<Command, Error>;
     /// The caller's trusted options, appended verbatim.
     pub fn raw(&mut self, args);
