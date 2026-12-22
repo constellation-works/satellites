@@ -257,8 +257,10 @@ fn push_glob(out: &mut String, glob: &str) {
         match character {
             '*' if characters.next_if_eq(&'*').is_some() => {
                 if characters.next_if_eq(&'/').is_some() {
-                    // Zero or more whole directory components.
-                    out.push_str("([^/]+/)*");
+                    // Any number of leading directories, as `Glob` reads it.
+                    // After other text in a component the `/` may follow
+                    // that text directly.
+                    out.push_str("(.*/)?");
                 } else {
                     out.push_str(".*");
                 }

@@ -85,7 +85,7 @@ fn clauses_are_written_in_the_order_they_are_called() {
          (allow file-write* (subpath \"/cw-golden/ws\"))\n\
          (deny file-write* (subpath \"/cw-golden/ws/.git\"))\n\
          (allow file-write* (subpath \"/cw-golden/ws/.git/objects\"))\n\
-         (deny file-write* (regex \"^/[Cc][Ww]-[Gg][Oo][Ll][Dd][Ee][Nn]/[Ww][Ss]/([^/]+/)*\\\\.[Ee][Nn][Vv]$\"))\n\
+         (deny file-write* (regex \"^/[Cc][Ww]-[Gg][Oo][Ll][Dd][Ee][Nn]/[Ww][Ss]/(.*/)?\\\\.[Ee][Nn][Vv]$\"))\n\
          (allow file-read* (subpath \"/cw-golden/home/.ssh\"))\n\
          (deny file-read* (subpath \"/cw-golden/home/.ssh\"))\n\
          (deny file-write-unlink (subpath \"/cw-golden/home/.ssh\"))\n"
@@ -102,13 +102,13 @@ fn a_glob_becomes_a_regex_that_ignores_case_and_a_trailing_subtree_a_subpath() {
         ("/**", "(subpath \"/\")"),
         ("/cw-1/*.md", "(regex \"^/[Cc][Ww]-1/[^/]*\\\\.[Mm][Dd]$\")"),
         ("/cw-1/?", "(regex \"^/[Cc][Ww]-1/[^/]$\")"),
-        ("/cw-1/**/x", "(regex \"^/[Cc][Ww]-1/([^/]+/)*[Xx]$\")"),
+        ("/cw-1/**/x", "(regex \"^/[Cc][Ww]-1/(.*/)?[Xx]$\")"),
         ("/cw-1/x**", "(regex \"^/[Cc][Ww]-1/[Xx].*$\")"),
-        ("/cw-1/**/*", "(regex \"^/[Cc][Ww]-1/([^/]+/)*[^/]*$\")"),
+        ("/cw-1/**/*", "(regex \"^/[Cc][Ww]-1/(.*/)?[^/]*$\")"),
         // A trailing `/**` covers the path before it, wildcards or not.
         (
             "/cw-1/**/.x/**",
-            "(regex \"^/[Cc][Ww]-1/([^/]+/)*\\\\.[Xx](/.*)?$\")",
+            "(regex \"^/[Cc][Ww]-1/(.*/)?\\\\.[Xx](/.*)?$\")",
         ),
         ("/cw-1/*/x/**", "(regex \"^/[Cc][Ww]-1/[^/]*/[Xx](/.*)?$\")"),
         ("/cw-1/x*/**", "(regex \"^/[Cc][Ww]-1/[Xx][^/]*(/.*)?$\")"),
@@ -277,8 +277,8 @@ fn a_prefix_that_resolves_to_the_root_is_joined_with_one_slash() {
         profile.text(),
         "(deny file-read* (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
          (deny file-write-unlink (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
-         (deny file-read* (regex \"^/([^/]+/)*\\\\.[Xx](/.*)?$\"))\n\
-         (deny file-write-unlink (regex \"^/([^/]+/)*\\\\.[Xx](/.*)?$\"))\n"
+         (deny file-read* (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n\
+         (deny file-write-unlink (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n"
     );
 }
 
