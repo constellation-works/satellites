@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use tempfile::{Builder, NamedTempFile};
 
+use super::names_no_file;
 use crate::error::{Error, Result};
 use crate::sync::{parent_of, sync_parent};
 
@@ -28,11 +29,16 @@ const TEMPORARY_PREFIX: &str = ".cw-fs-tmp-";
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when any step fails, the directory flush included (a
-/// filesystem that cannot flush directories at all is tolerated). On native
+/// [`Error::Io`] when the path has no file name, such as `/`, `..` or an
+/// empty path (its source is [`std::io::ErrorKind::InvalidInput`]), or when
+/// any step fails, the directory flush included (a filesystem that cannot
+/// flush directories at all is tolerated). On native
 /// Windows the directory flush is a no-op. An error from the directory flush
 /// ("sync directory") comes after `path` already holds the new bytes.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if path.file_name().is_none() {
+        return Err(names_no_file("replace", path));
+    }
     let staged = stage(path, bytes)?;
     staged
         .persist(path)
@@ -47,10 +53,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`Error::Io`] when the name is taken (its source is
-/// [`std::io::ErrorKind::AlreadyExists`]) or any step fails. An error from
-/// the directory flush ("sync directory") comes after `path` already exists.
+/// [`Error::Io`] when the path has no file name (its source is
+/// [`std::io::ErrorKind::InvalidInput`]), when the name is taken (its source
+/// is [`std::io::ErrorKind::AlreadyExists`]) or when any step fails. An error
+/// from the directory flush ("sync directory") comes after `path` already
+/// exists.
 pub fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    if path.file_name().is_none() {
+        return Err(names_no_file("create", path));
+    }
     let staged = stage(path, bytes)?;
     staged
         .persist_noclobber(path)

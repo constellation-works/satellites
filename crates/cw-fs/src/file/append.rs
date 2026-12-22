@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+use super::names_no_file;
 use super::open::{Access, open_regular};
 use crate::error::{Error, Result};
 use crate::inspect::check_owner_and_mode;
@@ -37,10 +38,15 @@ use crate::sync::sync_parent;
 ///
 /// [`Error::Symlink`], [`Error::NotRegular`], [`Error::ForeignOwner`] or
 /// [`Error::Permissions`] for an existing file that is refused;
-/// [`Error::Io`] when a step fails, a short write included (its source is
-/// [`std::io::ErrorKind::WriteZero`]). An error from the directory flush
-/// ("sync directory") comes after the line is already in the new file.
+/// [`Error::Io`] for an empty path (its source is
+/// [`std::io::ErrorKind::InvalidInput`]) or when a step fails, a short write
+/// included (its source is [`std::io::ErrorKind::WriteZero`]). An error
+/// from the directory flush ("sync directory") comes after the line is
+/// already in the new file.
 pub fn append(path: &Path, line: &[u8]) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(names_no_file("append to", path));
+    }
     let (mut file, created) = match create(path) {
         Ok(file) => (file, true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {

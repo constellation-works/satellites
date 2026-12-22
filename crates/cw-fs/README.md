@@ -20,6 +20,41 @@ no record and no file name.
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
 
+Which directories these calls rely on is under
+[What the caller provides](#what-the-caller-provides).
+
+## What the caller provides
+
+No other user may be able to change the directories above a path given to this crate.
+`dir::private_root` checks that once, before the paths under it are used. The other calls
+judge only what this table names, on Unix by owner and mode:
+
+| Call | What it judges |
+|---|---|
+| `read`, `read_tail`, `append`, `Lock::acquire`, `inspect_file` | The file |
+| `list`, `inspect_dir` | The directory |
+| `remove` | The file and its directory |
+| `read_consistent` | The live directory and its parent |
+| `stage_copy`, `StagedDir::publish` | The live directory, its parent and every entry in the tree, for `publish` the staged one |
+| `write_atomic`, `create_new` | Neither the directory nor an existing file: the first replaces a file or link of that name, the second refuses any |
+| `create_private_dir` | Nothing that exists |
+| `dir::private_root` | The directory, and every directory above it for being stable |
+
+- **Links above a path.** `stage_copy` and `read_consistent` refuse them. Resolve the path
+  first, then check the result with `dir::private_root`.
+- **Existing directories.** `create_private_dir` leaves the directory and those above it as
+  they are when they exist, also through a link, with whatever owner and mode they have.
+  `inspect_dir` checks the directory alone, `dir::private_root` those above it too.
+- **Access control lists.** Owner-only means the owner and the mode bits. This crate neither
+  reads nor removes access control lists. On a local Linux filesystem with POSIX lists, an
+  entry that grants access to another user shows in the group bits, and what this crate
+  creates starts with such entries masked off. Elsewhere the mode need not show them: on
+  macOS, on network filesystems such as NFSv4 and SMB, and on Windows drives mounted in
+  WSL2. There, keep private data where no list grants others access, neither on the data
+  itself nor by entries that new files inherit from a directory above.
+- **Processes of the same user.** They are trusted: nothing here protects the data from
+  them.
+
 ## Guarantees
 
 - **Durable.** A crash leaves the old file or the new one, never a torn one. Once a write
@@ -106,6 +141,8 @@ These are deliberate limits:
 - The standard library's `File::lock` and `try_lock` (used here) also offer shared and
   blocking locks. This crate adds the checks on the lock file, the deadline and the holder
   record.
+- `cap-std` resolves every path beneath an open directory handle. Here calls take paths and
+  rely on a checked root.
 
 ## Errors
 

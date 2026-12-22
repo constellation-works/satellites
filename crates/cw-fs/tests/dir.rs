@@ -107,6 +107,7 @@ mod unix {
 }
 
 use cw_fs::{create_private_dir, inspect_dir, inspect_file, list, write_atomic};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -144,5 +145,29 @@ fn inspect_returns_false_for_an_absent_path() -> TestResult {
     assert!(!inspect_dir(&root.join("absent"))?);
     assert!(!inspect_file(&root.join("absent"))?);
     assert!(inspect_dir(&root)?);
+    Ok(())
+}
+
+/// The check finds the directory, and it can be gone by the time it is
+/// opened. The two are raced many times.
+#[test]
+fn list_reads_a_directory_removed_while_it_lists_as_empty() -> TestResult {
+    let dir = private_tempdir()?;
+    let target = dir.path().join("root").join("passing");
+    let done = AtomicBool::new(false);
+
+    let failure = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                let _made = create_private_dir(&target);
+                let _removed = std::fs::remove_dir(&target);
+            }
+        });
+        let failure = (0..50_000).find_map(|_| list(&target).err());
+        done.store(true, Ordering::Relaxed);
+        failure
+    });
+
+    assert!(failure.is_none(), "{failure:?}");
     Ok(())
 }
