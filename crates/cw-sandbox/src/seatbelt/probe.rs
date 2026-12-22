@@ -62,7 +62,7 @@ pub(super) struct Applied {
 /// # Errors
 ///
 /// [`Error::Wrapper`] when [`WRAPPER`] is not an executable file.
-pub fn wrapper() -> Result<PathBuf> {
+pub(super) fn wrapper() -> Result<PathBuf> {
     let path = Path::new(WRAPPER);
     if is_executable_file(path) {
         Ok(path.to_path_buf())

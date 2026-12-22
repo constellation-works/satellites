@@ -32,5 +32,5 @@ mod profile;
 mod tests;
 
 pub use filter::{deny_rule_reaches, escape, literal, regex_escape, subpath};
-pub use probe::{Probe, WRAPPER, probe, probe_once, wrapper};
+pub use probe::{Probe, WRAPPER, probe, probe_once};
 pub use profile::{Network, Profile, ReadBoundary};

@@ -86,8 +86,8 @@ impl Probe {
 ///
 /// The host's [`HOST`](super::HOST) is selected whenever its help lists both
 /// descriptor-bind options. Only when it is missing or lacks one is
-/// `candidate` considered, and only if it passes [`Wrapper::verified`] and
-/// lists both itself. The selected wrapper then runs `/bin/true` under
+/// `candidate` considered, and only if it passes the check a candidate
+/// [`Wrapper`] must pass and lists both itself. The selected wrapper then runs `/bin/true` under
 /// [`Plan::host_readonly`](super::Plan::host_readonly)'s start, with an
 /// empty environment, a ten-second deadline and capped output: a wrapper
 /// that is present is not thereby usable, since a host can refuse the user

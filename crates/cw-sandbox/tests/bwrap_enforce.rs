@@ -177,10 +177,7 @@ fn the_probe_finds_a_wrapper_that_confines_a_child() {
     };
 
     assert_eq!(*wrapper, Wrapper::Host);
-    assert_eq!(
-        wrapper.verified().expect("the host wrapper"),
-        Path::new("/usr/bin/bwrap")
-    );
+    assert_eq!(wrapper.path(), Path::new("/usr/bin/bwrap"));
     let version = version.as_deref().expect("a version");
     assert!(
         version.starts_with(|first: char| first.is_ascii_digit()),

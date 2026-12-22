@@ -47,7 +47,7 @@ impl Wrapper {
     /// # Errors
     ///
     /// [`Error::Untrusted`] for a candidate that fails the check.
-    pub fn verified(&self) -> Result<PathBuf> {
+    pub(crate) fn verified(&self) -> Result<PathBuf> {
         match self {
             Self::Host => Ok(PathBuf::from(HOST)),
             Self::Candidate(path) => {

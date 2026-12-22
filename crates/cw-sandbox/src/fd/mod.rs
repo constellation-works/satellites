@@ -14,6 +14,9 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 
+#[cfg(test)]
+mod tests;
+
 /// An open object handed to a child. It is shared, and stays open for as
 /// long as anything holds it: the caller, a plan or ruleset it was given
 /// to, or the command it was attached to.
@@ -55,7 +58,7 @@ impl fmt::Debug for Inherited {
 /// one of the parent's own close-on-exec descriptors closes it early, which
 /// `exec` would have done anyway; a caller therefore picks targets above the
 /// standard streams. A descriptor the caller opens for its own use in the
-/// child must sit above every target: see [`clear_of`].
+/// child must sit above every target, as the Landlock ruleset's is moved to.
 /// `landlock::tcp_connect_only` takes no targets and needs no copy: call it
 /// on the command before this.
 ///
@@ -116,7 +119,7 @@ pub fn attach(command: &mut Command, fds: &[Inherited]) {
 /// # Errors
 ///
 /// [`Error::Kernel`] when the descriptor cannot be duplicated.
-pub fn clear_of(fd: OwnedFd, fds: &[Inherited]) -> Result<OwnedFd> {
+pub(crate) fn clear_of(fd: OwnedFd, fds: &[Inherited]) -> Result<OwnedFd> {
     let Some(ceiling) = fds.iter().map(|inherited| inherited.target).max() else {
         return Ok(fd);
     };

@@ -29,10 +29,10 @@
 //! binds.
 //!
 //! A plan is text and open files until [`Plan::confine`] hands them to a
-//! trusted wrapper: [`HOST`], or a candidate that [`Wrapper::verified`]
-//! finds root-owned. Ask [`probe`] first: a host can have the wrapper and
-//! still refuse the user namespace, and then there is nothing weaker to
-//! fall back to.
+//! trusted wrapper: [`HOST`], or a candidate [`Wrapper`] that the plan
+//! finds root-owned when it builds the command. Ask [`probe`] first: a
+//! host can have the wrapper and still refuse the user namespace, and then
+//! there is nothing weaker to fall back to.
 //!
 //! The arguments can be written on any Unix. Only Linux launches them.
 

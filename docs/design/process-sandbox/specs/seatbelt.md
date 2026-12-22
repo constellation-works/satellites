@@ -60,7 +60,6 @@ pub enum Probe { Applied, Refused(String), Absent(String), Failed(String), NotMa
 pub fn probe() -> Probe;               // asks now
 pub fn probe_once() -> &'static Probe; // once for the process, a refusal included
 pub const WRAPPER: &str = "/usr/bin/sandbox-exec";
-pub fn wrapper() -> Result<PathBuf, Error>;
 
 // For a caller's own clauses.
 pub fn escape(value: &str) -> String;

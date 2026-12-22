@@ -36,8 +36,8 @@ pub const HOST: &str = "/usr/bin/bwrap";
 pub enum Wrapper { Host, Candidate(PathBuf) }
 impl Wrapper {
     pub fn path(&self) -> &Path;
-    /// The path to run, checked now: a candidate must be root-owned all the way up.
-    pub fn verified(&self) -> Result<PathBuf, Error>;
+    // `confine` and the probe check a candidate before running it: it must be
+    // root-owned all the way up.
 }
 
 pub enum Probe { Applied { wrapper, version }, Unselected { host: Shortfall, detail }, Failed { wrapper, detail }, NotLinux }
