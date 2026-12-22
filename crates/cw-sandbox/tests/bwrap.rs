@@ -891,6 +891,26 @@ fn defer_mode_mounts_what_exists_and_gives_the_expansion_to_compare() {
 }
 
 #[test]
+fn a_deferred_deny_that_cannot_be_inspected_is_listed_with_the_systems_cause() {
+    let (_dir, root) = root();
+    fs::write(root.join("file"), b"not a directory").expect("a file");
+    let modify = [deny(&exact(&root.join("file/beneath")))];
+    let rules = Rules::expand(&modify, None).expect("expand the rules");
+    let cause = fs::symlink_metadata(root.join("file/beneath"))
+        .expect_err("a path through a file")
+        .to_string();
+
+    let unmounted = Plan::render_only()
+        .rules(&rules, Unmountable::Defer)
+        .expect("defer the deny");
+
+    let [deny] = unmounted.denies.as_slice() else {
+        panic!("one deny: {unmounted:?}");
+    };
+    assert!(deny.reason.ends_with(&cause), "{deny}");
+}
+
+#[test]
 fn a_positive_rule_with_nothing_to_mount_is_refused() {
     let (_dir, root) = root();
     fs::create_dir_all(root.join("workspace")).expect("the workspace");

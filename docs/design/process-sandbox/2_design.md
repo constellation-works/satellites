@@ -2,7 +2,7 @@
 title: cw-sandbox — Design
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-19
+updated_date: 2026-12-22
 status: Accepted
 feature: process-sandbox
 doc_role: design

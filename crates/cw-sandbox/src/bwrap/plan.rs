@@ -352,7 +352,7 @@ impl Plan {
                         (Ok(reason), _) => reason,
                         (Err(error), Unmountable::Refuse) => return Err(error),
                         // What cannot be inspected is not known to be held.
-                        (Err(error), Unmountable::Defer) => Some(error.to_string()),
+                        (Err(error), Unmountable::Defer) => Some(with_cause(&error)),
                     };
                     if let Some(reason) = reason {
                         let rule = denied.to_owned();
@@ -816,4 +816,12 @@ fn push_mount(args: &mut Vec<String>, option: &str, path: &Path) -> Result<()> {
     let rendered = text("sandbox mount", path)?;
     args.extend([option.to_owned(), rendered.to_owned(), rendered.to_owned()]);
     Ok(())
+}
+
+/// `error`'s sentence, with what the operating system said.
+fn with_cause(error: &Error) -> String {
+    match std::error::Error::source(error) {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    }
 }

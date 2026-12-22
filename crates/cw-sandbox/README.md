@@ -212,9 +212,9 @@ peer may ask for and what the two answered refusals say are the handler's.
   cannot hold before `Boundary::grants` runs, because compiling grants can create a
   missing write root. The grants do not know the scope, so `Ruleset::new` refuses one
   thing later: a write grant under a scope that does not confine writes. A missing
-  write root has been created by then. A write-confining scope needs ABI 3 for the truncate right,
-  even with no write root. Refusing TCP needs ABI 4. No ruleset is built below ABI 2,
-  where a denied file could be moved into a readable directory.
+  write root has been created by then. A write-confining scope needs ABI 3 for the
+  truncate right, even with no write root. Refusing TCP needs ABI 4. No ruleset is built
+  below ABI 2, where a denied file could be moved into a readable directory.
 - **One answer to where a path is.** `physical` resolves every existing component
   through its links and appends the names that do not exist yet. Grants are compiled
   and queried under that one resolution, so a check and the rule it leads to name the
@@ -314,7 +314,8 @@ Bubblewrap's:
   the child would still reach the path, or what a mount beneath it shows, through a
   bind of the plan or another mount of the same filesystem, and `hide` when the
   plan grants a path inside it. The other mounts are those of the table the caller
-  passes: `Mounts::host` reads the child's own, and any other table, as a test
+  passes: `Mounts::host` reads this process's, which the child's view of the host
+  comes from, and any other table, as a test
   parses, leaves that part unchecked.
 - **A descriptor mounts the object that was opened.** `bind_by_descriptor`, `pin`
   and `hold_at` put an open object in place of a path, so replacing the path

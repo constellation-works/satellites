@@ -20,7 +20,10 @@ pub struct Unmounted {
     ///
     /// A wildcard deny is here even when each path it matches now is
     /// mounted: a name created later is not held. A deny that no writable
-    /// mount reaches needs no mount, and is not here.
+    /// mount reaches needs no mount, and is not here, unless it matches a
+    /// dangling link: that one is here wherever it is. Under
+    /// [`Unmountable::Defer`](super::Unmountable::Defer) a deny whose path
+    /// cannot be inspected is here too, since it is not known to be held.
     pub denies: Vec<UnmountedDeny>,
 }
 
