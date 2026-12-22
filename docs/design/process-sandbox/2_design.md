@@ -76,7 +76,7 @@ landlock::Ruleset::new(&grants, scope)?.inherit(&fds).confine(command)?;
 ```
 
 - **The check comes first.** Compiling grants can create a missing write root, so the rights are refused before it runs (`linux_landlock/spawn.rs:28–31`).
-- **The caller states the scope.** Orbit's plugin backend always confines writes, which needs ABI 3 even with no write root (`boundary.rs:253–268`). That choice is Orbit's; the check is the crate's.
+- **The caller states the scope.** `Scope` has no default, and `Ruleset::new` refuses a write grant under a scope that does not confine writes, because that ruleset would leave every path writable. Compiling does not know the scope, so a missing write root may have been created by then. Orbit's plugin backend always confines writes, which needs ABI 3 even with no write root (`boundary.rs:253–268`). That choice is Orbit's; the check is the crate's.
 - **Two kinds of extra grant.** Orbit carves its host grants by the read denies and then adds the program's own grants and four writable devices uncarved (`boundary.rs:113–144`). One list would lose the difference. Which paths go in each stays Orbit's.
 - **The ruleset moves out of the way.** A descriptor the child inherits at a fixed number would replace a ruleset sitting on that number, so the ruleset is first moved above every target (`ruleset.rs:271–278`).
 - **A second, network-only ruleset.** `landlock::tcp_connect_only(command, port)` handles TCP bind and connect and grants one connect port, with no filesystem right, so it can sit under `bwrap` (`ruleset.rs:305–361`).

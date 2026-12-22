@@ -210,7 +210,9 @@ peer may ask for and what the two answered refusals say are the handler's.
   There is no weaker mode and no best-effort flag.
 - **The rights are checked first.** `Scope::require` refuses a scope the kernel
   cannot hold before `Boundary::grants` runs, because compiling grants can create a
-  missing write root. A write-confining scope needs ABI 3 for the truncate right,
+  missing write root. The grants do not know the scope, so `Ruleset::new` refuses one
+  thing later: a write grant under a scope that does not confine writes. A missing
+  write root has been created by then. A write-confining scope needs ABI 3 for the truncate right,
   even with no write root. Refusing TCP needs ABI 4. No ruleset is built below ABI 2,
   where a denied file could be moved into a readable directory.
 - **One answer to where a path is.** `physical` resolves every existing component
@@ -393,8 +395,9 @@ The broker's:
   written in a rule does.
 - Write rights cannot be taken back beneath a write root: a read deny inside one
   stops reads, not writes.
-- A scope without `confine_writes` leaves writes to the kernel's default, and one
-  without `deny_tcp` leaves the network alone. Landlock at these ABIs does not
+- A scope without `confine_writes` leaves writes to the kernel's default, so it takes
+  no write grant, and one without `deny_tcp` leaves the network alone. `Scope` has no
+  default: a caller states both. Landlock at these ABIs does not
   confine UDP, Unix sockets, signals or `ptrace`.
 - An `uncarved` grant is added as given. It can reach a restricted path, so it is
   for paths the caller knows hold nothing restricted.

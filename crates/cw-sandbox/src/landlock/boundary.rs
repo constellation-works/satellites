@@ -78,6 +78,11 @@ pub struct Boundary {
     /// the root. A read entry inside a nested deny can itself restore access
     /// under the same conditions. [`Notice::WriteReadCarved`] reports when
     /// read rights are withheld. A root with no overlap is granted whole.
+    ///
+    /// A write root needs a [`Scope`](super::Scope) that confines writes;
+    /// without one the child could write anywhere, and `Ruleset::new`
+    /// refuses the grant. That is after the grants are compiled, which do
+    /// not know the scope, so a missing root has been created by then.
     pub write: Vec<PathBuf>,
     /// Single files the child may modify, named one by one so the grant
     /// never reaches their parent directory. Unlike [`Self::write`], an
@@ -90,6 +95,8 @@ pub struct Boundary {
     /// but remains write-only unless a [`Self::read`] entry re-allows it
     /// under the conditions in [`Self::write`]. An intervening deny or a
     /// covering exclusion prevents that entry from restoring read access.
+    ///
+    /// It needs a scope that confines writes, as [`Self::write`] does.
     pub write_files: Vec<PathBuf>,
 }
 

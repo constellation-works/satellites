@@ -64,6 +64,16 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    /// A grant lets the child write, and the ruleset's scope does not
+    /// confine writes. Such a ruleset would leave every path writable.
+    #[error(
+        "landlock grant `{}` allows writes and the scope does not confine them",
+        path.display()
+    )]
+    UnconfinedWrite {
+        /// The path of the grant.
+        path: PathBuf,
+    },
     /// The kernel's Landlock cannot hold a right the caller asked for. No
     /// weaker ruleset is built in its place.
     #[error(
@@ -360,7 +370,8 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Io { .. } | Self::Kernel { .. } | Self::AddRule { .. } => Kind::Io,
-            Self::Unsupported { .. }
+            Self::UnconfinedWrite { .. }
+            | Self::Unsupported { .. }
             | Self::Glob { .. }
             | Self::NoAncestor { .. }
             | Self::Unresolved { .. }

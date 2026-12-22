@@ -206,12 +206,19 @@ fn runtime() -> Vec<PathGrant> {
     grants
 }
 
-fn devices() -> Vec<PathGrant> {
+/// The devices a child uses, writable where `scope` confines writes.
+fn devices(scope: Scope) -> Vec<PathGrant> {
     DEVICES
         .iter()
         .map(Path::new)
         .filter(|path| path.exists())
-        .map(|path| PathGrant::write_file(path.to_path_buf()))
+        .map(|path| {
+            if scope.confine_writes {
+                PathGrant::write_file(path.to_path_buf())
+            } else {
+                PathGrant::read_file(path.to_path_buf())
+            }
+        })
         .collect()
 }
 
@@ -261,7 +268,7 @@ fn confined(
     let compiled = boundary
         .grants(Extra {
             carved: &carved,
-            uncarved: &devices(),
+            uncarved: &devices(scope),
         })
         .expect("compile the boundary");
     let mut command = script("/bin/sh", shell, vars);
@@ -832,7 +839,7 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
     let compiled = Boundary::default()
         .grants(Extra {
             carved: &runtime(),
-            uncarved: &devices(),
+            uncarved: &devices(READ_ONLY),
         })
         .expect("compile the boundary");
     // `bash`, because `dash` accepts only a one-digit descriptor in a
@@ -901,6 +908,41 @@ fn a_missing_named_grant_is_refused_when_the_ruleset_opens() {
         "got {error:?}"
     );
     assert!(error.to_string().contains("open landlock grant"), "{error}");
+}
+
+/// Under a scope that leaves writes alone, a write grant would promise a
+/// boundary the ruleset does not hold.
+#[test]
+fn a_write_grant_needs_a_scope_that_confines_writes() {
+    if !kernel_has(WRITE_ABI, "the write boundary") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let (tree, file) = (fixture.root.join("state"), fixture.root.join("file"));
+    std::fs::create_dir(&tree).expect("a write root");
+    write(&file, "x");
+
+    for grant in [
+        PathGrant::write_tree(tree.clone()),
+        PathGrant::write_only_tree(tree.clone()),
+        PathGrant::write_file(file.clone()),
+        PathGrant::write_only_file(file.clone()),
+    ] {
+        let grants = [PathGrant::read_tree(fixture.root.clone()), grant];
+        for deny_tcp in [false, true] {
+            let scope = Scope {
+                confine_writes: false,
+                deny_tcp,
+            };
+            let error = Ruleset::new(&grants, scope).expect_err("the scope leaves writes open");
+            assert!(
+                matches!(&error, Error::UnconfinedWrite { path } if *path == grants[1].path),
+                "got {error:?}"
+            );
+            assert_eq!(error.kind(), cw_base::Kind::Refused);
+        }
+        Ruleset::new(&grants, WRITE_CONFINED).expect("a scope that confines writes takes it");
+    }
 }
 
 /// A relative grant would be opened against the working directory, which

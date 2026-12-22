@@ -112,9 +112,6 @@ struct PathBeneathAttr {
 #[derive(Debug)]
 pub struct Ruleset {
     fd: OwnedFd,
-    /// The filesystem rights this ruleset takes over; a rule may only grant a
-    /// subset of them.
-    handled_fs: u64,
     inherited: Vec<Inherited>,
     vanished: Vec<PathBuf>,
 }
@@ -124,7 +121,8 @@ impl Ruleset {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] when the kernel cannot hold `scope`,
+    /// [`Error::UnconfinedWrite`] for a grant with a write right when
+    /// `scope` does not confine writes, [`Error::Unsupported`] when the kernel cannot hold `scope`,
     /// [`Error::Relative`] for a grant whose path is relative, [`Error::Io`]
     /// when a grant's path cannot be opened (a grant with
     /// [`PathGrant::allow_vanished`] whose path is gone is skipped instead;
@@ -132,6 +130,13 @@ impl Ruleset {
     /// and [`Error::Kernel`] or [`Error::AddRule`] when a Landlock call
     /// fails.
     pub fn new(grants: &[PathGrant], scope: Scope) -> Result<Self> {
+        if !scope.confine_writes
+            && let Some(grant) = grants.iter().find(|grant| grant.writes(&grant.path))
+        {
+            return Err(Error::UnconfinedWrite {
+                path: grant.path.clone(),
+            });
+        }
         let mut ruleset = Self::create(scope, abi_version())?;
         for grant in grants {
             ruleset.add_path(grant)?;
@@ -156,7 +161,6 @@ impl Ruleset {
         })?;
         Ok(Self {
             fd,
-            handled_fs,
             inherited: Vec::new(),
             vanished: Vec::new(),
         })
@@ -192,11 +196,12 @@ impl Ruleset {
             return Err(Error::io("open landlock grant", &grant.path, error));
         }
         let rule = PathBeneathAttr {
-            allowed_access: access_bits(grant.grant) & self.handled_fs,
+            allowed_access: access_bits(grant.grant),
             parent_fd,
         };
         // SAFETY: `rule` holds the live `O_PATH` descriptor opened above and an
-        // access mask that is a subset of the handled set.
+        // access mask that is a subset of the handled set: `Self::new` takes
+        // a write grant only when the write rights are handled.
         let added = unsafe {
             libc::syscall(
                 libc::SYS_landlock_add_rule,
@@ -385,9 +390,7 @@ fn restrict_child(command: &mut Command, ruleset: OwnedFd) {
 }
 
 /// `REFER` is only meaningful on a directory, so a file grant omits it along
-/// with `READ_DIR`. The write bits are masked to the handled set by the
-/// caller, so a read-only ruleset never asks the kernel for a right it did
-/// not take over.
+/// with `READ_DIR`.
 fn access_bits(grant: Grant) -> u64 {
     match grant {
         Grant::ReadTree => {

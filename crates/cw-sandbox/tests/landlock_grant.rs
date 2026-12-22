@@ -58,7 +58,10 @@ fn has_no_granted_ancestor(compiled: &Compiled, path: &Path) -> bool {
 
 #[test]
 fn a_scope_is_refused_below_the_abi_each_right_needs() {
-    let reads = Scope::default();
+    let reads = Scope {
+        confine_writes: false,
+        deny_tcp: false,
+    };
     let writes = Scope {
         confine_writes: true,
         deny_tcp: false,

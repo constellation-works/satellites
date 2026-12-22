@@ -32,7 +32,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // 1. Check the rights against the kernel before anything is compiled.
-    let scope = Scope::default().require(landlock::abi())?;
+    //    This one leaves writes and TCP as they are without a sandbox.
+    let scope = Scope {
+        confine_writes: false,
+        deny_tcp: false,
+    }
+    .require(landlock::abi())?;
 
     // 2. Compile the grants. The runtime grants are carved by the
     //    boundary's read restrictions, like its own roots.

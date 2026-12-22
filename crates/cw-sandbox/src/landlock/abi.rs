@@ -19,11 +19,13 @@ pub const WRITE_ABI: i64 = 3;
 pub const NETWORK_ABI: i64 = 4;
 
 /// Which rights a ruleset takes over beyond the read rights every ruleset
-/// handles.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// handles. A right not taken over is left as it is without a sandbox, so
+/// there is no default: the caller states both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scope {
     /// Handle every write-side right, so a path without a write grant is
-    /// read-only to the child.
+    /// read-only to the child. Without it the child writes wherever its
+    /// user may, and `Ruleset::new` refuses a write grant.
     pub confine_writes: bool,
     /// Handle TCP bind and connect with no rule, refusing every endpoint.
     pub deny_tcp: bool,

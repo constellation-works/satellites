@@ -18,8 +18,9 @@ pub enum Grant {
     /// Read and execute one file.
     ReadFile,
     /// Read, execute, and modify anything beneath a directory: create,
-    /// remove, rename, truncate, write. It has an effect only in a ruleset
-    /// that confines writes.
+    /// remove, rename, truncate, write. Like every grant with a write right,
+    /// it needs a scope that confines writes: `Ruleset::new` refuses it
+    /// under any other.
     WriteTree,
     /// Read, write, and truncate one existing file.
     WriteFile,
