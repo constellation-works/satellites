@@ -98,7 +98,7 @@ pub enum Error {
     /// A path that had to exist did not resolve to a physical location.
     #[error("{what} `{}` must exist and resolve canonically", path.display())]
     Unresolved {
-        /// What the path is: "glob search root" or "glob match".
+        /// What the path is, such as "glob search root" or "carved grant".
         what: &'static str,
         /// The path.
         path: PathBuf,

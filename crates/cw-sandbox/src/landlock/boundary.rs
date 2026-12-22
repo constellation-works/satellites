@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::carve;
 use super::grant::{PathGrant, dedupe};
-use crate::error::{Result, absolute};
+use crate::error::{Error, Result, absolute};
 use crate::path::{create_write_root, physical};
 use crate::rule;
 
@@ -107,7 +107,10 @@ impl Boundary {
     /// `extra`, before anything is created. The errors of
     /// [`create_write_root`] for a write root, [`crate::Error::Glob`] and
     /// [`crate::Error::Unresolved`] for a read exclusion with a wildcard that
-    /// cannot be translated or whose match cannot be resolved, and
+    /// cannot be translated or whose match cannot be resolved,
+    /// [`crate::Error::Unresolved`] also for a carved extra grant that does
+    /// not resolve, before any write root is created, unless it is
+    /// [`PathGrant::allow_vanished`] and is gone, and
     /// [`crate::Error::Io`] when a directory that had to be walked cannot be
     /// read.
     pub fn grants(&self, extra: Extra<'_>) -> Result<Compiled> {
@@ -143,8 +146,8 @@ impl Boundary {
                     .any(|deny| root != deny && root.starts_with(deny))
             })
             .collect();
-        let mut grants =
-            carve::carve_out_grants(extra.carved.to_vec(), &denied, &excluded, &reallowed)?;
+        let carved = resolve_carved(extra.carved)?;
+        let mut grants = carve::carve_out_grants(carved, &denied, &excluded, &reallowed)?;
         grants.extend(extra.uncarved.iter().cloned());
         for root in &self.read {
             let Some(path) = existing_canonical(root) else {
@@ -222,7 +225,9 @@ impl Boundary {
 pub struct Extra<'a> {
     /// Grants narrowed by the boundary's read restrictions before they are
     /// added, like the boundary's own roots: the runtime and tool state a
-    /// child needs, for example.
+    /// child needs, for example. Each is compiled at its physical path and
+    /// must exist: an absent one is refused, unless it is
+    /// [`PathGrant::allow_vanished`], which then grants nothing.
     pub carved: &'a [PathGrant],
     /// Grants added as they are, after the carved ones. A grant here can
     /// reach a restricted path, so it belongs to paths the caller knows hold
@@ -340,6 +345,30 @@ fn read_exclusion_paths<'a>(
     // The notice names each rule as the caller wrote it.
     notices.push(Notice::ExclusionsHeldAtCompile { rules: asked });
     Ok(excluded)
+}
+
+/// Each carved grant at its physical path, since carving compares paths. One
+/// the caller named must resolve; an enumerated one that has vanished grants
+/// nothing.
+fn resolve_carved(grants: &[PathGrant]) -> Result<Vec<PathGrant>> {
+    let mut resolved = Vec::with_capacity(grants.len());
+    for grant in grants {
+        match grant.path.canonicalize() {
+            Ok(path) => resolved.push(PathGrant {
+                path,
+                ..grant.clone()
+            }),
+            Err(error) if grant.allow_vanished && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(Error::Unresolved {
+                    what: "carved grant",
+                    path: grant.path.clone(),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 /// A read root that is absent grants nothing, and creating it would be a

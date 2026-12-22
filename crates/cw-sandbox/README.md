@@ -226,7 +226,8 @@ peer may ask for and what the two answered refusals say are the handler's.
   character U+FFFD included.
 - **A named path must exist when the ruleset opens it.** Only a grant found by
   walking a directory may vanish before then; it is skipped and listed by
-  `Ruleset::vanished`.
+  `Ruleset::vanished`. A carved grant is resolved when the grants are
+  compiled, so a named one that is absent is refused there.
 - **The ruleset stays out of the way of inherited descriptors.** `Ruleset::confine`
   moves the ruleset above every number the child remaps before either hook runs.
 - **Every descendant is confined.** The child applies the ruleset between `fork` and

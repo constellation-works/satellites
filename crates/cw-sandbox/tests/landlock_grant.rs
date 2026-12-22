@@ -530,6 +530,45 @@ fn a_carved_extra_grant_is_narrowed_and_an_uncarved_one_is_added_as_given() {
     assert_eq!(uncarved.grants, [tool]);
 }
 
+/// A carved grant names where it leads. A named one must exist; an
+/// enumerated one that is gone grants nothing.
+#[test]
+fn a_carved_extra_grant_is_compiled_at_its_physical_path() {
+    let (_temp, root) = root();
+    write(&root.join("tool/bin/run"), "BIN");
+    std::os::unix::fs::symlink(root.join("tool"), root.join("alias")).expect("a link");
+    let carved = [
+        PathGrant::read_tree(root.join("alias")),
+        PathGrant::read_tree(root.join("tool/bin/..")),
+        PathGrant::read_tree(root.join("absent")).enumerated(),
+    ];
+
+    let compiled = Boundary::default()
+        .grants(Extra {
+            carved: &carved,
+            uncarved: &[],
+        })
+        .expect("compile");
+
+    assert_eq!(compiled.grants, [PathGrant::read_tree(root.join("tool"))]);
+
+    let named = [PathGrant::write_tree(root.join("absent"))];
+    let refused = Boundary {
+        write: vec![root.join("output")],
+        ..Boundary::default()
+    }
+    .grants(Extra {
+        carved: &named,
+        uncarved: &[],
+    });
+
+    assert!(
+        matches!(refused, Err(Error::Unresolved { .. })),
+        "{refused:?}"
+    );
+    assert!(!root.join("output").exists(), "nothing is created first");
+}
+
 #[test]
 fn a_carved_extra_grant_inside_a_restriction_is_dropped() {
     let (_temp, root) = root();
@@ -667,12 +706,11 @@ fn a_carved_extra_write_grant_inside_a_restriction_downgrades_to_write_only() {
     let inner = vault.join("inner");
     let key = inner.join("key");
     let env_file = root.join("app/.env");
-    let absent_tree = root.join("absent");
     write(&key, "SECRET");
     write(&env_file, "TOKEN");
 
     let compiled = Boundary {
-        read_denies: vec![vault, absent_tree.join("secret")],
+        read_denies: vec![vault],
         read_exclusions: vec![env_file.display().to_string()],
         ..Boundary::default()
     }
@@ -681,7 +719,6 @@ fn a_carved_extra_write_grant_inside_a_restriction_downgrades_to_write_only() {
             PathGrant::write_tree(inner.clone()),
             PathGrant::write_file(key.clone()).enumerated(),
             PathGrant::write_file(env_file.clone()),
-            PathGrant::write_tree(absent_tree.clone()).enumerated(),
         ],
         uncarved: &[],
     })
@@ -693,16 +730,13 @@ fn a_carved_extra_write_grant_inside_a_restriction_downgrades_to_write_only() {
             PathGrant::write_only_tree(inner.clone()),
             PathGrant::write_only_file(key.clone()).enumerated(),
             PathGrant::write_only_file(env_file.clone()),
-            PathGrant::write_only_tree(absent_tree.clone()).enumerated(),
         ]
     );
     assert!(writes(&compiled, &inner.join("created-later")));
     assert!(writes(&compiled, &key));
     assert!(writes(&compiled, &env_file));
-    assert!(writes(&compiled, &absent_tree.join("secret/later")));
     assert!(!grants_read(&compiled.grants, &key));
     assert!(!grants_read(&compiled.grants, &env_file));
-    assert!(!grants_read(&compiled.grants, &absent_tree.join("secret")));
 }
 
 #[test]
