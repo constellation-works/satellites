@@ -99,8 +99,8 @@ compile-checked only, and has these limits:
 
 Whether a recorded holder is alive: Linux checks the pid and the process's start time, so an
 exited process, a zombie, a reused pid, or a record with no start time (an older build's, or
-one written when `/proc` could not be read) is not named. macOS checks only that the pid exists,
-so a zombie or a reused pid may be named.
+one written when `/proc` could not be read) is not named. macOS checks only that the pid is a
+process of this user, so a zombie, or another such process that reused the pid, may be named.
 
 ## Example
 

@@ -519,3 +519,39 @@ fn a_lock_whose_holder_record_cannot_be_written_is_still_acquired() -> TestResul
     assert!(out.contains("1 passed"), "the child ran no test: {out}");
     Ok(())
 }
+
+#[test]
+fn a_displayed_holder_shows_control_characters_escaped() {
+    let holder = Holder {
+        pid: 7,
+        time: String::from("now\r"),
+        label: String::from("a\u{1b}[2J\nb é"),
+    };
+
+    assert_eq!(holder.to_string(), "pid 7 (a\\u{1b}[2J\\nb é) since now\\r");
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn a_recorded_pid_of_another_user_is_not_named() -> TestResult {
+    // Process 1 belongs to root, so only another user can ask about it.
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".lock");
+    let held = Lock::acquire(&path, "t", Duration::ZERO)?;
+    std::fs::write(&path, br#"{"pid":1,"time":"t","label":"l"}"#)?;
+
+    let waiting = path.clone();
+    let refused = std::thread::spawn(move || Lock::acquire(&waiting, "u", Duration::ZERO).err())
+        .join()
+        .map_err(|_| "the waiter panicked")?;
+
+    assert!(
+        matches!(refused, Some(Error::Locked { holder: None, .. })),
+        "{refused:?}"
+    );
+    drop(held);
+    Ok(())
+}
