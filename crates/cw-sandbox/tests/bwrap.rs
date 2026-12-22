@@ -2053,6 +2053,44 @@ fn every_kind_of_mount_is_reported_or_accepted() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A second mount inside the directory being hidden is hidden with it, also
+/// for a path inside it that is listed on its own.
+#[test]
+fn a_listed_path_is_checked_against_the_listed_directory_around_it() {
+    let (_dir, root) = root();
+    let (sentinel, home) = (root.join("empty"), root.join("home"));
+    let (inner, token) = (home.join("b"), home.join("b/token"));
+    fs::create_dir(&sentinel).expect("the stand-in");
+    fs::create_dir_all(&inner).expect("the directories");
+    fs::write(&token, b"secret\n").expect("a file");
+    // Links stand in for the second mounts.
+    symlink(&inner, home.join("a")).expect("a mount inside the directory");
+    symlink(&inner, root.join("view")).expect("a mount outside it");
+    let inside = "31 30 8:1 /home/b ROOT/home/a rw - ext4 /dev/a rw";
+    let outside = "32 30 8:1 /home/b ROOT/view rw - ext4 /dev/a rw";
+
+    let within = table_under(&root, &[inside]);
+    let both = table_under(&root, &[inside, outside]);
+    for (mounts, refused) in [(within, false), (both, true)] {
+        for (directories, files) in [
+            (vec![home.clone(), inner.clone()], Vec::new()),
+            (vec![inner.clone(), home.clone()], Vec::new()),
+            (vec![home.clone()], vec![token.clone()]),
+        ] {
+            let mask = Mask {
+                sentinel: sentinel.clone(),
+                targets: directories.clone(),
+                files: files.clone(),
+            };
+            let case = format!("{directories:?} {files:?}, refused: {refused}");
+            let masked = Plan::render_only().mask(&mask, &mounts);
+            assert_eq!(masked.is_err(), refused, "mask {case}: {masked:?}");
+            let hidden = Plan::render_only().hide(&directories, &files, &mounts);
+            assert_eq!(hidden.is_err(), refused, "hide {case}: {hidden:?}");
+        }
+    }
+}
+
 #[test]
 fn deny_overlap_uses_the_same_physical_path_as_the_grant() {
     let (_dir, root) = root();

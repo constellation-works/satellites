@@ -95,7 +95,13 @@ impl Mounts {
     ///
     /// [`Error::Mask`] when `target` cannot be inspected.
     pub fn alias(&self, target: &Path) -> Result<Option<PathBuf>> {
-        if let Some(alias) = self.alias_outside(target, target)? {
+        self.alias_within(target, target)
+    }
+
+    /// [`Self::alias`] of `target` where all of `hidden`, `target` or a
+    /// directory above it, is hidden: only a path outside `hidden` counts.
+    pub(super) fn alias_within(&self, target: &Path, hidden: &Path) -> Result<Option<PathBuf>> {
+        if let Some(alias) = self.alias_outside(target, hidden)? {
             return Ok(Some(alias));
         }
         let beneath: BTreeSet<&Path> = self
@@ -108,7 +114,7 @@ impl Mounts {
             if identity(point).is_none() {
                 continue;
             }
-            if let Some(alias) = self.alias_outside(point, target)? {
+            if let Some(alias) = self.alias_outside(point, hidden)? {
                 return Ok(Some(alias));
             }
         }
