@@ -25,28 +25,40 @@ pub struct Inherited {
 /// Map `fds` into `command`'s child before `exec`.
 ///
 /// Registered as a `pre_exec` hook, so it runs after the standard streams
-/// are on 0, 1 and 2. A target that collides with one of the parent's own
-/// close-on-exec descriptors only closes it early, which `exec` would have
-/// done anyway; a caller therefore picks targets above the standard streams
-/// and keeps sources clear of them. A descriptor the caller opens for its
-/// own use in the child must sit above every target: see [`clear_of`].
+/// are on 0, 1 and 2. Every source is first copied above the highest
+/// target, so each target gets what its source named before any mapping
+/// ran, in whatever order the pairs are given. A target that collides with
+/// one of the parent's own close-on-exec descriptors closes it early, which
+/// `exec` would have done anyway; a caller therefore picks targets above the
+/// standard streams. A descriptor the caller opens for its own use in the
+/// child must sit above every target: see [`clear_of`].
+/// `landlock::tcp_connect_only` takes no targets and needs no copy: call it
+/// on the command before this.
 pub fn attach(command: &mut Command, fds: &[Inherited]) {
     if fds.is_empty() {
         return;
     }
     let fds = fds.to_vec();
+    let above = fds.iter().map(|inherited| inherited.target).max();
+    let above = above.map_or(0, |highest| highest.saturating_add(1));
+    // Allocated here: the child must not allocate.
+    let mut staged: Vec<RawFd> = vec![-1; fds.len()];
     // SAFETY: the closure runs in the forked child before exec and issues only
     // async-signal-safe syscalls on descriptors the parent still holds open.
     unsafe {
         command.pre_exec(move || {
-            for fd in &fds {
-                if fd.source != fd.target && libc::dup2(fd.source, fd.target) < 0 {
+            for (copy, fd) in staged.iter_mut().zip(&fds) {
+                // The copy closes on `exec`, and takes a free number, so it
+                // overwrites nothing.
+                *copy = libc::fcntl(fd.source, libc::F_DUPFD_CLOEXEC, above);
+                if *copy < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // `dup2` clears close-on-exec on the descriptor it creates, but
-                // a source that already is the target keeps whatever flags it
-                // had, so the flag is cleared explicitly either way.
-                if libc::fcntl(fd.target, libc::F_SETFD, 0) < 0 {
+            }
+            for (copy, fd) in staged.iter().zip(&fds) {
+                // A copy is above every target, so `dup2` always creates a
+                // new descriptor, with close-on-exec clear.
+                if libc::dup2(*copy, fd.target) < 0 {
                     return Err(io::Error::last_os_error());
                 }
             }

@@ -278,6 +278,11 @@ pub struct Guard {
 ///
 /// The returned [`Guard`] must stay alive until the child has been spawned.
 ///
+/// Call this before [`crate::fd::attach`] on the same command. The ruleset
+/// takes a free descriptor number, which may be one of the targets: called
+/// first, the child is restricted before that number is mapped; called
+/// after, the mapping replaces the ruleset and the launch fails.
+///
 /// # Errors
 ///
 /// [`Error::Unsupported`] below [`NETWORK_ABI`], and [`Error::Kernel`] when
