@@ -468,6 +468,28 @@ The broker's:
 - An `exchange` error names the step that failed. It does not say whether the server
   dispatched the request.
 
+### Left out on purpose
+
+- **No system call filter.** No backend installs a seccomp filter. An allowlist
+  does not fit a sandbox for developer tools: shells, compilers, language
+  runtimes and their C libraries make different calls, and a list narrow enough
+  to protect would refuse ordinary work as each of them changes. The crate
+  confines what files a child reaches and, where asked, TCP. It does not narrow
+  what the child may ask of the kernel.
+- **What that leaves open on Linux.** Under Landlock, `deny_tcp` and
+  `tcp_connect_only` cover TCP only: UDP and other kinds of socket are not
+  restricted. Under Bubblewrap the plan does not stop the child from creating
+  user namespaces of its own, so where the host allows them the child reaches
+  the kernel code they open up.
+- **No Landlock ABI 5 or 6 rights.** The crate does not restrict `ioctl` on
+  device files (ABI 5), and does not scope abstract Unix sockets or signals to
+  the sandbox (ABI 6), on any kernel.
+- **Seatbelt reads that stay allowed.** `Profile::deny_default` allows
+  `sysctl-read`, so the child can read system settings and facts about the
+  machine, and `file-read-metadata`, so it can learn whether a path exists and
+  its size, owner and times without reading its content. A later deny of
+  `file-read*`, as masks and read denies write, covers the metadata too.
+
 ## Errors
 
 `Error::kind()` classifies every failure with `cw_base::Kind`: `Io` for a failed
