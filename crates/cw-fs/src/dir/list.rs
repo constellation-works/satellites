@@ -5,6 +5,10 @@
     reason = "dir list is the directory adapter, the one place that lists a directory"
 )]
 
+#[cfg(test)]
+mod tests;
+
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -30,16 +34,33 @@ pub fn list(dir: &Path) -> Result<Vec<String>> {
     if !inspect_dir(dir)? {
         return Ok(Vec::new());
     }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
+    match std::fs::read_dir(dir) {
+        Ok(entries) => names_in(
+            dir,
+            entries.map(|entry| entry.map(|entry| entry.file_name())),
+        ),
         // Removed since the check above found it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(Error::io("list", dir, error)),
-    };
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(Error::io("list", dir, error)),
+    }
+}
+
+/// The names that reading the open `dir` yields, sorted.
+fn names_in(
+    dir: &Path,
+    entries: impl Iterator<Item = io::Result<OsString>>,
+) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| Error::io("list", dir, error))?;
-        let Ok(name) = entry.file_name().into_string() else {
+        let name = match entry {
+            Ok(name) => name,
+            // Some systems report a removed directory only here, while its
+            // entries are read. Only an empty one can be removed, so the names
+            // read so far are gone too.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(Error::io("list", dir, error)),
+        };
+        let Ok(name) = name.into_string() else {
             continue;
         };
         if !is_finder_file(&name) {
