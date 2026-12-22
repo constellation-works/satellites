@@ -4,8 +4,11 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 
-/// Create `dir` and every missing parent, each new one `0700`. A directory
-/// that already exists is left as its owner made it.
+/// Create `dir` and every missing parent, each new one `0700`. What exists
+/// already, `dir` or a directory above it, is left as it is, also when reached
+/// through a link, with whatever owner and mode it has.
+/// [`inspect_dir`](crate::inspect_dir) checks `dir` alone;
+/// [`private_root`](super::private_root) checks the directories above it too.
 ///
 /// The parents of what is created are not flushed, so a crash soon after can
 /// lose a new directory and what was written into it.

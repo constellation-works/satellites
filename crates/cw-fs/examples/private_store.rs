@@ -1,17 +1,19 @@
-//! A private data directory: create it owner-only, take its lock, write a
+//! A private data directory: create and check its root, take its lock, write a
 //! record durably, append to a log, and read both back within a cap.
 //!
 //! Run with `cargo run -p cw-fs --example private_store`. It works in a
 //! temporary directory and removes it on exit.
 
-use cw_fs::{Cap, Lock, append, create_private_dir, list, read, write_atomic};
+use cw_fs::dir::private_root;
+use cw_fs::{Cap, Lock, append, list, read, write_atomic};
 use std::io::Write as _;
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = tempfile::tempdir()?;
-    let root = scratch.path().join("store");
-    create_private_dir(&root)?;
+    // Creates the root owner-only, and checks it and the directories above
+    // it before any path under it is used.
+    let root = private_root(&scratch.path().join("store"), true)?.ok_or("no private root")?;
 
     // Every writer holds the lock for its whole read-modify-write.
     let lock = Lock::acquire(

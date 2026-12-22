@@ -5,7 +5,9 @@
 //! changed by someone else and is refused, with the `chmod` that fixes it in
 //! the error. These checks fail closed. Once a directory is verified
 //! owner-only, no other user can swap an entry in it between a check and the
-//! open that follows; a process of the same user is not a boundary.
+//! open that follows; a process of the same user is not a boundary. This holds
+//! by owner and mode: an access control list, which the mode does not show
+//! everywhere (not on macOS, for one), is not read.
 //!
 //! On native Windows the owner and mode checks are skipped; a symbolic link
 //! is still refused.
