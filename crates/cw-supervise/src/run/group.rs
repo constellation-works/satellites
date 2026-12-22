@@ -38,6 +38,9 @@ pub(super) struct Group {
     miss_exit: bool,
     #[cfg(test)]
     deny_kill: bool,
+    /// Report every `SIGKILL` to the group as refused, without sending it.
+    #[cfg(test)]
+    refuse_kill: bool,
     /// The kernel or another waiter reaped the leader: its id may be reused,
     /// so nothing is signalled any more.
     reaped_elsewhere: bool,
@@ -52,6 +55,8 @@ impl Group {
             miss_exit: false,
             #[cfg(test)]
             deny_kill: false,
+            #[cfg(test)]
+            refuse_kill: false,
             reaped_elsewhere: false,
         }
     }
@@ -72,20 +77,27 @@ impl Group {
         let Some(child) = &self.child else {
             return Err(Errno::CHILD);
         };
+        #[cfg(test)]
+        if self.refuse_kill && signal == Signal::KILL {
+            return Err(Errno::PERM);
+        }
         kill_process_group(Pid::from_child(child), signal)
     }
 
-    /// Interpret the final group signal before reaping the leader.
-    fn sweep_succeeded(&self, signal: Result<(), Errno>, leader_had_exited: bool) -> bool {
+    /// Whether the group signal left nothing but the leader. On Linux a fork
+    /// that meets a group signal starts over, so a signal that was sent
+    /// reached every member.
+    #[cfg(not(target_os = "macos"))]
+    fn group_cleared(
+        &self,
+        signal: Result<(), Errno>,
+        leader_had_exited: bool,
+        _until: Instant,
+    ) -> bool {
         match signal {
             Ok(()) => true,
             // With a live leader, ESRCH means it left its group.
             Err(Errno::SRCH) => leader_had_exited,
-            #[cfg(target_os = "macos")]
-            Err(Errno::PERM) if leader_had_exited && !self.reaped_elsewhere => self
-                .child
-                .as_ref()
-                .is_some_and(|child| darwin::only_exited_leader(Pid::from_child(child))),
             Err(_) => false,
         }
     }
@@ -144,8 +156,10 @@ impl Group {
     /// Sweep before any consuming wait, including on error and unwind.
     pub(super) fn reap(&mut self) -> Option<Reaped> {
         self.child.as_ref()?;
-        let group_swept = self.sweep();
-        self.wait_for_leader(Instant::now() + REAP_WAIT);
+        // One deadline for the group and the leader.
+        let until = Instant::now() + REAP_WAIT;
+        let group_swept = self.sweep(until);
+        self.wait_for_leader(until);
         let mut child = self.child.take()?;
         // A missed exit probe must never discard a waitable child.
         let result = if self.reaped_elsewhere {
@@ -161,19 +175,60 @@ impl Group {
         Some(Reaped { status, swept })
     }
 
-    fn sweep(&mut self) -> bool {
+    fn sweep(&mut self, until: Instant) -> bool {
         #[cfg(test)]
         if self.deny_kill {
             return false;
         }
         let leader_had_exited = self.leader_exited();
-        let group_swept = self.sweep_succeeded(self.signal(Signal::KILL), leader_had_exited);
+        let signalled = self.signal(Signal::KILL);
         if !self.reaped_elsewhere
             && let Some(child) = &self.child
         {
             let _ = kill_process(Pid::from_child(child), Signal::KILL);
         }
-        group_swept
+        self.group_cleared(signalled, leader_had_exited, until)
+    }
+
+    /// Whether the group comes to hold nothing but its exited leader by
+    /// `until`, signalling it again while it holds more.
+    ///
+    /// On macOS a group signal walks the members of that moment, and a child
+    /// whose fork is not finished is not one yet, so what the signal returned
+    /// does not decide: the kernel's list of members does. A process ends
+    /// only after its fork has put the child in the group, and every member
+    /// that could still fork is on the list, so a list with only the exited
+    /// leader is final. The leader stays unreaped, so the group's id cannot
+    /// be reused while it is signalled.
+    #[cfg(target_os = "macos")]
+    fn group_cleared(
+        &mut self,
+        _signal: Result<(), Errno>,
+        _leader_had_exited: bool,
+        until: Instant,
+    ) -> bool {
+        if !self.wait_for_leader(until) || self.reaped_elsewhere {
+            return false;
+        }
+        let Some(leader) = self.child.as_ref().map(Pid::from_child) else {
+            return false;
+        };
+        let mut poll = POLL_MIN;
+        loop {
+            if darwin::only_exited_leader(leader) {
+                return true;
+            }
+            let now = Instant::now();
+            // Looked at again before each signal: a leader reaped elsewhere
+            // no longer holds the group's id.
+            self.leader_exited();
+            if now >= until || self.reaped_elsewhere {
+                return false;
+            }
+            let _ = self.signal(Signal::KILL);
+            thread::sleep(poll.min(until - now));
+            poll = (poll * 2).min(POLL_MAX);
+        }
     }
 }
 
@@ -188,8 +243,8 @@ pub(super) struct Reaped {
     /// The leader's exit status; `None` when it was not reaped within
     /// [`REAP_WAIT`] and the collector owns it.
     pub(super) status: Option<io::Result<ExitStatus>>,
-    /// `SIGKILL` reached the group or no live members were found, and the
-    /// leader was reaped.
+    /// Nothing but the leader was left in the group, as far as the platform
+    /// tells, and the leader was reaped.
     pub(super) swept: bool,
 }
 

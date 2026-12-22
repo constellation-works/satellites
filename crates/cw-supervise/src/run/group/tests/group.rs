@@ -27,10 +27,33 @@ const TRUE: &str = "/usr/bin/true";
 fn a_refused_group_signal_with_a_live_descendant_is_unswept() -> io::Result<()> {
     let mut group = fixture("/bin/sh", &["-c", "/bin/sleep 30 & exit 0"])?;
     assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    group.refuse_kill = true;
 
-    // Inject only the refusal. Probe the actual group while the leader
-    // is still unreaped. The guard can signal the group on drop.
-    assert!(!group.sweep_succeeded(Err(Errno::PERM), true));
+    let until = Instant::now() + Duration::from_millis(100);
+    assert!(!group.group_cleared(Err(Errno::PERM), true, until));
+
+    // The guard ends the descendant on drop.
+    group.refuse_kill = false;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_member_no_signal_has_reached_is_ended_before_swept() -> io::Result<()> {
+    let mut group = fixture("/bin/sh", &["-c", "/bin/sleep 30 & exit 0"])?;
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+
+    assert!(group.group_cleared(Ok(()), true, Instant::now() + LIMIT));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_leader_still_exiting_at_the_signal_is_waited_for() -> io::Result<()> {
+    // Still running when the check starts, and gone soon after.
+    let mut group = fixture("/bin/sleep", &["0.3"])?;
+
+    assert!(group.group_cleared(Err(Errno::PERM), false, Instant::now() + LIMIT));
     Ok(())
 }
 
