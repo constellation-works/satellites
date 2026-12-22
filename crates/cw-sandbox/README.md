@@ -144,6 +144,13 @@ is absent or one with a wildcard: `Refuse` refuses the plan where a writable mou
 reaches it, for a caller that checks nothing afterwards, and `Defer` mounts what
 exists and leaves the comparison of `Rules::expansion` after the run to the caller.
 
+`git_metadata` trusts what a checkout's `.git` says. Where `.git` is a file, the
+directory it names, and the one that directory's `commondir` names, are shown
+read-only when they lie under `/tmp`, so whoever can write those files chooses
+which directory holding a `HEAD` is shown. Each pointer is read as a small
+regular file without following a link; a caller that runs untrusted code in a
+checkout keeps `.git` out of what it may write.
+
 A positive rule beneath a deny re-allows one file or one subtree, and it too needs
 its path on disk. `write_grants` lists those rules and `prepare_write_grants`
 creates the missing paths inside a root the caller trusts.
