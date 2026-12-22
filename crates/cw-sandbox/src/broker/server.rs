@@ -103,12 +103,9 @@ pub enum Refusal {
 pub trait Handler: Send + Sync {
     /// Perform one authenticated request and return the response body.
     ///
-    /// `peer_pid` is the pid the kernel reported for the caller, checked a
-    /// second time just before this call. `cancelled` turns true when the
-    /// peer closes its end or sends more input, or when the server is
-    /// shutting down. The server puts no time limit on this call: stopping
-    /// is the handler's part.
-    fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8>;
+    /// The server puts no time limit on this call: stopping when
+    /// [`Request::cancelled`] turns true is the handler's part.
+    fn call(&self, request: Request) -> Vec<u8>;
 
     /// The body sent back for one of the two refusals that are answered.
     ///
@@ -124,6 +121,20 @@ pub trait Handler: Send + Sync {
     fn closed(&self, closed: Closed) {
         let _ = closed;
     }
+}
+
+/// One authenticated request, as [`Handler::call`] takes it.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// The request's bytes, as the peer framed them.
+    pub body: Vec<u8>,
+    /// The pid the kernel reported for the caller, checked a second time
+    /// just before the call.
+    pub peer_pid: u32,
+    /// Turns true when the peer closes its end or sends more input, or when
+    /// the server is shutting down.
+    pub cancelled: Arc<AtomicBool>,
 }
 
 /// The server's bounds.
@@ -649,7 +660,11 @@ impl Worker {
                 }
             });
             let _finish = Finish(&finished);
-            self.handler.call(body, peer_pid, Arc::clone(&cancelled))
+            self.handler.call(Request {
+                body,
+                peer_pid,
+                cancelled: Arc::clone(&cancelled),
+            })
         })
     }
 

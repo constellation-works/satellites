@@ -47,7 +47,7 @@ Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `ReadBoundary`; `probe`, `probe_once` (asked once and remembered) and `Probe`, whether a child can be confined here; `WRAPPER` and `wrapper`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
 | `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Network`, `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `HOST`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `AnchorKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
-| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
+| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Request`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
 
 ## Seatbelt
 
@@ -466,7 +466,7 @@ The broker's:
 - The socket's path is not a secret, and there is no token. The random part of a
   run directory's name only avoids collisions.
 - The server puts no time limit on `Handler::call` and no cap on what it returns.
-  It sets `cancelled` when the peer closes or sends more input and when the server
+  It sets `Request::cancelled` when the peer closes or sends more input and when the server
   shuts down; stopping is the handler's part, and `Server::shutdown` waits for it.
 - On Linux the anchor is a pid namespace, so the broker pairs with a sandbox that
   has one. A child confined by Landlock alone shares the host's pid namespace and

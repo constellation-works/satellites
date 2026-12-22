@@ -71,11 +71,15 @@ impl Anchor {
     pub fn for_sandbox(sandbox_pid: u32) -> Result<Self, Error>;
 }
 
+/// One authenticated request. `cancelled` turns true when the peer closes,
+/// sends more input, or the server is shutting down.
+#[non_exhaustive]
+pub struct Request { pub body: Vec<u8>, pub peer_pid: u32, pub cancelled: Arc<AtomicBool> }
+
 /// The caller's side of the server.
 pub trait Handler: Send + Sync {
-    /// Perform one authenticated request. `cancelled` turns true when the peer
-    /// closes, sends more input, or the server is shutting down.
-    fn call(&self, body: Vec<u8>, peer_pid: u32, cancelled: Arc<AtomicBool>) -> Vec<u8>;
+    /// Perform one authenticated request.
+    fn call(&self, request: Request) -> Vec<u8>;
     /// The body sent back for one of the two refusals that are answered.
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
     /// A connection closed without an answer. For the caller's log; nothing is sent.
