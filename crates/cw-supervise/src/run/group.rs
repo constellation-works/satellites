@@ -107,13 +107,9 @@ impl Group {
         let pid = Pid::from_child(child);
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         match waitid(WaitId::Pid(pid), options) {
-            // macOS can report a stopped leader to this exit wait, so an
-            // exit report is checked against a stop wait before it counts.
-            Ok(Some(_)) => match leader_stopped(pid) {
-                Ok(stopped) => !stopped,
-                // Retried at the next poll, like any other failure here.
-                Err(_) => false,
-            },
+            // macOS can report a stopped leader to this exit wait, so only a
+            // status that says the leader ended counts.
+            Ok(Some(status)) => status.exited() || status.killed() || status.dumped(),
             Ok(None) | Err(Errno::INTR) => false,
             Err(Errno::CHILD) => {
                 self.reaped_elsewhere = true;
@@ -202,19 +198,5 @@ fn collected(result: &io::Result<Option<ExitStatus>>) -> bool {
     match result {
         Ok(status) => status.is_some(),
         Err(error) => error.raw_os_error() == Some(libc::ECHILD),
-    }
-}
-
-/// Whether the leader is stopped by a signal, by a stop wait that leaves it
-/// unreaped. Unlike an exit wait, it reports only a stop, never an exit.
-///
-/// `ECHILD` means there is no stop to report. That is the case for an exited
-/// leader, a zombie, so it is not stopped.
-fn leader_stopped(pid: Pid) -> Result<bool, Errno> {
-    let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    match waitid(WaitId::Pid(pid), options) {
-        Ok(status) => Ok(status.is_some()),
-        Err(Errno::CHILD) => Ok(false),
-        Err(error) => Err(error),
     }
 }

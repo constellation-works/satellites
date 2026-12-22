@@ -34,6 +34,31 @@ fn a_refused_group_signal_with_a_live_descendant_is_unswept() -> io::Result<()> 
     Ok(())
 }
 
+#[test]
+fn a_stopped_leader_has_not_exited() -> io::Result<()> {
+    let mut group = fixture("/bin/sh", &["-c", "kill -STOP $$; exit 0"])?;
+    let leader = pid(&group)?;
+    await_stop(leader)?;
+
+    assert!(!group.leader_exited());
+
+    assert_eq!(group.signal(Signal::KILL), Ok(()));
+    assert!(group.wait_for_leader(Instant::now() + LIMIT));
+    Ok(())
+}
+
+fn await_stop(pid: Pid) -> io::Result<()> {
+    let until = Instant::now() + LIMIT;
+    let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    while waitid(WaitId::Pid(pid), options)?.is_none() {
+        if Instant::now() >= until {
+            return Err(io::Error::other("the leader did not stop"));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the Group guard owns the bounded fixture"
