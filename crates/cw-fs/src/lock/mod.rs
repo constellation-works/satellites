@@ -6,7 +6,14 @@
 //! holder dies, so a crash cannot wedge the data the way a create-if-absent
 //! lock file would; deleting the file would let a third process lock a fresh
 //! file at the same path while a second still holds the old one. Rust opens
-//! files close-on-exec, so a child process never inherits it.
+//! files close-on-exec, so a child that runs another program does not keep
+//! it. A child that forks without running one shares the lock: it stays held
+//! while that child has the file open, and dropping the [`Lock`] there
+//! releases it for the parent too.
+//!
+//! The lock is for a local filesystem. On a network or user-space filesystem
+//! (NFS, SMB, FUSE) an advisory lock may exclude only processes on the same
+//! machine, or be emulated with other rules.
 //!
 //! - **Every acquire opens the file again**, and the lock belongs to that
 //!   open file, so a second thread of one process waits like another
@@ -39,7 +46,8 @@
 //!   its path is refused. On Unix it must also be owned by this user, open
 //!   to no group or other permission bit, and have one hard link, so the
 //!   lock cannot be pointed at, or written as, another file; native Windows
-//!   skips those three checks.
+//!   skips those three checks. With them, the path must name the open file,
+//!   both before the wait and once the lock is taken.
 
 #![expect(
     clippy::disallowed_types,
@@ -49,6 +57,8 @@
 
 mod held;
 mod holder;
+#[cfg(test)]
+mod tests;
 
 use std::fs::{File, TryLockError};
 use std::marker::PhantomData;
@@ -101,7 +111,12 @@ impl Lock {
     ///   link, not a regular file, or has a second hard link.
     /// - [`Error::ForeignOwner`] or [`Error::Permissions`] when the lock file
     ///   is another user's or open to any group or other permission bit.
-    /// - [`Error::Io`] when the file cannot be opened, inspected or locked.
+    /// - [`Error::Io`] when the file cannot be opened, inspected or locked, or
+    ///   was removed or replaced during this call. The caller may try again.
+    ///
+    /// On Unix the path, owner, mode and link checks are made before the wait
+    /// and again once the lock is taken, so a lock is returned only on the
+    /// file then at `path`.
     ///
     /// Writing the holder record is not among them: once the lock is taken,
     /// a record that cannot be written or synced leaves the lock acquired,
@@ -109,11 +124,7 @@ impl Lock {
     /// times out meanwhile may or may not name this holder.
     pub fn acquire(path: &Path, label: &str, wait: Duration) -> Result<Self> {
         let file = open_regular(path, Access::Lock, "open lock file")?;
-        let meta = file
-            .metadata()
-            .map_err(|error| Error::io("inspect", path, error))?;
-        check_owner_and_mode(path, &meta, "600")?;
-        check_single_link(&file, path)?;
+        check_lock_file(&file, path)?;
         let key = held::Key::of(&file, path)?;
         if held::contains(&key) {
             return Err(Error::Reentrant {
@@ -121,9 +132,10 @@ impl Lock {
             });
         }
         take(&file, path, wait)?;
-        // A link may have appeared while this call waited: check again
-        // before writing the record. Dropping the file releases the lock.
-        check_single_link(&file, path)?;
+        // The wait may have outlasted the file at `path`, or its privacy:
+        // check again before writing the record. Dropping the file releases
+        // the lock.
+        check_lock_file(&file, path)?;
         // Fail open: the record is diagnostic, and the lock is already held.
         let holder_error = holder::record(&file, label)
             .err()
@@ -216,6 +228,36 @@ fn timed_out(file: &File, path: &Path, started: Instant) -> Error {
         holder: holder::read_live(file),
         waited: started.elapsed(),
     }
+}
+
+/// Refuse an open lock file that is not the one at `path`, that another user
+/// owns or any group or other bit reaches, or that has a second name. A lock
+/// on a file that was moved or removed excludes nobody who opens `path` now.
+/// Run before the wait and again once the lock is taken.
+#[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the lock adapter looks at the name again to compare it with the locked file"
+)]
+fn check_lock_file(file: &File, path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let held = file
+        .metadata()
+        .map_err(|failure| Error::io("inspect", path, failure))?;
+    let named =
+        std::fs::symlink_metadata(path).map_err(|failure| Error::io("lock", path, failure))?;
+    if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+        let replaced = std::io::Error::other("the lock file was replaced");
+        return Err(Error::io("lock", path, replaced));
+    }
+    check_owner_and_mode(path, &held, "600")?;
+    check_single_link(file, path)
+}
+
+/// No file identity, owner or mode to check on this platform.
+#[cfg(not(unix))]
+fn check_lock_file(file: &File, path: &Path) -> Result<()> {
+    check_single_link(file, path)
 }
 
 /// Refuse a lock file reachable under another name: whoever holds that name

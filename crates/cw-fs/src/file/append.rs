@@ -7,7 +7,7 @@
 )]
 
 use std::fs::File;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::Path;
 
 use super::open::{Access, open_regular};
@@ -24,8 +24,11 @@ use crate::sync::sync_parent;
 /// quota, a signal): that short write is returned as an error rather than
 /// finished with a second call, and it leaves the accepted prefix at the end
 /// of the file. A reader of the log must treat a final line without its
-/// terminator as torn. A file this call creates has its
-/// directory flushed too, so the new name survives a crash.
+/// terminator as torn. The next append follows those bytes directly, on the
+/// same line, so a writer that must keep records apart ends the torn line
+/// first. A call interrupted before it wrote anything is made again. A file
+/// this call creates is flushed with its metadata, and its directory is
+/// flushed too, so the new name survives a crash.
 ///
 /// An existing file is opened only when it is a regular file, owned by this
 /// user and open to no other: a link is refused, not followed.
@@ -35,7 +38,8 @@ use crate::sync::sync_parent;
 /// [`Error::Symlink`], [`Error::NotRegular`], [`Error::ForeignOwner`] or
 /// [`Error::Permissions`] for an existing file that is refused;
 /// [`Error::Io`] when a step fails, a short write included (its source is
-/// [`std::io::ErrorKind::WriteZero`]).
+/// [`std::io::ErrorKind::WriteZero`]). An error from the directory flush
+/// ("sync directory") comes after the line is already in the new file.
 pub fn append(path: &Path, line: &[u8]) -> Result<()> {
     let (mut file, created) = match create(path) {
         Ok(file) => (file, true),
@@ -49,9 +53,8 @@ pub fn append(path: &Path, line: &[u8]) -> Result<()> {
         }
         Err(error) => return Err(Error::io("create", path, error)),
     };
-    let written = file
-        .write(line)
-        .map_err(|error| Error::io("append to", path, error))?;
+    let written =
+        write_once(&mut file, line).map_err(|error| Error::io("append to", path, error))?;
     if written != line.len() {
         return Err(Error::io(
             "append to",
@@ -62,9 +65,24 @@ pub fn append(path: &Path, line: &[u8]) -> Result<()> {
             ),
         ));
     }
-    file.sync_data()
-        .map_err(|error| Error::io("sync", path, error))?;
+    let flushed = if created {
+        file.sync_all()
+    } else {
+        file.sync_data()
+    };
+    flushed.map_err(|error| Error::io("sync", path, error))?;
     if created { sync_parent(path) } else { Ok(()) }
+}
+
+/// One `write` of `line`, made again only while it is interrupted, which
+/// means it wrote nothing.
+pub(super) fn write_once(writer: &mut impl io::Write, line: &[u8]) -> io::Result<usize> {
+    loop {
+        match writer.write(line) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            written => return written,
+        }
+    }
 }
 
 /// Create `path` `0600` for appending, refusing a name that is taken (a

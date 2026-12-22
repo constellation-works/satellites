@@ -17,6 +17,10 @@ use crate::inspect::check_owner_and_mode;
 /// character); a caller that wants whole lines drops everything up to the
 /// first line break.
 ///
+/// This is not a snapshot: the file's length is read first, so bytes appended
+/// after that can be missed, and a file cut shorter meanwhile can give fewer
+/// bytes than `cap`, or none.
+///
 /// The file is opened as [`super::read`] opens it: a symbolic link, a FIFO,
 /// a device or a directory is refused without blocking, and on Unix the
 /// opened file must be owned by this user and open to no group or other

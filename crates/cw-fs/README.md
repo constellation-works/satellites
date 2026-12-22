@@ -11,10 +11,10 @@ no record and no file name.
 | `append(path, line)` | One `write` call and a sync; a short write is an error and may leave a prefix; creates the file `0600` when absent |
 | `read(path, Cap)` | The whole file, refused past the cap; never a link, FIFO or device |
 | `read_tail(path, Cap)` | The last `Cap` bytes, however large the file; may start mid-line; opened and checked as `read` |
-| `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out |
+| `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out; interrupted work's leftovers are listed |
 | `remove(path)` | Remove a regular file and sync the directory |
 | `create_private_dir(path)` | `0700`, each new component |
-| `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations |
+| `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
@@ -35,6 +35,20 @@ no record and no file name.
 - **A file opened by name is a regular file.** `lstat`, then `O_NOFOLLOW | O_NONBLOCK`,
   then a check of the descriptor: a link, FIFO, device or directory is refused without
   blocking.
+
+## Limits
+
+- A process that ends during a write can leave a file named `.cw-fs-tmp-*`; one that ends
+  during a stage or a publication, a directory named `.cw-fs-stage-*`. `list` returns both.
+- A line cut short by a short write stays at the end of the log, and the next `append`
+  follows it on the same line. A writer that must keep records apart ends it first.
+- `create_private_dir` does not flush the parents of what it creates.
+- A "sync directory" error from `write_atomic`, `create_new`, `append` or `remove` comes
+  after the change is already visible.
+- `read_tail` is not a snapshot of a file that is being appended to or cut shorter.
+- A child that forks without running another program shares a held lock.
+- The lock is for a local filesystem. On NFS, SMB or FUSE it may exclude only processes on
+  the same machine.
 
 ## Directory generations
 
@@ -76,7 +90,22 @@ on a file that is never deleted, so the kernel releases it when its holder dies.
 - Every acquire opens the file again, so a second thread of one process waits like another
   process. The same thread asking for a lock it holds gets `Error::Reentrant` at once.
 - The lock file is opened without following a link and refused when it has more than one
-  hard link.
+  hard link. On Unix, once the lock is taken it must still be the file at that path, with the
+  same owner, mode and link checks, or `acquire` returns an error.
+
+## What it leaves to others
+
+These are deliberate limits:
+
+- `tempfile`'s `persist` (used here) renames a temporary file without flushing anything.
+  This crate adds the flushes and typed errors, for a whole buffer and a `0600` file.
+- `atomic-write-file` offers a streaming writer and keeps an existing file's permissions.
+  Here a write is one buffer and the file is always `0600`.
+- `fs4` offers shared, blocking and async locks. Here there is one exclusive lock, polled
+  until a deadline.
+- The standard library's `File::lock` and `try_lock` (used here) also offer shared and
+  blocking locks. This crate adds the checks on the lock file, the deadline and the holder
+  record.
 
 ## Errors
 
@@ -99,8 +128,8 @@ compile-checked only, and has these limits:
 
 Whether a recorded holder is alive: Linux checks the pid and the process's start time, so an
 exited process, a zombie, a reused pid, or a record with no start time (an older build's, or
-one written when `/proc` could not be read) is not named. macOS checks only that the pid exists,
-so a zombie or a reused pid may be named.
+one written when `/proc` could not be read) is not named. macOS checks only that the pid is a
+process of this user, so a zombie, or another such process that reused the pid, may be named.
 
 ## Example
 
