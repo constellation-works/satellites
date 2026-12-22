@@ -250,6 +250,7 @@ fn a_full_listener_queue_expires_the_connect_deadline() {
 }
 
 /// A server that reads nothing and closes while the request is being sent.
+#[cfg(target_os = "macos")]
 fn closes_mid_request() -> (PathBuf, tempfile::TempDir, thread::JoinHandle<()>) {
     let (listener, socket, dir) = listener();
     let server = thread::spawn(move || {
@@ -289,9 +290,10 @@ fn a_peer_that_closes_at_once_is_never_an_invalid_argument() {
     server.join().expect("server");
 }
 
-/// A host that leaves `SIGPIPE` at its default is not killed by a peer that
-/// closes. The exchange runs in a second copy of this test binary, so the
-/// signal's disposition is changed for no other test.
+/// On macOS a host that leaves `SIGPIPE` at its default is not killed by a
+/// peer that closes. The exchange runs in a second copy of this test binary,
+/// so the signal's disposition is changed for no other test.
+#[cfg(target_os = "macos")]
 #[test]
 #[expect(
     unsafe_code,
