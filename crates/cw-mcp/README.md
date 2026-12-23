@@ -131,3 +131,15 @@ and handing a session over to a new process: each is one program's own.
 
 `cargo run -p cw-mcp --example tool_pair` serves `tally_add` and `tally_show` over one
 in-memory tally, both through `cw_app::exec`.
+
+## Moving from 0.1
+
+This affects a program with a client that sends `"arguments": null` on `tools/call`. 0.2 answers
+`-32602` and runs no tool. 0.1 could read it as an empty object, depending on the version of the
+protocol SDK in the program's lock file.
+
+- First check that the MCP clients your program supports do not send `null` for a tool without
+  inputs.
+- A client of your own leaves `arguments` out, or sends `{}`.
+
+No setting accepts `null` again.
