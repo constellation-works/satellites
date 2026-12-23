@@ -1,6 +1,6 @@
 [package]
 name = "cw-testkit"
-version.workspace = true
+version = "0.1.1"
 description = "Test isolation for command-line tools: private temp roots, a child command with a cleared environment, and a golden-file harness."
 readme = "README.md"
 keywords = ["testing", "golden", "fixture", "isolation", "cli"]

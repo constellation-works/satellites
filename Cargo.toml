@@ -16,11 +16,11 @@ repository = "https://github.com/constellation-works/satellites"
 cw-base = { path = "crates/cw-base", version = "0.1.1" }
 cw-fs = { path = "crates/cw-fs", version = "0.1.1" }
 cw-supervise = { path = "crates/cw-supervise", version = "0.1.1" }
-cw-git = { path = "crates/cw-git", version = "0.1.0" }
-cw-sqlite = { path = "crates/cw-sqlite", version = "0.1.1" }
-cw-app = { path = "crates/cw-app", version = "0.1.0" }
-cw-cli = { path = "crates/cw-cli", version = "0.1.1" }
-cw-mcp = { path = "crates/cw-mcp", version = "0.1.0" }
+cw-git = { path = "crates/cw-git", version = "0.1.1" }
+cw-sqlite = { path = "crates/cw-sqlite", version = "0.2.0" }
+cw-app = { path = "crates/cw-app", version = "0.1.1" }
+cw-cli = { path = "crates/cw-cli", version = "0.1.2" }
+cw-mcp = { path = "crates/cw-mcp", version = "0.2.0" }
 
 # cw-cli builds clap without `color` and `wrap_help`: both make clap ask the
 # terminal on its own, and cw-cli makes that decision once (STD-01 R17).
