@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::deadline::{Deadline, WaitSwitch};
 use super::reader::open_resolved;
-use super::{create_if_missing, get_pragma, inspect, resolve, set_pragma};
+use super::{create_if_missing, get_pragma, inspect, resolve, set_pragma, suspect_file};
 use crate::error::{
     Error, Result, checkpoint_busy, inside_transaction, is_busy, needs_rollback, read_only,
 };
@@ -28,7 +28,8 @@ const WAL_RETRY: Duration = Duration::from_millis(20);
 /// savepoints, in-transaction reads, or post-commit WAL truncation.
 ///
 /// The connection is returned outside any transaction (autocommit mode), with
-/// WAL mode, `synchronous = FULL`, `foreign_keys = ON`, `PersistWal`, optional
+/// SQLite's defensive mode, no trusted schema, `cell_size_check = ON`, WAL
+/// mode, `synchronous = FULL`, `foreign_keys = ON`, `PersistWal`, optional
 /// `secure_delete`, and all pending migrations applied. While opening, every
 /// wait shares one call deadline; once returned, the connection keeps a
 /// clock-bounded busy handler that gives each subsequent lock wait up to the
@@ -240,6 +241,7 @@ fn open_with(
         return Err(Error::sqlite("open for writing", path, read_only()));
     }
     let configure = |error| Error::sqlite("configure", path, error);
+    suspect_file(&conn).map_err(configure)?;
     deadline.install(&mut conn).map_err(configure)?;
     let mut persist = 1;
     conn.file_control(

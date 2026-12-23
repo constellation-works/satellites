@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::deadline::Deadline;
 use super::file::{directory_writable, holds_no_page, missing_sidecars, sidecar, wal_has_content};
-use super::{inspect, resolve, set_pragma, user_version};
+use super::{inspect, resolve, set_pragma, suspect_file, user_version};
 use crate::error::{Error, Result, is_protocol, is_wal_unreadable};
 use crate::migration;
 use crate::migration::Step;
@@ -298,6 +298,7 @@ fn begin(
     };
     // Opening reads no page, so its failure is never the log's.
     let mut conn = conn.map_err(|error| Attempt::Failed(Error::sqlite("open", path, error)))?;
+    suspect_file(&conn).map_err(sqlite("configure"))?;
     // A reader that closes last must not try to checkpoint: that would take
     // the database's exclusive lock, and a read-only connection could not
     // write the pages anyway.
@@ -336,6 +337,7 @@ pub(crate) fn main_file_version(path: &Path, real: &Path) -> Result<u32> {
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(sqlite("open"))?;
+    suspect_file(&conn).map_err(sqlite("configure"))?;
     set_pragma(&conn, "query_only", "ON").map_err(sqlite("configure"))?;
     user_version(&conn).map_err(sqlite("read the schema version of"))
 }

@@ -4,6 +4,20 @@
 
 ### Changed
 
+- **SQL that ran with 0.1.1 can fail.** Every connection the crate opens now has SQLite's defensive
+  mode on, `trusted_schema` off and `cell_size_check` on, before its first SQL. This affects a
+  program that
+  - uses its own SQL function, or a virtual table not marked harmless (a `pragma_` table among
+    them), in a view, trigger, constraint, generated column or index: SQLite answers "unsafe use
+    of". Register the function with `SQLITE_INNOCUOUS`, or query it directly;
+  - sets `writable_schema` or `schema_version`, sets `journal_mode = OFF`, or writes the shadow
+    tables of a virtual table such as FTS5: SQLite refuses or ignores it.
+
+  FTS5, its triggers and SQLite's built-in functions work as before. To go back, set the options
+  on the connection:
+  `writer.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, true)` and
+  `writer.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)`. A migration step can do the
+  same on its transaction.
 - The `-journal` beside a database is held to the same checks as the `-wal` and `-shm`: a link,
   another user's file or one with a group or other permission bit is refused with `Error::File`.
   Give it the database's mode, `0600`.

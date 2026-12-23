@@ -116,6 +116,9 @@
 //!   and then keeps a clock-bounded busy handler that gives each subsequent
 //!   lock wait (and each [`Writer::checkpoint_truncate`] call) up to
 //!   `lock_wait`.
+//! - **The file is suspect.** Before its first SQL every connection turns on
+//!   SQLite's defensive mode and `cell_size_check`, and turns off
+//!   `trusted_schema`.
 //! - **Pragmas** are set with plain SQL, not `rusqlite`'s helper, which reads
 //!   the schema first and so fails on a read-only directory.
 
@@ -130,7 +133,7 @@ mod writer;
 
 pub(crate) use deadline::Deadline;
 pub(crate) use file::{create_if_missing, inspect, resolve};
-pub(crate) use pragma::{get as get_pragma, set as set_pragma, user_version};
+pub(crate) use pragma::{get as get_pragma, set as set_pragma, suspect_file, user_version};
 pub(crate) use preflight::preflight;
 pub use reader::Reader;
 pub(crate) use reader::{open as open_reader, open_strict as open_strict_reader};
