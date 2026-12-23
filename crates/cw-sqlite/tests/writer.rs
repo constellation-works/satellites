@@ -435,6 +435,31 @@ fn checkpoint_truncate_edge_cases_missing_inside_tx_empty_and_non_wal() -> TestR
 }
 
 #[test]
+fn a_writer_sees_under_its_lock_that_a_newer_build_has_migrated() -> TestResult {
+    const NEWER: &[Step] = &[
+        MIGRATIONS[0],
+        MIGRATIONS[1],
+        Step::sql("ALTER TABLE note ADD COLUMN at TEXT;"),
+    ];
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("store.db");
+    let mut writer = Db::new(&path, MIGRATIONS).open_writer()?;
+    let opened_at = writer.version();
+    drop(Db::new(&path, NEWER).open_writer()?);
+
+    // The check the documentation of `Writer` shows.
+    let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!((opened_at, now), (2, 3));
+    drop(tx);
+
+    // The next open refuses the store by itself.
+    let next = Db::new(&path, MIGRATIONS).open_writer();
+    assert!(matches!(next, Err(Error::Incompatible { .. })), "{next:?}");
+    Ok(())
+}
+
+#[test]
 fn a_checkpoint_with_an_unfinished_statement_of_its_own_fails_at_once() -> TestResult {
     let root = tempfile::tempdir()?;
     let db = Db::new(root.path().join("store.db"), MIGRATIONS).lock_wait(Duration::from_secs(5));

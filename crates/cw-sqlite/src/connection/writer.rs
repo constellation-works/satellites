@@ -34,6 +34,33 @@ const WAL_RETRY: Duration = Duration::from_millis(20);
 /// clock-bounded busy handler that gives each subsequent lock wait up to the
 /// database's `lock_wait`. Do not replace the busy handler or set
 /// `busy_timeout`.
+///
+/// The schema version is checked while the writer opens, and not again. A
+/// newer build can migrate while a later `BEGIN` waits for its lock, so begin
+/// each write with `BEGIN IMMEDIATE` and compare the version under the lock:
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # let db = cw_sqlite::Db::new("/path/to/store.db", &[]);
+/// use cw_sqlite::rusqlite::TransactionBehavior;
+///
+/// let mut writer = db.open_writer()?;
+/// let opened_at = writer.version();
+/// let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+/// let now: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+/// if now != opened_at {
+///     return Err("a newer build migrated the store; upgrade this tool".into());
+/// }
+/// // … the write …
+/// tx.commit()?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// `rusqlite`'s own `transaction` and `savepoint` begin deferred. When such a
+/// transaction has read and then writes while another connection is writing,
+/// SQLite fails it at once, without the lock wait, as [`Error::Locked`];
+/// repeating the statement does not help, only a new transaction does.
 #[derive(Debug)]
 pub struct Writer {
     conn: Connection,
@@ -61,7 +88,9 @@ impl Writer {
     /// while `busy != 0` until the database's `lock_wait` expires by the clock.
     ///
     /// For callers with [`crate::Db::secure_delete`] enabled that need erased
-    /// pages physically cleared from the persisted `-wal` file after commit.
+    /// pages gone from the persisted `-wal` file after commit. SQLite cuts the
+    /// file to zero length; it does not overwrite the blocks the file had, which
+    /// the file system or the drive may keep.
     ///
     /// # Errors
     ///

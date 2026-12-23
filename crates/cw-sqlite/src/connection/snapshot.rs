@@ -70,6 +70,9 @@ impl Main {
         check(unsafe { size(self.file, &raw mut bytes) })?;
         let len = usize::try_from(bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut conn = Connection::open_in_memory()?;
+        // rusqlite 0.43 makes the slice it hands to `read` over memory that
+        // SQLite has not initialised. `read` below only writes to it, in full or
+        // not at all, and must keep to that.
         conn.deserialize_read_exact(MAIN_DB, &mut self, len, true)?;
         Ok(conn)
     }

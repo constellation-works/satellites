@@ -2,8 +2,8 @@
 //! [`crate::Db::write`]) for writes, and a [`Reader`] for reads. There is no
 //! pool; a command-line tool opens one per call.
 //!
-//! - **Files.** Before SQLite sees them, the database and its `-wal` and
-//!   `-shm` files are inspected through `cw-fs`: a link, another user's
+//! - **Files.** Before SQLite sees them, the database and its `-wal`,
+//!   `-shm` and `-journal` files are inspected through `cw-fs`: a link, another user's
 //!   file, or one with any group or other permission bit is refused. A new
 //!   database is created `0600` by `cw-fs`, so SQLite, which gives its
 //!   `-wal` and `-shm` files the database's mode, never creates one open to
@@ -16,13 +16,16 @@
 //!   of a link. The journal mode is WAL; the switch's waits, through the
 //!   busy handler and through the crate's retry of a busy result, end at
 //!   the call's deadline; `synchronous` is `FULL`, so a
-//!   committed transaction survives power loss; `foreign_keys` is on; the
+//!   committed transaction survives a crash, and a power loss where a sync
+//!   reaches the disk (on macOS `fsync` stops at the drive's cache); `foreign_keys` is on; the
 //!   `-wal` and `-shm` files are kept after the last connection closes
 //!   (`SQLITE_FCNTL_PERSIST_WAL`), so a read-only reader finds them. A
 //!   database a newer build migrated is refused, by a reader before the
 //!   read-write open and again under the write lock; the refusal writes no
 //!   database content and leaves the main file and any existing `-wal`
-//!   data alone, though in a writable directory SQLite may rebuild the
+//!   data alone, unless a crash left a rollback journal, which SQLite first
+//!   plays back to the store's own last commit; though in a writable
+//!   directory SQLite may rebuild the
 //!   `-shm`, its index, as any connection's first attach may, and may
 //!   create a missing `-wal`, empty and owner-only, before the version
 //!   check refuses. (A refused connection that closes last may still
