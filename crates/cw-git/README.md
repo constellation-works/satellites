@@ -48,11 +48,10 @@ In listings and in `entry`, an unknown mode or object type is
 `Error::Unreadable` (the read fails closed; map it as you need), and a link
 or file whose size Git reports as `BAD` is `Error::ObjectMissing`.
 
-API notes: `Error::NotFile { path }`, kind `Refused`, is new. It mirrors
-`Error::NotDirectory`. `Error` is exhaustive and cw-git 0.1.0 has not been
-released, so adding it breaks no published consumer. `Entry` and `EntryKind`
-are unchanged. `Error::TooLarge` now also reports a listing past its cap,
-which `Git::entries` previously reported as `Error::OutputLimit`.
+API notes: `Error::NotFile { path }`, kind `Refused`, mirrors
+`Error::NotDirectory`. `Error` is exhaustive, so a caller that matches every
+variant must change when one is added. `Error::TooLarge` reports blobs past
+their limit and a listing past its cap.
 
 Use `Call` to assemble a source-written subcommand and options with values,
 validated revisions and literal paths. `Git::run` uses `cw-supervise` for the
