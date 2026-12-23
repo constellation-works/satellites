@@ -389,7 +389,8 @@ The broker's:
 - A read exclusion with a wildcard (`**/.env`) is held for the paths it matches when
   the grants are compiled. A name it matches that is created later is not withheld,
   and `Notice::ExclusionsHeldAtCompile` names the rule. An exact rule or a
-  `<path>/**` rule holds for later names too.
+  `<path>/**` rule holds for later names too. A wildcard rule about a directory that
+  does not exist, or that would lie beneath a regular file, matches nothing.
 - A rule cannot spell a name that is not UTF-8, so only a wildcard covers one:
   `*.env` withholds it and no exact rule does. In a match each byte that is not part
   of UTF-8 text counts as one character, which `*`, `?` and `**` match and nothing
