@@ -159,6 +159,7 @@ impl Run {
     /// `ECHILD` already showed the leader was reaped elsewhere. Check
     /// [`Outcome::swept`] to verify cleanup. A grace, like a deadline, longer
     /// than about ten years is treated as ten years.
+    /// The grace is measured with the same clock as the deadline.
     pub fn grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
         self

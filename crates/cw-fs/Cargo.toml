@@ -1,6 +1,6 @@
 [package]
 name = "cw-fs"
-version.workspace = true
+version = "0.1.1"
 description = "Durable, owner-only file access and one advisory lock with a deadline, for a CLI's private data directory."
 readme = "README.md"
 keywords = ["atomic-write", "file-lock", "flock", "fsync", "cli"]

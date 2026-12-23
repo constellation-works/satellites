@@ -1,6 +1,6 @@
 #!/bin/sh
-# Include every member by default. The only unpublished member joins the
-# check automatically on publication. Fail closed on other HTTP responses.
+# Include every member by default. cw-sandbox is left out only while crates.io
+# does not have it. Fail closed on other HTTP responses.
 set -eu
 status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
     https://index.crates.io/cw/-s/cw-sandbox)

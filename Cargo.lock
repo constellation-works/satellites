@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "cw-base"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "thiserror",
  "time",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "cw-fs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cw-base",
  "rustix",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "cw-supervise"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "rustix",

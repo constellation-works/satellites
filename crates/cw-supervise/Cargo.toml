@@ -1,6 +1,6 @@
 [package]
 name = "cw-supervise"
-version.workspace = true
+version = "0.1.1"
 description = "Run a child in its own process group with a deadline, stop attempts, a final sweep attempt if spawned, and capped output."
 readme = "README.md"
 keywords = ["subprocess", "process-group", "timeout", "supervisor", "cli"]
