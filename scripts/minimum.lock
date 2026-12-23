@@ -247,6 +247,7 @@ dependencies = [
  "cw-base",
  "cw-mcp",
  "futures-util",
+ "proptest",
  "rmcp",
  "schemars",
  "serde",
