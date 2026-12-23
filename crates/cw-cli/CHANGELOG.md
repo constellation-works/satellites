@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
+
+### Changed
+
+- Table cells, detail views, notices, warnings, error lines and log lines show the line and
+  paragraph separators (U+2028, U+2029) and the bidirectional formatting characters as `\u{...}`
+  escapes, as they do control characters. JSON output writes them as `\uXXXX`, which reads back
+  the same. Cut columns and wrapped lines measure the escaped text.
+- Raised minimum versions: `cw-app` and `cw-base` 0.1.1, `rustix` 1.1.6, `serde_json` 1.0.157.
 
 ### Fixed
 
+- The shared `completions` subcommand keeps the program's version and long version.
 - A cut table cell is never wider than its column. A cell was measured one character at a time, so
   an emoji with a presentation selector (U+FE0F), among others, came out wider than the terminal
   and moved the columns after it. A cut also no longer splits an emoji built with zero-width
@@ -14,6 +23,8 @@
 
 ### Documentation
 
+- How errors are escaped in the text and in the JSON form, which of the two reads back, and
+  what `completions` is an exception to.
 - With `--format json`, stderr can hold plain lines beside the error object: notices, warnings and
   log events. Log events are not redacted.
 - `wrap` keeps a character and its zero-width marks together, not every full grapheme.

@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 ### Changed
 
+- Raised minimum versions: `cw-base` and `cw-fs` 0.1.1, `rustix` 1.1.6, `serde_json` 1.0.157.
 - `AuditLog::read` keeps the started line's target when the outcome names none. An outcome whose
   command differs from its start's, or whose status is unknown, is an `Error::Corrupt` line and
   the start stays `Status::Unknown`.

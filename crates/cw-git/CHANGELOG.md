@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 ### Changed
 
+- Raised minimum versions: `cw-base` and `cw-supervise` 0.1.1.
 - `Git::entry` refuses a path with a `.` or `..` component, an empty component or a leading `/`
   with `Error::NotFile`, and `Git::entries` and `Git::entries_limited` refuse such a directory with
   `Error::NotDirectory`, before Git starts. Trailing slashes are read as before. Git rewrote some

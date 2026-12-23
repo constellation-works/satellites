@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-### Changed
+### Breaking
+
+[Moving from 0.1](README.md#moving-from-01) says what to check.
 
 - **SQL that ran with 0.1.1 can fail.** Every connection the crate opens now has SQLite's defensive
   mode on, `trusted_schema` off and `cell_size_check` on, before its first SQL. This affects a
@@ -21,6 +23,10 @@
 - The `-journal` beside a database is held to the same checks as the `-wal` and `-shm`: a link,
   another user's file or one with a group or other permission bit is refused with `Error::File`.
   Give it the database's mode, `0600`.
+
+### Changed
+
+- Raised minimum versions: `cw-base` and `cw-fs` 0.1.1, `rustix` 1.1.6.
 - `Db::write`, `Db::open_writer` and `Db::checkpoint_truncate` fail with `Error::Sqlite`
   (`SQLITE_READONLY`) at the open when this process may not write the database file. A migrated
   database opened before, and the first write failed.
