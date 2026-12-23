@@ -1,9 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 ### Changed
 
+- At most 64 runs in a process can hold a place for a child at once. Past that `Run::run` returns
+  `Error::Spawn` with `std::io::ErrorKind::WouldBlock` without starting a child. Run fewer at
+  once, or try again after one finishes.
+- A leader still alive 2 s after its `SIGKILL` is handed to one background thread,
+  `cw-supervise-reap`, which collects it when it exits and keeps its place until then. It stayed a
+  zombie until the process ended before. The thread starts with the first run, lasts as long as
+  the process and blocks every signal it can; if it cannot start, later runs fail with
+  `Error::Spawn`.
 - An empty prefix given to `env::Allow::prefix` now passes no variable. An empty
   `deny_prefix` still denies every variable.
 - When a run's capture has been taken and a pipe is still held, the reader keeps
@@ -26,5 +34,3 @@
 - On macOS a child being forked as the group is swept is ended too.
 - On macOS a stopped leader is told from an ended one by a single wait, so a leader
   continued at that moment is not taken to have ended.
-- A run frees its collector place as soon as its leader is collected, not after its
-  output has drained.

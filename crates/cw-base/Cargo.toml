@@ -1,6 +1,6 @@
 [package]
 name = "cw-base"
-version.workspace = true
+version = "0.1.1"
 description = "One error type for a Rust CLI's units, and a clock a test can pin."
 readme = "README.md"
 keywords = ["error", "clock", "cli"]
