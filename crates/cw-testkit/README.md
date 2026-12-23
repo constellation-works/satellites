@@ -1,7 +1,7 @@
 # cw-testkit
 
-Test isolation for command-line tools: a test that runs a program must not read or write the
-machine it runs on. `cw-testkit` is a dev-dependency that gives each test:
+Test isolation for command-line tools: a test runs a program in its own temporary directory,
+with a cleared environment. `cw-testkit` is a dev-dependency that gives each test:
 
 - **`TempRoot`** — a private (`0700`) temporary directory holding a `home/`, a `bin/` for fake
   programs and the application's data root (`root/`, left for the program to create). It is
@@ -11,24 +11,31 @@ machine it runs on. `cw-testkit` is a dev-dependency that gives each test:
   system temporary directory (resolved once, against the current directory if relative) must
   belong to root or the effective user, even when private. Group or other write access
   also requires the sticky bit, as on `/tmp`. Beyond that check the directory itself is
-  trusted, as in `cw-fs` and `cw-sqlite`: its ancestors and any link in its path are used as
-  given, and a process that can swap them can swap the root too. A root whose `bin/` path contains the `PATH`
-  separator (`:` on Unix, which a `TMPDIR` can carry; `;` on Windows, from `TMP` or `TEMP`) is
-  refused with an error naming the path, because it would split the child's `PATH`. Drop removes it
+  trusted: its ancestors and any link in its path are used as given, and a process that can
+  swap them can swap the root too. A temporary directory whose path, as given or resolved,
+  contains the `PATH` separator (`:` on Unix, which a `TMPDIR` can carry; `;` on Windows, from
+  `TMP` or `TEMP`) is refused with an error naming the path before anything is created,
+  because it would split the child's `PATH` and git ceiling list. Drop removes it
   best-effort and ignores a failure; `close()` removes it and returns the error.
 - **`TempRoot::command`** — a `std::process::Command` run in the temp root, whose environment
   is cleared, then given only `HOME`, `PATH` (the temp root's `bin/`, then `/usr/bin:/bin`),
   `<APP>_ROOT` and `GIT_CEILING_DIRECTORIES` (the temp root's parent, so git never discovers a
-  repository above the fixture, even when the system temporary directory is inside one, unless
-  that parent's path contains a `:`, which git cannot hold in the variable). The
+  repository above the fixture, even when the system temporary directory is inside one). The
   test adds whatever else it names; nothing else is inherited, so a developer's exported
   variables, colour settings, real data root or surrounding checkout never reach the program
   under test.
+  The child still sees git's system configuration, the system temporary directory and the
+  system XDG directories. A test closes each with `.env(...)`: `GIT_CONFIG_NOSYSTEM=1`,
+  `TMPDIR` set to a directory it makes in the root, and `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS`
+  likewise. On Windows `PATH` holds only `bin/`, and the system variables are cleared.
 - **`Goldens`** — compares output with a file under the test's `goldens/` folder. With
   `UPDATE_GOLDENS=1` it rewrites the file instead. A mismatch is an error naming the file and
   the variable, so a test can collect every stale golden before failing. A golden is never read
   or written through a symbolic link, the goldens folder itself included, so an update cannot
-  write outside the folder.
+  write outside the folder. A golden that exists and is not a regular file is an error. The
+  folder is part of the checkout and trusted: links are checked before the access, not during
+  it, an update writes the file in place (repair an interrupted one from git), and an empty
+  folder name means the current directory.
   `redact_timestamps` replaces RFC 3339 timestamps with `<timestamp>` first, so the clock
   never makes a golden stale.
 
