@@ -35,7 +35,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use super::deadline::Deadline;
-use super::file::{sidecar, stat};
+use super::file::{holds_no_page, sidecar, stat};
 use super::reader::main_file_version;
 use super::wal::{self, HEADER_LEN, Header, Versions};
 use super::{inspect, resolve};
@@ -138,6 +138,7 @@ fn once(path: &Path, real: &Path, supported: u32, deadline: Deadline) -> Result<
         // No database: a reader sees nothing, and a writer creates it.
         return Ok(Seen::Settled(Ok(())));
     }
+    holds_no_page(path, real)?;
     let (first, log) = look(real)?;
     if first.journal {
         return Ok(Seen::Settled(Err(Error::NotWal {

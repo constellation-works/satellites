@@ -38,11 +38,11 @@ pub enum Error {
     /// `TMPDIR` on Unix and `TMP` or `TEMP` on Windows; the message names the
     /// variable for the platform.
     #[error(
-        "temp root bin path {} contains the PATH separator, which would split a child's PATH; point the temporary directory ({TEMP_DIR_VARS}) at a path without it",
+        "temporary directory path {} contains the PATH separator, which would split a child's PATH; point the temporary directory ({TEMP_DIR_VARS}) at a path without it",
         path.display()
     )]
     PathSeparatorInRoot {
-        /// The `bin/` path refused.
+        /// The path refused: the temporary directory, as given or resolved.
         path: PathBuf,
     },
 

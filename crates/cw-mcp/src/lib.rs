@@ -26,6 +26,7 @@
 //! use serde_json::{Value, json};
 //!
 //! #[derive(serde::Deserialize, schemars::JsonSchema)]
+//! #[serde(deny_unknown_fields)]
 //! struct EchoInput {
 //!     /// What to say back.
 //!     text: String,

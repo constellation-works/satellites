@@ -80,13 +80,11 @@ fn main() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[expect(clippy::print_stdout, reason = "the example prints the answer it got")]
 fn child(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let timing = Timing {
-        operation: Duration::from_secs(10),
-        deadline: Some(Instant::now() + Duration::from_secs(30)),
-        response_cap: 64 * 1024,
-    };
+    let timing = Timing::new(Duration::from_secs(10), 64 * 1024)
+        .deadline(Instant::now() + Duration::from_secs(30))
+        .connect(Duration::from_secs(5));
     let response = exchange(socket, b"hello from the sandbox", timing)?;
-    println!("{}", String::from_utf8_lossy(&response));
+    println!("{}", String::from_utf8_lossy(&response.body));
     Ok(())
 }
 

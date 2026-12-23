@@ -435,6 +435,97 @@ fn checkpoint_truncate_edge_cases_missing_inside_tx_empty_and_non_wal() -> TestR
 }
 
 #[test]
+fn a_writer_sees_under_its_lock_that_a_newer_build_has_migrated() -> TestResult {
+    const NEWER: &[Step] = &[
+        MIGRATIONS[0],
+        MIGRATIONS[1],
+        Step::sql("ALTER TABLE note ADD COLUMN at TEXT;"),
+    ];
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("store.db");
+    let mut writer = Db::new(&path, MIGRATIONS).open_writer()?;
+    let opened_at = writer.version();
+    drop(Db::new(&path, NEWER).open_writer()?);
+
+    // The check the documentation of `Writer` shows.
+    let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    assert_eq!((opened_at, now), (2, 3));
+    drop(tx);
+
+    // The next open refuses the store by itself.
+    let next = Db::new(&path, MIGRATIONS).open_writer();
+    assert!(matches!(next, Err(Error::Incompatible { .. })), "{next:?}");
+    Ok(())
+}
+
+#[test]
+fn a_checkpoint_with_an_unfinished_statement_of_its_own_fails_at_once() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS).lock_wait(Duration::from_secs(5));
+    let writer = db.open_writer()?;
+    writer.execute_batch("INSERT INTO note (body) VALUES ('one'), ('two')")?;
+    let mut statement = writer.prepare("SELECT body FROM note")?;
+    let mut rows = statement.query([])?;
+    assert!(rows.next()?.is_some());
+
+    let started = Instant::now();
+    let err = writer
+        .checkpoint_truncate()
+        .err()
+        .ok_or("a checkpoint passed an unfinished statement")?;
+    assert!(matches!(err, Error::Sqlite { .. }), "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(1), "it waited");
+
+    drop(rows);
+    drop(statement);
+    writer.checkpoint_truncate()?;
+    Ok(())
+}
+
+#[test]
+fn a_checkpoint_waiting_for_a_reader_lets_writers_through() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS).lock_wait(Duration::from_secs(4));
+    let insert = |db: &Db| {
+        db.write(|tx| {
+            tx.execute("INSERT INTO note (body) VALUES ('v')", [])?;
+            Ok::<_, Boxed>(())
+        })
+    };
+    insert(&db)?;
+    let reader = db.read()?;
+    let writer = db.open_writer()?;
+    for call in ["Db", "Writer"] {
+        let waiting = std::thread::scope(|scope| -> Result<_, Boxed> {
+            let checkpoint = scope.spawn(|| match call {
+                "Db" => db.checkpoint_truncate(),
+                _ => db.open_writer()?.checkpoint_truncate(),
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let started = Instant::now();
+            insert(&db.clone().lock_wait(Duration::from_secs(2)))?;
+            let waited = started.elapsed();
+            assert!(
+                !checkpoint.is_finished(),
+                "{call}: the reader did not block it"
+            );
+            assert!(waited < Duration::from_secs(2), "{call}: waited {waited:?}");
+            checkpoint
+                .join()
+                .map_err(|_| "the checkpoint panicked".into())
+        })?;
+        assert!(
+            matches!(waiting, Err(Error::Locked { .. })),
+            "{call}: {waiting:?}"
+        );
+    }
+    drop(reader);
+    writer.checkpoint_truncate()?;
+    Ok(())
+}
+
+#[test]
 fn checkpoint_truncate_waits_for_blocking_reader_and_writer_and_retries_until_unblocked()
 -> TestResult {
     let root = tempfile::tempdir()?;

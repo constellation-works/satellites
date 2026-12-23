@@ -95,7 +95,7 @@ impl Step {
     /// this step's `BEGIN IMMEDIATE` transaction begins.
     ///
     /// Useful after an earlier step erased sensitive rows under
-    /// [`crate::Db::secure_delete`], so deleted pages are physically cleared
+    /// [`crate::Db::secure_delete`], so deleted pages are gone
     /// from the persisted `-wal` file before `user_version` advances past this
     /// step. Retries while `busy != 0` until the call's lock wait expires,
     /// failing with [`crate::Error::Locked`] and leaving `user_version`

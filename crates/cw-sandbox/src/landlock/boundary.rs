@@ -58,7 +58,10 @@ pub struct Boundary {
     /// other path here, so a rule written through a symbolic link holds,
     /// and it is then walked as a path: a `*`, `?` or byte that is not
     /// UTF-8 in the resolved name is itself. Only the rest of the rule is
-    /// matched as a glob, against each path below that directory.
+    /// matched as a glob, against each path below that directory. A
+    /// directory that does not exist, or that would lie beneath a regular
+    /// file, holds nothing to match. One that cannot be resolved for another
+    /// reason, such as a link loop, refuses the boundary.
     pub read_exclusions: Vec<String>,
     /// Directories or files the child may also modify. A directory that does
     /// not exist yet is created, owner-only, when the grants are compiled:
@@ -114,7 +117,7 @@ impl Boundary {
     /// `extra`, before anything is created. The errors of
     /// [`create_write_root`] for a write root, [`crate::Error::Glob`] and
     /// [`crate::Error::Unresolved`] for a read exclusion with a wildcard that
-    /// cannot be translated or whose match cannot be resolved,
+    /// cannot be translated or whose directory or match cannot be resolved,
     /// [`crate::Error::Unresolved`] also for a carved extra grant that does
     /// not resolve, before any write root is created, unless it was
     /// found by walking a directory and is gone, and
