@@ -28,6 +28,11 @@
   as that lasted.
 - A request whose last bytes are written as the exchange's deadline passes counts as sent. The
   exchange still ends there, now as `ExchangeError::Read` and not as `ExchangeError::Send`.
+- `landlock::Boundary::grants` accepts a wildcard read exclusion whose directory would lie beneath
+  a regular file, such as `/app/notes.txt/cache/*.env`. Nothing can exist there, so the rule matches
+  nothing, as it already did for a directory that does not exist. It used to return
+  `Error::Unresolved` and refuse the boundary. A directory that cannot be resolved for another
+  reason, such as a link loop, is still refused.
 
 ## 0.1.0
 

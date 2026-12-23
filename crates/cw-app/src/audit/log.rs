@@ -69,7 +69,8 @@ impl AuditLog {
     /// log is refused as above;
     /// [`crate::Error::Fs`] when the directory or the log is refused or a
     /// step fails, including the lock still held at the deadline;
-    /// [`crate::Error::Encode`] when the line cannot be encoded.
+    /// [`crate::Error::Encode`] when the line cannot be encoded or is longer
+    /// than 64 KiB, its line break included.
     pub fn append(&self, record: &Record, wait: Duration) -> Result<()> {
         self.append_phase(record, &Phase::Standalone, wait)
     }
@@ -91,7 +92,15 @@ impl AuditLog {
         }
         let mut encoded = Vec::new();
         for (record, phase) in lines {
-            encoded.extend_from_slice(&encode(record, phase)?);
+            let line = encode(record, phase)?;
+            // A longer line would leave no whole line in the tail the next
+            // append reads, and so stop every later append.
+            if u64::try_from(line.len()).unwrap_or(u64::MAX) > TAIL {
+                return Err(Error::Encode(serde::ser::Error::custom(format!(
+                    "an audit line may hold at most {TAIL} bytes"
+                ))));
+            }
+            encoded.extend_from_slice(&line);
         }
         let root = cw_fs::dir::private_root(&self.root, true)?.ok_or_else(|| cw_fs::Error::Io {
             action: "open audit directory",
@@ -128,7 +137,9 @@ impl AuditLog {
     ///
     /// A malformed or unsupported line, a second start with the same
     /// pending ID, or an outcome without a matching start is returned as
-    /// a line error while the rest are read. The reader skips blank lines
+    /// a line error while the rest are read. So is an outcome whose command
+    /// differs from its start's, or whose status is unknown; its start stays
+    /// [`Status::Unknown`]. The reader skips blank lines
     /// and an unterminated last line. Reading takes no lock because an
     /// append writes the line and its terminator together.
     ///
@@ -181,14 +192,8 @@ impl AuditLog {
                     phase: Phase::Outcome { id },
                     record,
                 }) => {
-                    if let Some(start) = starts.remove(&id) {
-                        records[start] = Ok(record);
-                    } else {
-                        records.push(Err(invalid_pair(
-                            &path,
-                            number,
-                            "outcome has no matching start",
-                        )));
+                    if let Err(message) = pair(&mut records, &mut starts, &id, record) {
+                        records.push(Err(invalid_pair(&path, number, message)));
                     }
                 }
                 Err(error) => records.push(Err(error)),
@@ -196,6 +201,31 @@ impl AuditLog {
         }
         Ok(records)
     }
+}
+
+/// Complete the pending start `id` with its outcome `record`, or say why the
+/// two do not pair and leave the start pending.
+fn pair(
+    records: &mut [Result<Record>],
+    starts: &mut HashMap<String, usize>,
+    id: &str,
+    mut record: Record,
+) -> std::result::Result<(), &'static str> {
+    let unmatched = "outcome has no matching start";
+    let start = *starts.get(id).ok_or(unmatched)?;
+    let Some(Ok(started)) = records.get_mut(start) else {
+        return Err(unmatched);
+    };
+    if record.command != started.command {
+        return Err("outcome does not match its start");
+    }
+    if record.status == Status::Unknown {
+        return Err("outcome has no result");
+    }
+    record.target = record.target.or_else(|| started.target.take());
+    *started = record;
+    starts.remove(id);
+    Ok(())
 }
 
 fn invalid_pair(path: &Path, line: usize, message: &str) -> Error {

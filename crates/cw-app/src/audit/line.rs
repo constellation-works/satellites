@@ -161,8 +161,8 @@ fn add_phase(line: &mut Map<String, Value>) {
 /// its `euid` is unknown.
 fn name_claim(line: &mut Map<String, Value>) {
     let claim = line.remove("actor").unwrap_or(Value::Null);
-    line.entry("self_reported_actor").or_insert(claim);
-    line.entry("euid").or_insert(Value::Null);
+    line.insert("self_reported_actor".to_owned(), claim);
+    line.insert("euid".to_owned(), Value::Null);
 }
 
 /// Format 5 to 6: older lines did not name an instruction.

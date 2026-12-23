@@ -140,15 +140,17 @@ pub fn expand_each<'a>(rules: impl IntoIterator<Item = &'a str>) -> Result<Match
 /// byte that is not UTF-8 in its name is itself. The tail is in the glob
 /// grammar, starts with `/`, and is matched against each path below the
 /// directory, written from that directory with a leading `/`. A directory
-/// that does not exist holds nothing to match. Rules that share a directory
-/// share one walk. A matched dangling link contributes its own entry, as in
+/// that does not exist, or whose path runs through something that is not a
+/// directory, holds nothing to match. Rules that share a directory share one
+/// walk. A matched dangling link contributes its own entry, as in
 /// [`expand`].
 ///
 /// # Errors
 ///
 /// [`Error::Glob`] for a tail that cannot be translated,
-/// [`Error::Unresolved`] when a directory or one of the matches cannot be
-/// resolved, and [`Error::Io`] when a directory below one cannot be read.
+/// [`Error::Unresolved`] when a directory cannot be resolved for any other
+/// reason, a link loop included, or one of the matches cannot be resolved,
+/// and [`Error::Io`] when a directory below one cannot be read.
 pub(crate) fn expand_beneath(rules: &[(PathBuf, String)]) -> Result<BTreeSet<PathBuf>> {
     let mut by_directory: BTreeMap<&Path, Vec<Glob>> = BTreeMap::new();
     for (directory, tail) in rules {
@@ -161,7 +163,15 @@ pub(crate) fn expand_beneath(rules: &[(PathBuf, String)]) -> Result<BTreeSet<Pat
     for (directory, globs) in by_directory {
         let root = match directory.canonicalize() {
             Ok(root) => root,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            // Nothing can exist beneath what is not a directory either.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
             Err(error) => {
                 return Err(Error::Unresolved {
                     what: "glob search root",

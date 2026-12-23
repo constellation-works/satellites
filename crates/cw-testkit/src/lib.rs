@@ -1,8 +1,8 @@
 //! Test isolation for command-line tools.
 //!
-//! A test that runs a program must not read or write the machine it runs on:
-//! not the developer's home, not their configuration, not the variables their
-//! shell exported. `cw-testkit` gives every test three things for that:
+//! A test that runs a program should not depend on the developer's home, their
+//! configuration or the variables their shell exported. `cw-testkit` gives
+//! every test three things for that:
 //!
 //! - [`TempRoot`]: a private (`0700`) temporary directory, removed on drop,
 //!   holding a home, a data root and a `bin/` directory for the test.

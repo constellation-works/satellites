@@ -176,6 +176,7 @@ dependencies = [
  "cw-base",
  "cw-fs",
  "getrandom",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",
@@ -292,6 +293,7 @@ dependencies = [
 name = "cw-testkit"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustix",
  "tempfile",
  "thiserror",
