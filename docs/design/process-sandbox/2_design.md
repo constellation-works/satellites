@@ -2,7 +2,7 @@
 title: cw-sandbox — Design
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-22
+updated_date: 2026-12-23
 status: Accepted
 feature: process-sandbox
 doc_role: design
@@ -243,13 +243,13 @@ Orbit also names some of these tests outside its workflows: a contract test spel
 
 The folder's `stage` follows the work: `building` since the first task below was approved, and `shipped` when stage 4's switch has landed, in the change that also updates the README's row.
 
-**Orbit 1.0.0 comes first.** The operator's condition with the approval: no Orbit switch lands before Orbit 1.0.0. A switch changes no Orbit behaviour and no public surface, so it needs no major release, and a refactor of this boundary does not belong under one. The condition binds the switches only. The satellites tasks touch no Orbit file and do not wait: stage 1's two started at once, and on 2026-12-19, with stage 1 landed, the operator ordered stages 2 to 4 ported now, in order, each with its own security review. A review closes against the Orbit commit its port recorded and does not wait for the release.
+**The switches land before Orbit 1.0.0.** The operator decided this on 2026-12-23. It replaces his condition of 2026-12-19, that no switch lands before that release. The four ports and their security reviews are done, and the crate is released as `0.1.0` with all four stages.
 
-The rest of the schedule is the team's own and is stricter than that condition. The four switch tasks are held until the release is tagged, so that no draft is opened against a tree about to be released. Each switch after the first follows the switch before it, as the dependencies in section 6.4 record. Orbit's own modules can change between a port and its switch, so each port records the Orbit commit it read, and a switch task starts by comparing the Orbit files it replaces, at its own base, with the commit the port recorded; a difference is reviewed in that task.
+Orbit's own modules can have changed since the ports read them, so Orbit's current sandbox code is compared with the crate first. A fix the crate lacks is brought into it under its own security review and released before the switch that needs it. Each switch after the first follows the switch before it, as the dependencies in section 6.4 record. Each port records the Orbit commit it read, and a switch task still starts by comparing the Orbit files it replaces, at its own base, with the code the crate holds; a difference is reviewed in that task.
 
 ### 6.4 Tasks to file, in order
 
-Filed on 2026-12-19, after the approval. Each carries the tag `process-sandbox` and is a child of the epic ORB-38893. In `ws_satellites` each port depends on the review before it and each review on its port. In `ws_orbit` each switch depends on its stage's review and on the switch before it, and all four are held until Orbit 1.0.0. ORB-18147 was closed as superseded when task 1 was filed, with a pointer to this folder; its two requirements, port without redesign and byte-identical goldens, are section 1 of this design.
+Filed on 2026-12-19, after the approval. Each carries the tag `process-sandbox` and is a child of the epic ORB-38893. In `ws_satellites` each port depends on the review before it and each review on its port. In `ws_orbit` each switch depends on its stage's review and on the switch before it. ORB-18147 was closed as superseded when task 1 was filed, with a pointer to this folder; its two requirements, port without redesign and byte-identical goldens, are section 1 of this design.
 
 | # | Id | Workspace | Task | Done when |
 | --- | --- | --- | --- | --- |
@@ -267,17 +267,17 @@ Filed on 2026-12-19, after the approval. Each carries the tag `process-sandbox` 
 | 12 | ORB-38934 | `ws_orbit` | Switch the Linux profiles onto `cw_sandbox::bwrap` | draft green with the Linux goldens byte-identical, for a direct invocation and for a managed worktree, and both rows of `direct_invocation_policy_table` unchanged and passing; green again at the published version; landed |
 | 13 | ORB-38935 | `ws_satellites` | Close the port | this folder marked shipped, the README's row naming the crate, follow-ups from the reviews filed |
 
-The four releases between them are the operator's and are not tasks.
+The releases between them are the operator's and are not tasks.
 
 ## 7. How Orbit pins the crate
 
-Orbit's crates are never published and the kit's are: every adopter pins exact crates.io versions (`cw-fs = "=0.1.0"` in canon, formation, limbus and constellation-cli), and Orbit's `deny.toml` refuses unknown registries and unknown git sources. Orbit follows the same rule: on its `agent-main` it depends on `cw-sandbox = "=0.N.0"` from crates.io and nothing else.
+Orbit's crates are never published and the kit's are: every adopter pins exact crates.io versions (`cw-fs = "=0.1.0"` in canon, formation, limbus and constellation-cli), and Orbit's `deny.toml` refuses unknown registries and unknown git sources. Orbit follows the same rule: on its `agent-main` it depends on one exact version of `cw-sandbox` from crates.io and nothing else.
 
 The one exception is the draft in step 3. It names the candidate by git revision, with a `deny.toml` allowance for that source on the draft's branch only, so that Orbit's gates run against the exact commit before it is published. A git pin never lands.
 
 A git pin and a registry pin are not the same build. From git, `cw-sandbox` takes `cw-base`, `cw-fs` and `cw-supervise` from the same commit of the repository; from crates.io it takes their published versions. Two rules close that gap. The candidate may not rely on an unreleased change in a sibling (step 1), and the gates are run a second time at the published version, with the lockfile change reviewed, before anything lands (step 6).
 
-Each stage is one release: `0.1.0` after stage 1 through `0.4.0` after stage 4, each adding modules and, while the crate is below `1.0`, free to correct the previous stage's surface. The [decision on releases](4_decisions.md#one-release-per-stage-proved-before-it-is-published) gives the alternatives.
+The plan was one release per stage. The crate was instead released once with all four stages, as `0.1.0`. Each switch pins the exact published version that holds the code it was compared with; where a task names `0.1.0` to `0.4.0` by stage, it means that version. The [decision on releases](4_decisions.md#one-release-per-stage-proved-before-it-is-published) gives the alternatives and what changed.
 
 ## 8. Security review per stage
 
@@ -320,5 +320,5 @@ Orbit's integration suites and goldens stay in Orbit and are not copied: they ar
 - ORB-18147: asked for the rule-list seam and the byte-identical goldens this design keeps; closed as superseded when ORB-38923 was filed.
 - ORB-38923, ORB-38926, ORB-38928, ORB-38929: port stages 1 to 4 into the crate.
 - ORB-38924, ORB-38927, ORB-38931, ORB-38932: review the security guarantees of each stage's candidate.
-- ORB-38925, ORB-38930, ORB-38933, ORB-38934: switch Orbit onto each stage, after Orbit 1.0.0.
+- ORB-38925, ORB-38930, ORB-38933, ORB-38934: switch Orbit onto each stage, before Orbit 1.0.0.
 - ORB-38935: closes the port.

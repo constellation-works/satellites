@@ -234,6 +234,7 @@ dependencies = [
  "cw-git",
  "cw-supervise",
  "libc",
+ "proptest",
  "rustix",
  "tempfile",
  "thiserror",

@@ -1827,3 +1827,22 @@ fn command_orders_global_options_and_path_operands() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn sealed_calls_read_no_system_attributes_and_show_no_signatures() -> TestResult {
+    let repo = TestRepo::new()?;
+    repo.git(["config", "--local", "log.showSignature", "true"])?;
+    let call = Call::new("config")
+        .flag("--type=bool")
+        .flag("--get")
+        .flag("log.showSignature");
+    assert_eq!(repo.sealed().run(&call)?.stdout, b"false\n");
+
+    let command = repo.sealed().command(&call);
+    let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        env.get(OsStr::new("GIT_ATTR_NOSYSTEM")).copied().flatten(),
+        Some(OsStr::new("1"))
+    );
+    Ok(())
+}
