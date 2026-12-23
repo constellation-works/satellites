@@ -17,5 +17,7 @@
 - With `--format json`, stderr can hold plain lines beside the error object: notices, warnings and
   log events. Log events are not redacted.
 - `wrap` keeps a character and its zero-width marks together, not every full grapheme.
+- The README says that colour needs a terminal that reads ANSI codes, how to have clap's own errors
+  escaped, and that there is no panic handler.
 - `completion::handle` returns `true` also when the script could not be written; `Sink::finish`
   reports that.

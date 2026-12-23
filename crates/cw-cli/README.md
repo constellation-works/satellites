@@ -36,7 +36,8 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
 - **Colour** is off when the stream is not a terminal, when `TERM=dumb`, and when
   `NO_COLOR` is non-empty. A non-empty `CLICOLOR_FORCE` turns it on for a terminal, a dumb
   one included, but never over `NO_COLOR` and never for a pipe. stdout and stderr are
-  decided apart, so `tool | less` still colours an error on the terminal.
+  decided apart, so `tool | less` still colours an error on the terminal. Colour needs a
+  terminal that reads ANSI codes: the crate does not switch a Windows console to them.
 - **Width** is known only when stdout is a terminal: `COLUMNS`, else the terminal's own size
   (Unix). With no width a table is never cut.
 - **Mode**: the flag, then `<APP>_FORMAT`, then `auto`. `auto` is a table on a terminal and
@@ -173,6 +174,9 @@ ExitCode::from(exit)
   stream.
 - The exit code is 2 for `Kind::Usage` and 1 for every other kind, in one exhaustive match.
 - The crate's own `Error` has a `kind()` and no code: the program wraps it and names one.
+- An error clap prints itself does not pass the sink, so what it repeats of the command line
+  is not escaped. To have it escaped, render it and give its lines to `notice_lines`, as the
+  example does.
 
 ## Logging
 
@@ -202,7 +206,8 @@ features: both make clap ask the terminal on its own. `help::check_summaries` wa
 whole command tree and fails on any command whose summary is empty or longer than the
 limit; a program's own test calls it on its assembled parser.
 
-Left out: NDJSON streaming, log files and rotation, and a pager.
+Left out: NDJSON streaming, log files and rotation, a pager, and a panic handler: a panic
+prints Rust's own message, neither escaped nor JSON, and exits 101.
 
 ## Example
 
