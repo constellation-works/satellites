@@ -1,5 +1,5 @@
 //! The client's side against servers that misbehave: what `exchange`
-//! reports, and that its deadline bounds the whole exchange.
+//! reports, and that its limits hold.
 
 #![cfg(unix)]
 #![expect(
@@ -11,6 +11,7 @@ use cw_sandbox::broker::{ExchangeError, Timing, exchange};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -48,10 +49,10 @@ fn request(stream: &mut UnixStream) -> Vec<u8> {
 }
 
 fn timing(deadline: Option<Duration>) -> Timing {
-    Timing {
-        operation: Duration::from_secs(10),
-        deadline: deadline.map(|after| Instant::now() + after),
-        response_cap: 1024,
+    let timing = Timing::new(Duration::from_secs(10), 1024);
+    match deadline {
+        Some(after) => timing.deadline(Instant::now() + after),
+        None => timing,
     }
 }
 
@@ -68,13 +69,20 @@ fn a_request_is_framed_and_the_response_returned() {
 
         let response = exchange(&socket, b"ping", timing(deadline)).expect("exchange");
 
-        assert_eq!(response, b"pong");
+        assert_eq!(response.body, b"pong");
+        assert!(response.request_sent);
+        assert_eq!(
+            format!("{response:?}"),
+            "Response { body_len: 4, request_sent: true, .. }",
+            "none of the body's bytes"
+        );
         assert_eq!(server.join().expect("server"), b"ping");
     }
 }
 
 /// A server with no room answers before it reads, and closes. The client's
-/// send may fail on the closed connection; the answer is still returned.
+/// send fails on the closed connection; the answer is still returned, and
+/// says that the request was cut short.
 #[test]
 fn an_answer_sent_before_the_request_was_read_is_still_returned() {
     for deadline in [None, Some(Duration::from_secs(10))] {
@@ -85,37 +93,49 @@ fn an_answer_sent_before_the_request_was_read_is_still_returned() {
         });
 
         // Larger than a socket buffer, so the send cannot complete.
-        let response = exchange(&socket, &vec![b'x'; 4 << 20], timing(deadline));
+        let response =
+            exchange(&socket, &vec![b'x'; 4 << 20], timing(deadline)).expect("the queued answer");
 
-        assert_eq!(
-            response.expect("the queued answer"),
-            b"busy",
-            "{deadline:?}"
-        );
+        assert_eq!(response.body, b"busy", "{deadline:?}");
+        assert!(!response.request_sent, "{deadline:?}");
         server.join().expect("server");
     }
 }
 
+/// The answer over the cap comes after the request was read, or in place of
+/// reading it. The error says which of the two the caller has to expect.
 #[test]
 fn a_response_over_the_cap_is_refused_before_its_body_is_read() {
-    let (listener, socket, _dir) = listener();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        request(&mut stream);
-        stream
-            .write_all(&2000u32.to_be_bytes())
-            .expect("declare a long response");
-        // Hold the connection until the client has given up.
-        let _ = stream.read(&mut [0u8; 1]);
-    });
+    for reads in [true, false] {
+        let (listener, socket, _dir) = listener();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            if reads {
+                request(&mut stream);
+            }
+            stream
+                .write_all(&2000u32.to_be_bytes())
+                .expect("declare a long response");
+            if reads {
+                // Hold the connection until the client has given up.
+                let _ = stream.read(&mut [0u8; 1]);
+            }
+        });
+        // A request the server does not read is larger than a socket
+        // buffer, so its send cannot complete.
+        let body = vec![b'x'; if reads { 4 } else { 4 << 20 }];
 
-    let error = exchange(&socket, b"ping", timing(None)).expect_err("a response over the cap");
+        let error = exchange(&socket, &body, timing(None)).expect_err("a response over the cap");
 
-    assert!(
-        matches!(error, ExchangeError::ResponseTooLarge { declared: 2000 }),
-        "{error:?}"
-    );
-    server.join().expect("server");
+        assert!(
+            matches!(error, ExchangeError::ResponseTooLarge { declared: 2000, request_sent }
+                if request_sent == reads),
+            "{error:?}"
+        );
+        assert_eq!(error.request_sent(), reads);
+        assert!(!error.timed_out());
+        server.join().expect("server");
+    }
 }
 
 #[test]
@@ -132,6 +152,7 @@ fn a_server_that_closes_without_answering_is_a_read_failure() {
         matches!(&error, ExchangeError::Read(read) if read.kind() == ErrorKind::UnexpectedEof),
         "{error:?}"
     );
+    assert!(error.request_sent() && !error.timed_out(), "{error:?}");
     server.join().expect("server");
 }
 
@@ -144,30 +165,32 @@ fn a_socket_nobody_serves_is_a_connect_failure() {
         let error = exchange(&socket, b"ping", timing(deadline)).expect_err("nobody listens");
 
         assert!(matches!(error, ExchangeError::Connect(_)), "{error:?}");
+        assert!(!error.request_sent() && !error.timed_out(), "{error:?}");
     }
 }
 
+/// The limit that is used up is the one the error names, whichever it is.
 #[test]
-fn a_deadline_already_passed_sends_nothing() {
-    let (listener, socket, _dir) = listener();
-    let past = Timing {
-        deadline: Some(Instant::now()),
-        ..timing(None)
-    };
+fn a_limit_already_used_up_sends_nothing() {
+    const LONG: Duration = Duration::from_secs(60);
+    for (used_up, says) in [
+        (timing(None).deadline(Instant::now()), "deadline"),
+        (timing(None).connect(Duration::ZERO), "connect limit"),
+        (timing(Some(LONG)).connect(Duration::ZERO), "connect limit"),
+    ] {
+        let (listener, socket, _dir) = listener();
 
-    let error = exchange(&socket, b"ping", past).expect_err("a spent deadline");
+        let error = exchange(&socket, b"ping", used_up).expect_err("a limit used up");
 
-    assert!(
-        matches!(&error, ExchangeError::Connect(connect) if connect.kind() == ErrorKind::TimedOut)
-            || matches!(error, ExchangeError::DeadlineSpent),
-        "{error:?}"
-    );
-    listener.set_nonblocking(true).expect("non-blocking");
-    if let Ok((mut stream, _)) = listener.accept() {
-        stream.set_nonblocking(false).expect("blocking");
-        let mut sent = Vec::new();
-        stream.read_to_end(&mut sent).expect("read what was sent");
-        assert_eq!(sent, b"", "nothing is sent after the deadline");
+        assert!(
+            matches!(&error, ExchangeError::Connect(connect)
+                if connect.kind() == ErrorKind::TimedOut && connect.to_string().contains(says)),
+            "{says}: {error:?}"
+        );
+        assert!(error.timed_out() && !error.request_sent(), "{error:?}");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let nobody = listener.accept().expect_err("nobody connected");
+        assert_eq!(nobody.kind(), ErrorKind::WouldBlock, "{says}: {nobody}");
     }
 }
 
@@ -197,56 +220,200 @@ fn a_response_still_arriving_at_the_deadline_is_refused() {
     let result = exchange(&socket, b"ping", timing(Some(Duration::from_millis(300))));
 
     let elapsed = started.elapsed();
-    let Err(ExchangeError::Read(error)) = result else {
-        panic!("a response past the deadline is a read failure: {result:?}");
-    };
-    assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+    let error = result.expect_err("a response past the deadline");
+    assert!(
+        matches!(&error, ExchangeError::Read(read) if read.kind() == ErrorKind::TimedOut),
+        "{error:?}"
+    );
+    assert!(error.timed_out() && error.request_sent(), "{error:?}");
     assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
     let (sent, total) = server.join().expect("server");
     assert!(sent < total, "the caller gave up before the frame finished");
 }
 
-/// Linux answers a connect to a full listener queue with `EAGAIN` and
-/// nothing to poll, so the client retries until its deadline.
-#[cfg(target_os = "linux")]
+/// The timeout of one read or write ends an exchange that has no deadline.
+/// The kernel reports it as another kind than a deadline, so the caller asks
+/// the error and not the kind.
 #[test]
-fn a_full_listener_queue_expires_the_connect_deadline() {
+fn an_operation_timeout_is_a_time_limit_too() {
+    for answers in ["nothing", "nothing, and reads nothing"] {
+        let reads = answers == "nothing";
+        let (listener, socket, _dir) = listener();
+        let (gone, wait) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            if reads {
+                request(&mut stream);
+            }
+            // Hold the connection until the client has given up.
+            let _ = wait.recv();
+        });
+        let body = vec![b'x'; if reads { 4 } else { 4 << 20 }];
+
+        let error = exchange(
+            &socket,
+            &body,
+            Timing::new(Duration::from_millis(100), 1024),
+        )
+        .expect_err("a server that does not answer");
+
+        assert!(error.timed_out(), "{answers}: {error:?}");
+        assert_eq!(error.request_sent(), reads, "{answers}: {error:?}");
+        drop(gone);
+        server.join().expect("server");
+    }
+}
+
+/// What each failure tells its caller, for the ones no server here causes and
+/// for a send and a read that fail in different ways.
+#[test]
+fn each_failure_says_whether_the_request_was_sent_and_a_limit_ended_it() {
+    let failed = |kind: ErrorKind| std::io::Error::from(kind);
+    let send = |send, read| ExchangeError::Send {
+        send: failed(send),
+        read: failed(read),
+    };
+    let cases = [
+        (ExchangeError::DeadlineSpent, false, true),
+        (
+            ExchangeError::ServerIdentity(failed(ErrorKind::PermissionDenied)),
+            false,
+            false,
+        ),
+        (
+            ExchangeError::Connect(failed(ErrorKind::NotFound)),
+            false,
+            false,
+        ),
+        (
+            send(ErrorKind::BrokenPipe, ErrorKind::UnexpectedEof),
+            false,
+            false,
+        ),
+        (
+            send(ErrorKind::BrokenPipe, ErrorKind::TimedOut),
+            false,
+            true,
+        ),
+        (
+            send(ErrorKind::WouldBlock, ErrorKind::UnexpectedEof),
+            false,
+            true,
+        ),
+    ];
+    for (error, sent, limit) in cases {
+        assert_eq!(error.request_sent(), sent, "{error:?}");
+        assert_eq!(error.timed_out(), limit, "{error:?}");
+    }
+}
+
+/// The connect limit ends with the connect: an answer may take longer.
+#[test]
+fn the_connect_limit_does_not_bound_the_answer() {
+    const LIMIT: Duration = Duration::from_millis(100);
+    let (listener, socket, _dir) = listener();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        request(&mut stream);
+        thread::sleep(LIMIT * 3);
+        stream.write_all(&frame(b"pong")).expect("respond");
+    });
+
+    let response = exchange(&socket, b"ping", timing(None).connect(LIMIT)).expect("exchange");
+
+    assert_eq!(response.body, b"pong");
+    server.join().expect("server");
+}
+
+/// One exchange with a server whose queue stays full, and how long it took.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn with_a_full_queue(timing: Timing) -> (ExchangeError, Duration) {
     use std::os::fd::AsRawFd as _;
-    use std::sync::mpsc;
 
     // An escape for the fixture itself (STD-03 R22): the call under test
-    // must return on its own deadline. A connect that blocks trips this
-    // one and fails the test instead of hanging it.
+    // must return on its own limit. A connect that blocks trips this one
+    // and fails the test instead of hanging it.
     const FIXTURE_DEADLINE: Duration = Duration::from_secs(10);
+    // The smallest queue each kernel makes: one connection fills it.
+    const BACKLOG: libc::c_int = if cfg!(target_os = "linux") { 0 } else { 1 };
 
     let (listener, socket, _dir) = listener();
-    // SAFETY: the listener owns a live listening socket; a backlog of zero
-    // admits one pending peer on Linux.
-    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    // SAFETY: the listener owns a live listening socket.
+    assert_eq!(
+        unsafe { libc::listen(listener.as_raw_fd(), BACKLOG) },
+        0,
+        "shorten the queue"
+    );
     let queued = UnixStream::connect(&socket).expect("fill the queue");
     let (done, outcome) = mpsc::channel();
     let worker = thread::spawn(move || {
         let started = Instant::now();
-        let result = exchange(&socket, b"ping", timing(Some(Duration::from_millis(250))));
+        let result = exchange(&socket, b"ping", timing);
         let _ = done.send((result, started.elapsed()));
     });
 
-    let (result, elapsed) = match outcome.recv_timeout(FIXTURE_DEADLINE) {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            // Closing the listener wakes a blocked connect with a refusal.
-            drop(listener);
-            drop(queued);
-            panic!("the connect outlived its deadline: it is blocking");
-        }
+    let Ok((result, elapsed)) = outcome.recv_timeout(FIXTURE_DEADLINE) else {
+        // Closing the listener wakes a blocked connect with a refusal.
+        drop(listener);
+        drop(queued);
+        panic!("the connect outlived its limit: it is blocking");
     };
     worker.join().expect("exchange thread");
+    (result.expect_err("nobody takes the connection"), elapsed)
+}
 
-    let Err(ExchangeError::Connect(error)) = result else {
-        panic!("a connect past the deadline is a connect failure: {result:?}");
-    };
-    assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
-    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+/// Linux answers a connect to a full queue with `EAGAIN` and nothing to
+/// poll, so the client retries: until its connect limit or its deadline,
+/// whichever is first.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connect_to_a_full_queue_ends_at_the_first_of_its_limits() {
+    const SHORT: Duration = Duration::from_millis(250);
+    const LONG: Duration = Duration::from_secs(60);
+    for (deadline, connect, says) in [
+        (Some(SHORT), None, "deadline"),
+        (None, Some(SHORT), "connect limit"),
+        (Some(LONG), Some(SHORT), "connect limit"),
+        (Some(SHORT), Some(LONG), "deadline"),
+    ] {
+        // Built here: a deadline runs from the moment it is made.
+        let mut timing = timing(deadline);
+        timing.connect = connect;
+
+        let (error, elapsed) = with_a_full_queue(timing);
+
+        assert!(
+            matches!(&error, ExchangeError::Connect(connect)
+                if connect.kind() == ErrorKind::TimedOut && connect.to_string().contains(says)),
+            "{says}: {error:?}"
+        );
+        assert!(error.timed_out() && !error.request_sent(), "{error:?}");
+        assert!(elapsed >= Duration::from_millis(200), "{says}: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{says}: {elapsed:?}");
+    }
+}
+
+/// macOS refuses a connect to a full queue at once, as if nobody listened,
+/// so it never waits for a limit and none ended it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_connect_to_a_full_queue_is_refused_before_any_limit() {
+    const LONG: Duration = Duration::from_secs(60);
+    for timing in [
+        timing(None).connect(LONG),
+        timing(Some(LONG)).connect(LONG),
+        timing(Some(LONG)),
+    ] {
+        let (error, elapsed) = with_a_full_queue(timing);
+
+        assert!(
+            matches!(&error, ExchangeError::Connect(connect)
+                if connect.kind() == ErrorKind::ConnectionRefused),
+            "{error:?}"
+        );
+        assert!(!error.timed_out() && !error.request_sent(), "{error:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
 }
 
 /// Darwin refuses a timeout on a socket whose peer has closed. That is the

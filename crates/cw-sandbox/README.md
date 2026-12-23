@@ -47,7 +47,7 @@ Ruleset::new(&compiled.grants, scope)?.confine(command)?;
 | `landlock` | Unix; the ruleset on Linux | `Scope` and `abi`, the rights and the kernel check; `Boundary`, `Extra` and `PathGrant`, the grants; `carve_out`; `Ruleset` and `tcp_connect_only` |
 | `seatbelt` | Unix to write a profile; macOS to run under one | `Profile`, the profile writer, with `Network` and `ReadBoundary`; `probe`, `probe_once` (asked once and remembered) and `Probe`, whether a child can be confined here; `WRAPPER`, the one trusted `sandbox-exec`; `escape`, `regex_escape`, `subpath`, `literal` and `deny_rule_reaches`, for a caller's own clauses |
 | `bwrap` | Unix to write a plan; Linux to run under one | `Plan`, the option writer, with `Network`, `Rules`, `Unmountable`, `Unmounted`, `UnmountedDeny`, `Mask` and `Mounts`; `Wrapper` and `WRAPPER`, the trusted `bwrap`; `probe`, `probe_as`, `Probe` and `Shortfall`, whether a child can be confined here; `write_grants` and `prepare_write_grants`, with `WriteGrant`, `PathKind`, `Unsatisfied` and `Prepared`; `Authority` and `Evidence`, a mount by descriptor |
-| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Request`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing` and `ExchangeError`, the child's side |
+| `broker` | Unix; peers are authenticated on Linux and macOS | `RunSocket`, one run's private socket directory, with `Sweep` and `Kept`, what a sweep did; `Server`, `Handler`, `Request`, `Limits`, `Refusal` and `Closed`, the host's side; `Anchor`, the sandbox peers must be inside; `exchange`, `Timing`, `Response` and `ExchangeError`, the child's side |
 
 ## Seatbelt
 
@@ -198,10 +198,37 @@ server.shutdown()?;
 # }
 ```
 
-Inside the sandbox the child calls `broker::exchange(socket, body, timing)` and gets
-the handler's bytes back. A frame is a four-byte big-endian length and a body. The
-crate reads no body and writes none: what a request means, what an authenticated
-peer may ask for and what the two answered refusals say are the handler's.
+Inside the sandbox the child calls `broker::exchange` and gets the handler's bytes back:
+
+```rust,no_run
+# #[cfg(unix)]
+# fn call(
+#     socket: &std::path::Path,
+# ) -> Result<Option<Vec<u8>>, cw_sandbox::broker::ExchangeError> {
+use cw_sandbox::broker::{Timing, exchange};
+use std::time::{Duration, Instant};
+
+// Ten seconds for each read and write, and at most 64 KiB of answer. The call may take
+// five minutes, but a server that takes nobody is given up after five seconds.
+let timing = Timing::new(Duration::from_secs(10), 64 * 1024)
+    .deadline(Instant::now() + Duration::from_secs(300))
+    .connect(Duration::from_secs(5));
+
+match exchange(socket, b"a request", timing) {
+    Ok(response) => Ok(Some(response.body)),
+    // Cut short or never begun: a `Server` has not handed it to its handler.
+    Err(error) if !error.request_sent() => Ok(None),
+    // The server may have acted on it, so it is not safe to just send it again.
+    Err(error) => Err(error),
+}
+# }
+```
+
+`ExchangeError::timed_out` says whether one of those limits ended the exchange.
+
+A frame is a four-byte big-endian length and a body. The crate reads no body and
+writes none: what a request means, what an authenticated peer may ask for and what the
+two answered refusals say are the handler's.
 
 ## Guarantees
 
@@ -354,13 +381,17 @@ The broker's:
   the worker list are allocated for that capacity before the socket is bound, and
   anything larger is `Error::Limits`. The next authenticated peer is answered
   with the handler's bytes for `Refusal::Busy` without its request being read.
+- **A failed accept does not stop the server.** A process with no descriptor left
+  cannot take a connection. `Handler::accept_failed` is told once for each run of failures,
+  and the server tries again with a short pause between tries. Linux keeps the
+  connection waiting until then; macOS closes it.
 - **A handler that panics costs one connection.** A panic that unwinds out of
   `Handler::call`, `Handler::refusal` or `Handler::closed` stays on the connection
   it happened on, on a worker and on the accept thread alike. That peer sees a
   close, its request is not retried, and the worker and its place go on to the
   next connection. A panic in `call` or `refusal` is reported once, as
-  `Closed::HandlerPanicked`; a panic in `closed` is dropped with what it was
-  reporting.
+  `Closed::HandlerPanicked`; a panic in `closed` or `accept_failed` is dropped with
+  what it was reporting.
 - **The socket is private to the user.** The directory a run directory is created
   under must be this user's at mode `0700`, with no ancestor another user can write
   or replace; a missing one is created that way. The run directory is `0700` and the
@@ -382,7 +413,14 @@ The broker's:
   anything else are left untouched and listed in `Sweep::kept` with the reason.
 - **The client knows who answered.** `exchange` checks that the process serving the
   socket runs as its own user before it sends, and reads no more than its response
-  cap. With a deadline, the whole exchange ends at it.
+  cap. With a deadline, the whole exchange ends at it. With a connect limit, a connect
+  to a server whose queue stays full ends at that. A `Timing` starts with neither, and
+  then such a connect waits on Linux for as long as the queue is full. macOS refuses it
+  at once.
+- **The client knows what was sent.** `Response::request_sent` and
+  `ExchangeError::request_sent` are true only when the whole request was written. When
+  it was not, a `Server` has not handed it to its handler. When it was, the outcome of a
+  failed exchange is unknown.
 
 ## What it does not promise
 
@@ -571,6 +609,21 @@ one directory in it can be neither written nor moved.
 
 [`examples/broker.rs`](examples/broker.rs) serves one call to a child it starts
 inside a sandbox: `sandbox-exec` on macOS, a pid namespace on Linux.
+
+## Moving from 0.1
+
+The broker's types changed after 0.1 in ways that need an edit before a caller compiles.
+Whom the broker serves and refuses did not change.
+
+- `exchange` returns a `Response`. The bytes it used to return are `response.body`.
+- `Timing` is built with `Timing::new(operation, response_cap)` and, if wanted,
+  `.deadline(instant)` and `.connect(duration)`. It can no longer be written as a struct
+  literal. Its fields can still be read and set.
+- `Limits` can no longer be written as a struct literal either. Start from
+  `Limits::default()` and set the fields that differ.
+- `ExchangeError::ResponseTooLarge` has a second field, `request_sent`. A pattern that
+  named only `declared` needs `..`.
+- `Handler::accept_failed` is new and has a default, so a handler need not change.
 
 ## License
 
