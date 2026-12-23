@@ -36,7 +36,8 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
 - **Colour** is off when the stream is not a terminal, when `TERM=dumb`, and when
   `NO_COLOR` is non-empty. A non-empty `CLICOLOR_FORCE` turns it on for a terminal, a dumb
   one included, but never over `NO_COLOR` and never for a pipe. stdout and stderr are
-  decided apart, so `tool | less` still colours an error on the terminal.
+  decided apart, so `tool | less` still colours an error on the terminal. Colour needs a
+  terminal that reads ANSI codes: the crate does not switch a Windows console to them.
 - **Width** is known only when stdout is a terminal: `COLUMNS`, else the terminal's own size
   (Unix). With no width a table is never cut.
 - **Mode**: the flag, then `<APP>_FORMAT`, then `auto`. `auto` is a table on a terminal and
@@ -49,7 +50,9 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
 - A table is borderless: one header row, exactly one line per record, two-space gutters,
   numbers right-aligned (`Column::right`), `-` for an absent cell. Widths are measured in
   display columns, so a wide character counts two. Only a column marked `truncatable` is
-  cut, only on a terminal, and a cut value ends in a single `…`.
+  cut, only on a terminal, and a cut value ends in a single `…`. A cut measures the text it
+  keeps as a whole and never falls between a character and the zero-width characters after
+  it, or inside an emoji built with zero-width joiners.
 - **Fitting a table to a terminal.** With a known width (stdout is a terminal), in order:
   1. Columns with no value in any row are left out first, header included, with no
      notice; when every column has no value, the first column stays so each record still
@@ -62,8 +65,9 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   3. While that cap is below the readable width of 20 columns and cuts some column, or the
      line cannot fit at all, optional columns (`Column::optional(order)`) are left out in
      ascending `order` whatever their position, two of the same order rightmost first
-     (including the first original column when marked optional). Mark only a column the
-     program shows elsewhere, in a detail command or the JSON.
+     (including the first original column when marked optional). The last column shown
+     always stays, optional or not. Mark only a column the program shows elsewhere, in a
+     detail command or the JSON.
   4. While the line still cannot fit, remaining columns are left out from the right. The
      first remaining column stays; it is cut with `…` only when it alone is wider than
      the terminal.
@@ -89,7 +93,9 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   joins) are measured as one unit, so a heart plus U+FE0F is two columns, and a unit is
   never split or dropped, also when a long word is broken. Room is at least eight columns,
   so a unit always fits a line; one wider than the room would be written whole on a line
-  of its own. With no width, or under eight columns of room, the text comes back unchanged.
+  of its own. A unit is not a full grapheme: a break inside a long word can separate a
+  skin tone, the two halves of a flag or a few scripts' ligatures, and no line gets wider
+  by it. With no width, or under eight columns of room, the text comes back unchanged.
 
   ```rust,ignore
   let label = "Summary: ";
@@ -163,14 +169,25 @@ ExitCode::from(exit)
   each cause after it; a known fix follows on a `hint:` line.
 - JSON mode: one object on one line, `{"error": ..., "code": ..., "hint": ...}`, where
   `hint` is `null` when there is none and `code` is the program's own stable code.
+  The object has a line of its own, but stderr can hold other, plain lines too, in JSON
+  mode as well: notices, warnings and log events. Read the line that parses, not the whole
+  stream.
 - The exit code is 2 for `Kind::Usage` and 1 for every other kind, in one exhaustive match.
 - The crate's own `Error` has a `kind()` and no code: the program wraps it and names one.
+- An error clap prints itself does not pass the sink, so what it repeats of the command line
+  is not escaped. To have it escaped, render it and give its lines to `notice_lines`, as the
+  example does.
 
 ## Logging
 
 Each event occupies one line. Messages, fields, span context and startup warnings
 show control characters, line and paragraph separators and bidirectional formatting
 characters as visible escapes. Other Unicode text is preserved.
+
+Events are plain lines in every output mode, `--format json` included. Nothing in them is
+redacted: put no secret in a message, a field or a span. A filter such as `debug` or
+`trace` applies to every crate in the program, so it shows the events of its dependencies
+too; name the program's own (`notes=debug`) to leave them out.
 
 `Logging::from_env(&env, app)` reads `<APP>_LOG` from the snapshot as a `tracing` filter
 (`info`, `notes=debug`). Unset or empty means `warn`. A value that does not parse never
@@ -189,7 +206,8 @@ features: both make clap ask the terminal on its own. `help::check_summaries` wa
 whole command tree and fails on any command whose summary is empty or longer than the
 limit; a program's own test calls it on its assembled parser.
 
-Left out: NDJSON streaming, log files and rotation, and a pager.
+Left out: NDJSON streaming, log files and rotation, a pager, and a panic handler: a panic
+prints Rust's own message, neither escaped nor JSON, and exits 101.
 
 ## Example
 

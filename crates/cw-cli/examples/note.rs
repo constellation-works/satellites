@@ -98,8 +98,9 @@ fn main() -> ExitCode {
     Logging::from_env(&env, APP).init();
     // The terminal is decided once, after parsing, and that one decision
     // serves help and output alike. A parse that stops (`--help`, a usage
-    // error) is run again on the grouped parser at the decided width, which
-    // prints the help or the error and exits as clap does.
+    // error) is run again on the grouped parser at the decided width. clap
+    // prints the help; its error goes through the sink, which escapes what it
+    // repeats of the command line.
     let parsed = cli().try_get_matches();
     let format = parsed
         .as_ref()
@@ -108,7 +109,14 @@ fn main() -> ExitCode {
     let terminal = Terminal::detect(&env, APP, format);
     let matches = match parsed {
         Ok(matches) => matches,
-        Err(_) => grouped(cli(), GROUPS, terminal.width()).get_matches(),
+        Err(_) => match grouped(cli(), GROUPS, terminal.width()).try_get_matches() {
+            Ok(matches) => matches,
+            Err(error) if error.use_stderr() => {
+                Sink::stdio(terminal).notice_lines(error.render().to_string().lines());
+                return Exit::of(Kind::Usage).into();
+            }
+            Err(help) => help.exit(),
+        },
     };
     let mut sink = Sink::stdio(terminal);
     let outcome = run(&mut sink, &matches).and_then(|()| sink.finish().map_err(NotesError::from));

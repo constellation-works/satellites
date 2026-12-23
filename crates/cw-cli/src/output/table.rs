@@ -16,7 +16,8 @@
 //! 3. While that cap is below [`READABLE_WIDTH`] and cuts some column, or the
 //!    line cannot fit at all, optional columns are left out in ascending
 //!    order, two of the same order rightmost first (including the first
-//!    original column when marked optional).
+//!    original column when marked optional), but never the last column
+//!    shown.
 //! 4. While the line still cannot fit, remaining columns are left out from the
 //!    right. The first remaining column stays, and is cut only when it alone
 //!    is too wide.
@@ -27,10 +28,11 @@
 //! Every cell is escaped first ([`super::escape`]), so a value cannot break
 //! its line or reach the terminal as control.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::escape::escape;
 use super::style::{Color, Role};
+use super::unit::units;
 
 /// The narrowest a truncatable column shrinks to, unless its header is
 /// wider.
@@ -105,7 +107,9 @@ impl Column {
     /// columns go in ascending `order`, whatever their position; of two with
     /// the same `order` the rightmost goes first. They go while the cut
     /// prose would be narrower than 20 columns, or while the line cannot fit
-    /// at all, and the sink names them in one notice on stderr. Combines
+    /// at all, and the sink names them in one notice on stderr. The last
+    /// column shown always stays, optional or not, so every record keeps its
+    /// text; it is cut when it alone is too wide. Combines
     /// with [`Column::right`] and [`Column::truncatable`]. Mark only a column
     /// whose value the program shows elsewhere, in a detail command or its
     /// JSON.
@@ -399,7 +403,10 @@ impl Table {
             let too_narrow = fitted
                 .as_ref()
                 .is_none_or(|fitted| fitted.cap.is_some_and(|cap| cap < READABLE_WIDTH));
-            if too_narrow && let Some(next) = optional.next() {
+            if too_narrow
+                && shown.len() > 1
+                && let Some(next) = optional.next()
+            {
                 shown.retain(|&index| index != next);
                 left_out.push(next);
                 continue;
@@ -411,7 +418,7 @@ impl Table {
                         left_out.push(last);
                     }
                 }
-                // The first column alone is wider than the terminal: it is
+                // The last column shown is wider than the terminal: it is
                 // cut, the one case a fixed cell is.
                 None => break vec![limit],
             }
@@ -517,25 +524,40 @@ impl Table {
     }
 }
 
-/// `text` cut to `width` display columns, ending in one `…` when anything
-/// was cut. A kept part that already ends in `…` gets no second one.
+/// `text` cut to at most `width` display columns, ending in one `…` when
+/// anything was cut.
+///
+/// The width is that of the whole text kept, which is not the sum of its
+/// characters' widths. The cut falls between [`units`], and the kept part is
+/// more than marks, which would be drawn on what stands before the cell. A
+/// unit with an `…` of the text's own right before the cut is dropped for the
+/// one added.
 fn truncate(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }
-    let keep = width.saturating_sub(1);
-    let mut cut = String::new();
-    let mut used = 0;
-    for character in text.chars() {
-        let cell_width = character.width().unwrap_or(0);
-        if used + cell_width > keep {
-            break;
-        }
-        cut.push(character);
-        used += cell_width;
+    if width == 0 {
+        return String::new();
     }
-    if width > 0 && !cut.ends_with('…') {
-        cut.push('…');
+    // Every place `text` may be cut at, its start first.
+    let mut places = vec![0];
+    let mut end = 0;
+    for unit in units(text) {
+        end += unit.len();
+        places.push(end);
     }
-    cut
+    let too_wide = |place: usize| text[..place].width() >= width;
+    let fitting = places.partition_point(|&place| !too_wide(place));
+    let mut last = fitting.saturating_sub(1);
+    // In a few scripts a ligature makes a longer start narrower, so what the
+    // search found is measured once more.
+    while last > 0 && (too_wide(places[last]) || text[places[last - 1]..places[last]].contains('…'))
+    {
+        last -= 1;
+    }
+    let kept = &text[..places[last]];
+    if kept.width() == 0 {
+        return "…".to_owned();
+    }
+    format!("{kept}…")
 }

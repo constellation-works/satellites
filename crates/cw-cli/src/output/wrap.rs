@@ -10,14 +10,10 @@
 //! escapes it, through [`super::Sink::emit_text`] or
 //! [`super::Sink::emit_text_spans`].
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-use super::escape::{escape, is_escaped};
+use super::unit::{unit_width, units};
 
 /// The least room for text on a line at which [`wrap`] wraps at all.
 const MIN_ROOM: usize = 8;
-
-const ZWJ: char = '\u{200d}';
 
 /// The wrapped text so far, and the room left on its last line.
 struct Lines {
@@ -88,6 +84,9 @@ impl Lines {
 /// - A word is broken only when it alone is wider than the line.
 /// - Width is measured on the escaped form the sink writes; the text is
 ///   returned unescaped.
+/// - A break inside a long word can separate what is one character on screen
+///   but not one unit here: a skin tone, the two halves of a flag, a few
+///   scripts' ligatures. No line gets wider by it.
 /// - A character and the zero-width characters after it, such as an emoji
 ///   presentation sequence (a character plus U+FE0F), are measured together
 ///   and never split or dropped, also when a long word is broken. Room is at
@@ -157,61 +156,4 @@ fn tokens(line: &str) -> Vec<(&str, &str)> {
 /// The display columns `text` takes as the sink writes it.
 fn str_width(text: &str) -> usize {
     units(text).map(unit_width).sum()
-}
-
-/// `text` as units that are never split: a character with the zero-width
-/// characters after it, and after a zero-width joiner the character it joins.
-fn units(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        let mut chars = rest.char_indices();
-        let (_, first) = chars.next()?;
-        let mut end = first.len_utf8();
-        let mut joined = false;
-        for (at, character) in chars {
-            let joins = joined && !is_escaped(character);
-            if !joins && !is_zero_width(character) {
-                break;
-            }
-            joined = character == ZWJ;
-            end = at + character.len_utf8();
-        }
-        let (unit, tail) = rest.split_at(end);
-        rest = tail;
-        Some(unit)
-    })
-}
-
-/// Whether `c` continues the character before it: not written as an escape,
-/// and no columns of its own.
-fn is_zero_width(character: char) -> bool {
-    !is_escaped(character) && character.width() == Some(0)
-}
-
-/// The display columns of one unit from [`units`]: the unit as a whole, so
-/// an emoji presentation selector widens the character before it. A unit
-/// that starts with an escaped character is that escape and then whatever
-/// follows it, a zero-width joiner and the character it joins for instance.
-fn unit_width(unit: &str) -> usize {
-    let mut chars = unit.chars();
-    match (chars.next(), chars.next()) {
-        (Some(character), None) => char_width(character),
-        (Some(character), Some(_)) if is_escaped(character) => {
-            char_width(character) + unit[character.len_utf8()..].width()
-        }
-        _ => unit.width(),
-    }
-}
-
-/// The display columns `c` takes as the sink writes it: an escaped character
-/// as its escape, a tab as the one space it is written as.
-fn char_width(character: char) -> usize {
-    if character == '\t' {
-        1
-    } else if is_escaped(character) {
-        let mut buf = [0; 4];
-        escape(character.encode_utf8(&mut buf)).len()
-    } else {
-        character.width().unwrap_or(0)
-    }
 }

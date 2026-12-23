@@ -24,9 +24,10 @@ pub fn command() -> Command {
 /// Handle a parsed completions subcommand, writing its script to the sink.
 ///
 /// Returns `true` when handled. Pass the root command used for parsing, with
-/// this subcommand mounted. Call [`Sink::finish`] to detect output failures;
-/// a closed stdout is handled like other sink output. The script is emitted
-/// verbatim regardless of the sink's output format.
+/// this subcommand mounted. `true` does not say that the script was written:
+/// a failed write is reported only by [`Sink::finish`], so call it before
+/// exiting. A closed stdout is handled like other sink output. The script is
+/// emitted verbatim regardless of the sink's output format.
 pub fn handle<O: Write, E: Write>(
     matches: &ArgMatches,
     command: &Command,
