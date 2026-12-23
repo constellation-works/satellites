@@ -5,6 +5,9 @@
 //! warning for the program to show ([`Logging::warning`]). [`Logging::init`]
 //! writes the warning to stderr itself and installs the subscriber; when one
 //! is already installed it leaves that one in place.
+//!
+//! Events are plain lines in every output mode, JSON included, and nothing in
+//! them is redacted: a field or a span must hold no secret.
 
 use cw_app::Env;
 use std::{fmt, io};

@@ -35,8 +35,9 @@ pub fn escape(value: &str) -> Cow<'_, str> {
     escape_except(value, &[])
 }
 
-/// `text` escaped, except for line breaks and tabs: free text that keeps its
-/// layout, such as a notice or an error message.
+/// `text` escaped, except for line breaks and tabs: the text of a detail view,
+/// which keeps its layout. A notice or an error message is one line and goes
+/// through [`escape`].
 pub(crate) fn escape_text(text: &str) -> Cow<'_, str> {
     escape_except(text, &['\n', '\t'])
 }
