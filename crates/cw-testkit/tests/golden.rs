@@ -132,6 +132,26 @@ fn an_update_through_a_linked_goldens_folder_leaves_its_target_unchanged() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_golden_that_is_a_pipe_is_refused_when_comparing_and_updating() {
+    if !compares_here("a_golden_that_is_a_pipe_is_refused_when_comparing_and_updating") {
+        return;
+    }
+    let root = TempRoot::new("CWTEST").unwrap();
+    let goldens = goldens_in(&root);
+    let made = root
+        .command("mkfifo")
+        .arg(goldens.dir().join("out/list.txt"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let err = goldens.check("out/list.txt", "fresh\n").unwrap_err();
+    assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    run_update_helper(&root, goldens.dir(), "irregular");
+}
+
 /// Run by [`run_update_helper`] in a child; does nothing on its own.
 #[test]
 #[ignore = "run as a child by run_update_helper"]
@@ -141,7 +161,10 @@ fn update_helper() {
     };
     let goldens = Goldens::new(dir);
     assert!(goldens.is_updating());
-    if std::env::var_os(HELPER_EXPECT).is_some_and(|value| value == "refused") {
+    if std::env::var_os(HELPER_EXPECT).is_some_and(|value| value == "irregular") {
+        let err = goldens.check("out/list.txt", "fresh\n").unwrap_err();
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    } else if std::env::var_os(HELPER_EXPECT).is_some_and(|value| value == "refused") {
         let err = goldens.check("out/list.txt", "fresh\n").unwrap_err();
         assert!(matches!(err, Error::GoldenSymlink { .. }), "{err:?}");
     } else {

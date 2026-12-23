@@ -1,11 +1,12 @@
 //! The client's side: one request, one response.
 //!
 //! A confined process calls [`exchange`] with the socket path its host gave
-//! it. The crate reports the response bytes or the step that failed. It
-//! does not say whether the server dispatched the request: a send that
-//! succeeded does not show that, so who owns a failure is decided by the
-//! caller from the response it parses.
+//! it. The crate reports the response bytes or the step that failed, and
+//! whether the whole request was sent. It does not say whether the server
+//! dispatched the request: a send that succeeded does not show that, so who
+//! owns a failure is decided by the caller from the response it parses.
 
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::os::unix::ffi::OsStrExt as _;
@@ -22,8 +23,14 @@ use super::peer::option_len;
 /// again.
 const CONNECT_RETRY: Duration = Duration::from_millis(10);
 
+/// What a timeout error says when the exchange deadline ended the wait.
+const DEADLINE_ELAPSED: &str = "broker exchange deadline elapsed";
+
+/// What it says when the connect limit did.
+const CONNECT_ELAPSED: &str = "broker connect limit elapsed";
+
 /// Where an exchange failed. None of these says whether the server
-/// dispatched the request.
+/// dispatched the request; [`Self::request_sent`] says whether it can have.
 #[derive(Debug, thiserror::Error)]
 pub enum ExchangeError {
     /// The socket could not be connected, or its timeouts could not be set.
@@ -56,21 +63,174 @@ pub enum ExchangeError {
     ResponseTooLarge {
         /// The length the response declared.
         declared: u32,
+        /// Whether the whole request was written, as in
+        /// [`Response::request_sent`].
+        request_sent: bool,
     },
 }
 
+impl ExchangeError {
+    /// Whether the whole request was written to the socket before the
+    /// exchange failed.
+    ///
+    /// `true` means that the server may have received the request and acted
+    /// on it, so its outcome is unknown. `false` means that the frame was
+    /// cut short or never begun. A [`Server`](super::Server) hands no such
+    /// request to its handler. It is no proof that another server ignored
+    /// what did arrive.
+    #[must_use]
+    pub const fn request_sent(&self) -> bool {
+        match self {
+            Self::Connect(_)
+            | Self::ServerIdentity(_)
+            | Self::DeadlineSpent
+            | Self::Send { .. } => false,
+            Self::Read(_) => true,
+            Self::ResponseTooLarge { request_sent, .. } => *request_sent,
+        }
+    }
+
+    /// Whether a time limit of [`Timing`] ended the exchange: the connect
+    /// limit, the deadline, or the timeout of one read or write.
+    ///
+    /// Ask this and not the kind of the error inside: a socket timeout has
+    /// another kind than a deadline, and not the same one on every platform.
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        let limit = |error: &io::Error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            )
+        };
+        match self {
+            Self::DeadlineSpent => true,
+            Self::Connect(error) | Self::Read(error) => limit(error),
+            Self::Send { send, read } => limit(send) || limit(read),
+            Self::ServerIdentity(_) | Self::ResponseTooLarge { .. } => false,
+        }
+    }
+}
+
+/// What [`exchange`] got back.
+///
+/// Its `Debug` output gives the body's length and none of its bytes: they are
+/// whatever the server's handler returned.
+#[non_exhaustive]
+#[derive(Clone, PartialEq, Eq)]
+pub struct Response {
+    /// The response's bytes, as the server framed them.
+    pub body: Vec<u8>,
+    /// Whether the whole request was written to the socket. A server with
+    /// no room answers before it reads, so an answer can follow a request
+    /// that was cut short. `true` does not say that the server read it.
+    pub request_sent: bool,
+}
+
+impl fmt::Debug for Response {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Response")
+            .field("body_len", &self.body.len())
+            .field("request_sent", &self.request_sent)
+            .finish_non_exhaustive()
+    }
+}
+
 /// How long an exchange may take, and how much it reads.
+///
+/// ```
+/// use cw_sandbox::broker::Timing;
+/// use std::time::{Duration, Instant};
+///
+/// let timing = Timing::new(Duration::from_secs(10), 64 * 1024)
+///     .deadline(Instant::now() + Duration::from_secs(300))
+///     .connect(Duration::from_secs(5));
+/// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
     /// The timeout on each socket read and write. With no `deadline` this
-    /// is the only bound: a response that keeps arriving can take longer.
+    /// is their only bound: a response that keeps arriving can take longer.
     pub operation: Duration,
     /// When set, a bound on the whole exchange, from the connect to the
-    /// last response byte. The connect is retried until then, and each read
-    /// and write is given what is left of it in place of `operation`.
+    /// last response byte. Each read and write is given what is left of it
+    /// in place of `operation`.
     pub deadline: Option<Instant>,
+    /// When set, a bound on the connect alone, counted from the start of
+    /// [`exchange`]. The connect ends at this or at `deadline`, whichever
+    /// is first. With neither set it can wait for as long as the server's
+    /// queue is full.
+    pub connect: Option<Duration>,
     /// The largest response body the client reads.
     pub response_cap: u32,
+}
+
+impl Timing {
+    /// A timeout for each read and write and a cap on the response, with no
+    /// deadline and no connect limit.
+    #[must_use]
+    pub const fn new(operation: Duration, response_cap: u32) -> Self {
+        Self {
+            operation,
+            deadline: None,
+            connect: None,
+            response_cap,
+        }
+    }
+
+    /// When a connect that starts now has to be done.
+    fn connect_bound(&self) -> Option<Bound> {
+        let deadline = self.deadline.map(|ends| Bound {
+            ends,
+            elapsed: DEADLINE_ELAPSED,
+        });
+        // A limit past the end of the clock is no limit.
+        let limit = self
+            .connect
+            .and_then(|limit| Instant::now().checked_add(limit))
+            .map(|ends| Bound {
+                ends,
+                elapsed: CONNECT_ELAPSED,
+            });
+        match (deadline, limit) {
+            (Some(deadline), Some(limit)) if limit.ends < deadline.ends => Some(limit),
+            (Some(deadline), _) => Some(deadline),
+            (None, limit) => limit,
+        }
+    }
+
+    /// Bound the whole exchange: see the field [`Self::deadline`].
+    #[must_use]
+    pub const fn deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// Bound the connect alone: see the field [`Self::connect`].
+    #[must_use]
+    pub const fn connect(mut self, limit: Duration) -> Self {
+        self.connect = Some(limit);
+        self
+    }
+}
+
+/// When a wait has to end, and what to say when it did.
+#[derive(Clone, Copy)]
+struct Bound {
+    ends: Instant,
+    elapsed: &'static str,
+}
+
+impl Bound {
+    /// The time left, or a timeout error once there is none.
+    fn remaining(self) -> io::Result<Duration> {
+        let remaining = self.ends.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, self.elapsed));
+        }
+        Ok(remaining)
+    }
 }
 
 /// A socket whose every read and write is bounded by one exchange deadline,
@@ -78,39 +238,27 @@ pub struct Timing {
 /// defers to the socket timeouts set once up front.
 struct ExchangeStream {
     stream: UnixStream,
-    deadline: Option<Instant>,
+    deadline: Option<Bound>,
 }
 
 impl ExchangeStream {
     /// The time left, or a timeout error once the deadline has passed.
     fn remaining(&self) -> io::Result<Option<Duration>> {
-        let Some(deadline) = self.deadline else {
-            return Ok(None);
-        };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(deadline_elapsed());
-        }
-        Ok(Some(remaining))
+        self.deadline.map(Bound::remaining).transpose()
     }
 
     /// Report a socket timeout under a deadline as the deadline elapsing.
-    fn bounded<T>(&self, result: io::Result<T>) -> io::Result<T> {
-        match result {
-            Ok(value) => {
-                self.remaining()?;
-                Ok(value)
-            }
-            Err(error)
-                if self.deadline.is_some()
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
+    fn failed(&self, error: io::Error) -> io::Error {
+        match self.deadline {
+            Some(deadline)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
             {
-                Err(deadline_elapsed())
+                io::Error::new(io::ErrorKind::TimedOut, deadline.elapsed)
             }
-            Err(error) => Err(error),
+            _ => error,
         }
     }
 }
@@ -128,8 +276,10 @@ impl Read for ExchangeStream {
             // so a stale socket timeout cannot extend the shared deadline.
             self.stream.set_nonblocking(true)?;
         }
-        let result = self.stream.read(buf);
-        self.bounded(result)
+        let count = self.stream.read(buf).map_err(|error| self.failed(error))?;
+        // What arrived too late is not returned.
+        self.remaining()?;
+        Ok(count)
     }
 }
 
@@ -145,8 +295,10 @@ impl Write for ExchangeStream {
             // without a timeout that can no longer be set.
             self.stream.set_nonblocking(true)?;
         }
-        let result = self.stream.write(buf);
-        self.bounded(result)
+        // What was written stays written, whatever the time is now. Calling
+        // it a failure would report a request the server has in full as one
+        // that was cut short. The next read or write sees the deadline.
+        self.stream.write(buf).map_err(|error| self.failed(error))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -164,31 +316,40 @@ impl Write for ExchangeStream {
 /// A response is whatever the server's handler returned, including its
 /// bytes for a refusal. An `Err` means only that no response could be read.
 ///
+/// A connect waits while the server's queue is full on Linux, up to
+/// [`Timing::connect`] and [`Timing::deadline`]. macOS refuses such a
+/// connect at once, and so does this.
+///
 /// # Errors
 ///
 /// [`ExchangeError`], naming the step that failed.
-pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Vec<u8>, ExchangeError> {
-    let stream = connect(socket, timing.deadline).map_err(ExchangeError::Connect)?;
+pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Response, ExchangeError> {
+    let stream = connect(socket, timing.connect_bound()).map_err(ExchangeError::Connect)?;
     verify_server_uid(&stream).map_err(ExchangeError::ServerIdentity)?;
-    if timing
-        .deadline
-        .is_some_and(|deadline| deadline <= Instant::now())
-    {
-        return Err(ExchangeError::DeadlineSpent);
-    }
-    set_operation_timeouts(&stream, timing.operation).map_err(ExchangeError::Connect)?;
     let mut stream = ExchangeStream {
         stream,
-        deadline: timing.deadline,
+        deadline: timing.deadline.map(|ends| Bound {
+            ends,
+            elapsed: DEADLINE_ELAPSED,
+        }),
     };
+    if stream.remaining().is_err() {
+        return Err(ExchangeError::DeadlineSpent);
+    }
+    set_operation_timeouts(&stream.stream, timing.operation).map_err(ExchangeError::Connect)?;
     let sent = write_frame(&mut stream, body);
-    read_frame(&mut stream, timing.response_cap).map_err(|error| match error {
-        FrameError::TooLarge { declared } => ExchangeError::ResponseTooLarge { declared },
-        FrameError::Io(read) => match sent {
+    let request_sent = sent.is_ok();
+    match read_frame(&mut stream, timing.response_cap) {
+        Ok(body) => Ok(Response { body, request_sent }),
+        Err(FrameError::TooLarge { declared }) => Err(ExchangeError::ResponseTooLarge {
+            declared,
+            request_sent,
+        }),
+        Err(FrameError::Io(read)) => Err(match sent {
             Ok(()) => ExchangeError::Read(read),
             Err(send) => ExchangeError::Send { send, read },
-        },
-    })
+        }),
+    }
 }
 
 /// Set the operation timeouts after connect. Darwin can reject a timeout
@@ -210,9 +371,9 @@ fn set_operation_timeouts(stream: &UnixStream, operation: Duration) -> io::Resul
 
 // Linux returns `EAGAIN` when a Unix listener's queue is full, without a
 // pending connection to poll. Retry with fresh non-blocking sockets until the
-// shared deadline; other platforms may report `EINPROGRESS` instead.
-fn connect(path: &Path, deadline: Option<Instant>) -> io::Result<UnixStream> {
-    let Some(deadline) = deadline else {
+// bound; other platforms may report `EINPROGRESS` instead.
+fn connect(path: &Path, bound: Option<Bound>) -> io::Result<UnixStream> {
+    let Some(bound) = bound else {
         return UnixStream::connect(path);
     };
     let bytes = path.as_os_str().as_bytes();
@@ -233,9 +394,7 @@ fn connect(path: &Path, deadline: Option<Instant>) -> io::Result<UnixStream> {
         *slot = libc::c_char::from_ne_bytes([*byte]);
     }
     loop {
-        if deadline.saturating_duration_since(Instant::now()).is_zero() {
-            return Err(deadline_elapsed());
-        }
+        bound.remaining()?;
         // Linux sets close-on-exec atomically, so the socket cannot leak
         // into a child started meanwhile.
         #[cfg(target_os = "linux")]
@@ -287,38 +446,25 @@ fn connect(path: &Path, deadline: Option<Instant>) -> io::Result<UnixStream> {
             )
         };
         if rc == 0 {
-            if Instant::now() >= deadline {
-                return Err(deadline_elapsed());
-            }
+            bound.remaining()?;
             stream.set_nonblocking(false)?;
             return Ok(stream);
         }
         let error = io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::EINPROGRESS) {
-            return finish_connect(stream, deadline);
+            return finish_connect(stream, bound);
         }
         if error.kind() != io::ErrorKind::WouldBlock && error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
         }
-        std::thread::sleep(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(CONNECT_RETRY),
-        );
+        std::thread::sleep(bound.remaining()?.min(CONNECT_RETRY));
     }
 }
 
-fn deadline_elapsed() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "broker exchange deadline elapsed")
-}
-
-/// Wait for a connect that is in progress to finish, until `deadline`.
-fn finish_connect(stream: UnixStream, deadline: Instant) -> io::Result<UnixStream> {
+/// Wait for a connect that is in progress to finish, until `bound`.
+fn finish_connect(stream: UnixStream, bound: Bound) -> io::Result<UnixStream> {
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(deadline_elapsed());
-        }
+        let remaining = bound.remaining()?;
         let mut pollfd = libc::pollfd {
             fd: stream.as_raw_fd(),
             events: libc::POLLOUT,
@@ -341,9 +487,7 @@ fn finish_connect(stream: UnixStream, deadline: Instant) -> io::Result<UnixStrea
         if let Some(error) = stream.take_error()? {
             return Err(error);
         }
-        if Instant::now() >= deadline {
-            return Err(deadline_elapsed());
-        }
+        bound.remaining()?;
         stream.set_nonblocking(false)?;
         return Ok(stream);
     }

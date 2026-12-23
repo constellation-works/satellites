@@ -35,9 +35,9 @@ pub(crate) const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 /// refuses it. Once the root is `0700`, nobody else can replace the
 /// directories the kit makes inside it.
 ///
-/// Beyond that check the directory itself is trusted, as in `cw-fs` and
-/// `cw-sqlite`: its ancestors and any link in its path are used as given,
-/// and a process that can swap them can swap the root too.
+/// Beyond that check the directory itself is trusted: its ancestors and any
+/// link in its path are used as given, and a process that can swap them can
+/// swap the root too.
 ///
 /// It holds:
 ///
@@ -70,10 +70,11 @@ impl TempRoot {
     ///
     /// [`Error::InvalidPrefix`] if `prefix` is not a capital letter followed
     /// by capitals, digits or `_` (and not ending in `_`);
-    /// [`Error::PathSeparatorInRoot`] if the `bin/` path contains the
-    /// platform's `PATH` separator (`:` on Unix, `;` on Windows), which would
-    /// split a child's `PATH` (the system temporary directory, from `TMPDIR`
-    /// on Unix and `TMP` or `TEMP` on Windows, decides that path);
+    /// [`Error::PathSeparatorInRoot`] if the system temporary directory's
+    /// path (from `TMPDIR` on Unix, `TMP` or `TEMP` on Windows), as given or
+    /// resolved, contains the platform's `PATH` separator (`:` on Unix, `;`
+    /// on Windows), which would split a child's `PATH` and git ceiling list;
+    /// nothing is created then;
     /// [`Error::ReplaceableTempParent`] on Unix if the system temporary
     /// directory has an untrusted owner or permits shared writes without
     /// the sticky bit;
@@ -88,7 +89,18 @@ impl TempRoot {
         // One resolved parent for both the check and the creation, so the
         // root is made exactly where it was checked.
         let parent = temp_parent()?;
+        refuse_path_separator(&parent)?;
         refuse_replaceable_parent(&parent)?;
+        // Resolved, because git compares its ceiling with the canonical
+        // working directory (the system temporary directory may sit behind
+        // a link, as /var does on macOS). The separator is refused here too:
+        // a link may lead to a path that holds one.
+        let git_ceiling = std::fs::canonicalize(&parent).map_err(|source| Error::Io {
+            action: "resolve the temporary directory",
+            path: parent.clone(),
+            source,
+        })?;
+        refuse_path_separator(&git_ceiling)?;
         let dir = private_dir_builder()
             .prefix("cw-testkit.")
             .tempdir_in(&parent)
@@ -98,28 +110,11 @@ impl TempRoot {
                 source,
             })?;
         set_private(dir.path())?;
-        // Canonical, because git compares its ceiling with the canonical
-        // working directory (the system temporary directory may sit behind
-        // a link, as /var does on macOS).
-        let canonical = std::fs::canonicalize(dir.path()).map_err(|source| Error::Io {
-            action: "resolve the temp root",
-            path: dir.path().to_path_buf(),
-            source,
-        })?;
-        let git_ceiling = canonical
-            .parent()
-            .map_or_else(|| canonical.clone(), Path::to_path_buf);
         let made = Self {
             dir,
             root_var: format!("{prefix}_ROOT"),
             git_ceiling,
         };
-        let bin = made.bin();
-        // Lossy is exact here: the separator is ASCII, and no replacement
-        // character is one.
-        if bin.to_string_lossy().contains(PATH_SEPARATOR) {
-            return Err(Error::PathSeparatorInRoot { path: bin });
-        }
         for sub in [made.home(), made.bin()] {
             create_private_dir(&sub)?;
         }
@@ -184,10 +179,8 @@ impl TempRoot {
     /// temporary directory, which may itself be inside a repository. So
     /// `GIT_CEILING_DIRECTORIES` is set to the temp root's parent, and git
     /// run in the temp root or below never discovers a repository above it.
-    /// Two limits: a tool that searches upward for its own files by other
-    /// means is not bounded, and on Unix git splits the variable at `:`, so
-    /// if the temp root's parent has a `:` in its path the ceiling is lost
-    /// and git may discover an enclosing repository. The environment is cleared, then `HOME` is set
+    /// One limit: a tool that searches upward for its own files by other
+    /// means is not bounded. The environment is cleared, then `HOME` is set
     /// to [`home`](Self::home),
     /// `<APP>_ROOT` to [`app_root`](Self::app_root), and `PATH` to
     /// [`bin`](Self::bin) followed by the system's standard program
@@ -195,6 +188,14 @@ impl TempRoot {
     /// as above. Nothing else is inherited: a
     /// variable the test needs is set on the returned command with
     /// [`Command::env`].
+    ///
+    /// Clearing the environment does not hide the machine. The child still
+    /// sees git's system configuration, the system temporary directory and
+    /// the system XDG directories. A test closes each with
+    /// [`Command::env`]: `GIT_CONFIG_NOSYSTEM=1`, `TMPDIR` set to a
+    /// directory it makes in the root, and `XDG_CONFIG_DIRS` and
+    /// `XDG_DATA_DIRS` likewise. On Windows `PATH` holds only `bin/`, and
+    /// the system variables are cleared with the rest.
     ///
     /// `program` is resolved as [`Command::new`] resolves it; give an
     /// absolute path (such as `env!("CARGO_BIN_EXE_<name>")`) to run the
@@ -281,6 +282,19 @@ fn temp_parent() -> Result<PathBuf, Error> {
 #[cfg(unix)]
 fn trusted_parent(owner: u32, mode: u32, uid: u32) -> bool {
     (owner == 0 || owner == uid) && (mode & 0o022 == 0 || mode & 0o1000 != 0)
+}
+
+/// A path holding the `PATH` separator would split a child's `PATH` and its
+/// git ceiling list.
+fn refuse_path_separator(path: &Path) -> Result<(), Error> {
+    // Lossy is exact here: the separator is ASCII, and no replacement
+    // character is one.
+    if path.to_string_lossy().contains(PATH_SEPARATOR) {
+        return Err(Error::PathSeparatorInRoot {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
 }
 
 /// Follow links as creation does, checking the directory they name.

@@ -55,6 +55,31 @@ fn temp_root_is_owner_only_and_gone_after_drop() {
 
 #[cfg(unix)]
 #[test]
+fn closing_and_dropping_leave_a_linked_directory_as_it_was() {
+    let outer = TempRoot::new("CWTEST").expect("create temp root");
+    let outside = outer.elsewhere("outside");
+    std::fs::create_dir_all(&outside).expect("create the outside directory");
+    std::fs::write(outside.join("kept.txt"), "kept\n").expect("write the outside file");
+
+    for close in [true, false] {
+        let root = TempRoot::new("CWTEST").expect("create temp root");
+        let path = root.path().to_path_buf();
+        std::os::unix::fs::symlink(&outside, path.join("linked")).expect("link outside");
+        if close {
+            root.close().expect("close");
+        } else {
+            drop(root);
+        }
+        assert!(!path.exists(), "{} survived", path.display());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("kept.txt")).expect("still there"),
+            "kept\n"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn close_reports_a_tree_it_cannot_remove() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -170,38 +195,44 @@ fn a_temp_root_whose_bin_path_would_split_path_is_refused() {
     let Some(fixture) = rerun_fixture() else {
         let outer = TempRoot::new("CWTEST").expect("create temp root");
         let tmpdir = outer.elsewhere("tmp:split");
-        rerun(
-            &outer,
-            name,
-            &tmpdir,
-            r#"exec "$0" "$@""#,
-            tmpdir.as_os_str(),
-            None,
-        );
+        let script = r#"exec "$0" "$@""#;
+        rerun(&outer, name, &tmpdir, script, tmpdir.as_os_str(), None);
+        // A link with no separator of its own, to a directory that has one.
+        let link = outer.elsewhere("linked");
+        std::os::unix::fs::symlink(&tmpdir, &link).expect("link to it");
+        rerun(&outer, name, &link, script, link.as_os_str(), None);
         return;
     };
-    // The child got the fixture: its temporary directory is the one with a
-    // colon that the parent made.
+    // The child got the fixture: its temporary directory is the one the
+    // parent made, with a colon in it or behind it.
     let tmpdir = std::env::temp_dir();
     assert_eq!(
         tmpdir.as_os_str(),
         fixture,
         "the child's temporary directory"
     );
+    let resolved = tmpdir.canonicalize().expect("canonical directory");
     assert!(
-        tmpdir.to_string_lossy().contains(':'),
+        resolved.to_string_lossy().contains(':'),
         "{}",
-        tmpdir.display()
+        resolved.display()
     );
     let err = TempRoot::new("CWTEST").expect_err("a bin path with ':' must be refused");
     let cw_testkit::Error::PathSeparatorInRoot { path } = &err else {
         panic!("unexpected error: {err:?}");
     };
-    assert!(path.ends_with("bin"), "{}", path.display());
+    let named = if tmpdir.to_string_lossy().contains(':') {
+        &tmpdir
+    } else {
+        &resolved
+    };
+    assert_eq!(path, named);
     assert!(
         err.to_string().contains(&path.display().to_string()),
         "the message names the path: {err}"
     );
+    let left = std::fs::read_dir(&tmpdir).expect("list").count();
+    assert_eq!(left, 0, "nothing is created");
 }
 
 #[cfg(unix)]
