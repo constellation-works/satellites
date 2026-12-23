@@ -161,8 +161,13 @@ impl Db {
     /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
-        let conn = open_existing_writer(&self.path, self.migrations, deadline, self.secure_delete)?;
-        checkpoint_truncate(&conn, &self.path, deadline)
+        let mut conn =
+            open_existing_writer(&self.path, self.migrations, deadline, self.secure_delete)?;
+        deadline
+            .without_waiting(&mut conn, |conn| {
+                checkpoint_truncate(conn, &self.path, deadline)
+            })
+            .map_err(|error| Error::sqlite("configure", &self.path, error))?
     }
 
     /// A new read-only connection. It writes no row, and blocks no writer,

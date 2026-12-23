@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long the busy handler sleeps before each retry, by how many times it
@@ -77,6 +77,20 @@ impl Deadline {
         }))
     }
 
+    /// Run `work` with no busy handler, so a statement that meets a lock
+    /// fails at once and holds nothing while the caller waits, then install
+    /// this deadline again.
+    pub(crate) fn without_waiting<T>(
+        self,
+        conn: &mut Connection,
+        work: impl FnOnce(&Connection) -> T,
+    ) -> rusqlite::Result<T> {
+        conn.busy_handler(None::<fn(i32) -> bool>)?;
+        let value = work(conn);
+        self.install(conn)?;
+        Ok(value)
+    }
+
     fn left_at(self, now: Instant) -> Duration {
         self.wait.saturating_sub(now.duration_since(self.started))
     }
@@ -87,77 +101,55 @@ impl Deadline {
     }
 }
 
-/// The busy handler state for an owned [`super::Writer`]: by default each
-/// SQLite lock wait (`count == 0`) gets a fresh clock-bounded `lock_wait`, and
-/// a crate call on the writer (such as `checkpoint_truncate`) can pin one
-/// shared [`Deadline`] across every lock wait inside that call.
-pub(crate) struct DeadlineSlot {
-    epoch: Instant,
-    /// `0` means no active override (use per-wait `lock_wait`); any non-zero
-    /// value `n` encodes a deadline at `epoch + Duration::from_nanos(n - 1)`.
-    override_until_ns: Arc<AtomicU64>,
+/// The busy handler of an owned [`super::Writer`]: each SQLite lock wait
+/// (`count == 0`) gets a fresh clock-bounded `lock_wait`, except while a crate
+/// call on the writer has paused it to do its waiting itself.
+pub(crate) struct WaitSwitch {
+    /// While set, the handler gives up at once.
+    paused: Arc<AtomicBool>,
 }
 
-impl DeadlineSlot {
+impl WaitSwitch {
     /// Install a per-wait clock-bounded busy handler on `conn` and return the
-    /// slot that lets crate calls on `&Writer` temporarily pin a single
-    /// [`Deadline`].
+    /// switch that lets crate calls on `&Writer` pause it.
     pub(crate) fn install(wait: Duration, conn: &mut Connection) -> rusqlite::Result<Self> {
         let wait = wait.min(LONGEST);
-        let epoch = Instant::now();
-        let override_until_ns = Arc::new(AtomicU64::new(0));
-        let shared = Arc::clone(&override_until_ns);
-        let mut started = epoch;
+        let paused = Arc::new(AtomicBool::new(false));
+        let shared = Arc::clone(&paused);
+        let mut started = Instant::now();
         conn.busy_handler(Some(move |count: i32| {
-            let raw = shared.load(Ordering::Relaxed);
-            let left = if raw != 0 {
-                let until_ns = raw - 1;
-                let elapsed_ns = u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                Duration::from_nanos(until_ns.saturating_sub(elapsed_ns))
-            } else {
-                if count == 0 {
-                    started = Instant::now();
-                }
-                wait.saturating_sub(started.elapsed())
-            };
+            if shared.load(Ordering::Relaxed) {
+                return false;
+            }
+            if count == 0 {
+                started = Instant::now();
+            }
+            let left = wait.saturating_sub(started.elapsed());
             sleep_step(left, usize::try_from(count).ok(), std::thread::sleep)
         }))?;
-        Ok(Self {
-            epoch,
-            override_until_ns,
-        })
+        Ok(Self { paused })
     }
 
-    /// Pin the busy handler to `deadline` until the returned guard drops.
-    pub(crate) fn override_with(&self, deadline: Deadline) -> DeadlineOverride<'_> {
-        let elapsed_ns = u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX - 1);
-        let left_ns = u64::try_from(deadline.left().as_nanos()).unwrap_or(u64::MAX - 1);
-        let until_ns = elapsed_ns.saturating_add(left_ns).min(u64::MAX - 1);
-        let previous = self.override_until_ns.swap(until_ns + 1, Ordering::Relaxed);
-        DeadlineOverride {
-            slot: self,
-            previous,
-        }
+    /// Make every statement that meets a lock fail at once, until the
+    /// returned guard drops.
+    pub(crate) fn pause(&self) -> Paused<'_> {
+        self.paused.store(true, Ordering::Relaxed);
+        Paused(self)
     }
 }
 
-impl fmt::Debug for DeadlineSlot {
+impl fmt::Debug for WaitSwitch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeadlineSlot").finish_non_exhaustive()
+        f.debug_struct("WaitSwitch").finish_non_exhaustive()
     }
 }
 
-/// Restores [`DeadlineSlot`] when dropped, on success, error or unwind.
-pub(crate) struct DeadlineOverride<'a> {
-    slot: &'a DeadlineSlot,
-    previous: u64,
-}
+/// Lets [`WaitSwitch`] wait again when dropped, on success, error or unwind.
+pub(crate) struct Paused<'a>(&'a WaitSwitch);
 
-impl Drop for DeadlineOverride<'_> {
+impl Drop for Paused<'_> {
     fn drop(&mut self) {
-        self.slot
-            .override_until_ns
-            .store(self.previous, Ordering::Relaxed);
+        self.0.paused.store(false, Ordering::Relaxed);
     }
 }
 

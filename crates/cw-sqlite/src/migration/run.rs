@@ -61,7 +61,12 @@ pub(crate) fn run(
             return Ok(version);
         };
         if step.runs_checkpoint_truncate_before() {
-            match checkpoint_truncate_barrier(conn, path, migrations, version, deadline)? {
+            let barrier = deadline
+                .without_waiting(conn, |conn| {
+                    checkpoint_truncate_barrier(conn, path, migrations, version, deadline)
+                })
+                .map_err(|error| Error::sqlite("configure", path, error))?;
+            match barrier? {
                 Barrier::Completed => {}
                 Barrier::VersionChanged => continue,
             }

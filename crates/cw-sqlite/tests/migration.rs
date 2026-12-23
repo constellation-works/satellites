@@ -504,6 +504,42 @@ fn migration_wal_truncate_barrier_blocked_by_reader_fails_locked_and_leaves_vers
 }
 
 #[test]
+fn an_opener_at_a_barrier_goes_on_once_another_connection_has_passed_it() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("store.db");
+    let steps = &BARRIER_STEPS[..3];
+    touch(&Db::new(&path, &steps[..2]))?;
+    // This reader blocks the barrier for as long as the test runs.
+    let reader = Db::new(&path, &steps[..2]).read()?;
+    let other = Db::new(&path, &steps[..2]).open_writer()?;
+
+    let db = Db::new(&path, steps).lock_wait(Duration::from_secs(20));
+    let started = Instant::now();
+    std::thread::scope(|scope| -> TestResult {
+        let opener = scope.spawn(|| touch(&db));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !opener.is_finished(),
+            "the reader did not block the barrier"
+        );
+        // Another connection finishes the step meanwhile, which it can only do
+        // when the waiting opener does not hold the write lock.
+        other.execute_batch(
+            "BEGIN IMMEDIATE; INSERT INTO applied VALUES (3); PRAGMA user_version = 3; COMMIT;",
+        )?;
+        opener.join().map_err(|_| "the opener panicked")??;
+        Ok(())
+    })?;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "it waited for the reader"
+    );
+    drop(reader);
+    assert_eq!(version_and_steps(&db)?, (3, vec![1, 2, 3]));
+    Ok(())
+}
+
+#[test]
 #[ignore = "run only as the child of \
     migration_wal_truncate_barrier_blocked_by_writer_fails_locked_and_leaves_version"]
 fn child_holds_write_at_v2_until_stdin_closes() -> TestResult {
