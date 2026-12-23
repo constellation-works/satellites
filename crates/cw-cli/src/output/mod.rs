@@ -24,6 +24,7 @@ mod escape;
 mod latch;
 mod style;
 mod table;
+mod unit;
 mod wrap;
 
 use serde::Serialize;

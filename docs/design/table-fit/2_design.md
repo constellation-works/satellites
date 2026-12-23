@@ -39,7 +39,7 @@ A table with one truncatable column fits exactly as it did before this change.
 - **When.** After the cap is found, if it is below the readable width and it cuts some column, the next optional column is left out and the cap is found again. This repeats until the cap reaches the readable width, nothing is cut, or no optional column is left.
 - **The readable width is 20 columns.** *Changed after review and approved by the operator on 2026-11-29: the first version said 24. Twenty is what the one shipped table that already does this reserves for its prose.*
 - **The same when the line cannot fit at all:** optional columns go, in order, before anything in section 4 happens.
-- **Applies to any marked column:** optional-column removal runs after empty-column filtering and does not exempt the first original column if it is marked optional; keep at least one non-optional column when a line must remain shown.
+- **Applies to any marked column:** optional-column removal runs after empty-column filtering and does not exempt the first original column if it is marked optional. The last column shown always stays, optional or not, so each record still has its text; when it alone is wider than the terminal, it is cut as section 4 says.
 - **The reader is told.** The sink writes one stderr notice naming the columns left out, in table order, left to right: `left out to fit the terminal: TOPICS, ROUTE`. Stdout carries the table only.
 - **Mark only a column shown elsewhere,** in a detail command or the JSON.
 

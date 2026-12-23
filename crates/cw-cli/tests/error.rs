@@ -160,5 +160,12 @@ fn usage_exits_2_and_every_other_kind_exits_1() {
             | Kind::Internal => 1,
         };
         assert_eq!(exit_code(kind), expected, "{kind:?}");
+        for format in [Format::Table, Format::Json] {
+            let probe = Probe::piped();
+            let terminal = Terminal::decide(&Env::default(), "notes", probe, Some(format));
+            let mut sink = Sink::new(terminal, Vec::new(), Vec::new());
+            let exit = sink.report(&Error::new(kind, "code", Missing("draft")), None);
+            assert_eq!(exit.code(), expected, "{kind:?} reported as {format:?}");
+        }
     }
 }

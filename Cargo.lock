@@ -201,6 +201,7 @@ dependencies = [
  "clap_complete",
  "cw-app",
  "cw-base",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",
