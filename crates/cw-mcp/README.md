@@ -33,7 +33,12 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
   The type's `Deserialize` is the only check: no JSON Schema validator runs. Do not put a
   `schemars` attribute Serde does not enforce (`range`, `length`, `pattern`) on a tool's
   input, because the schema would advertise a limit a call could break and still run. A
-  value limit goes in a field type whose `Deserialize` refuses what breaks it.
+  value limit goes in a field type whose `Deserialize` refuses what breaks it. A field the
+  type does not name is ignored, so mark a tool's input `#[serde(deny_unknown_fields)]`.
+- **Calls run at the same time.** The crate sets no limit of its own and no timeout, so a tool
+  bounds its own waits.
+- **Error and panic text reaches the client as it is.** Neither a tool's error nor a panic
+  message may hold a secret.
 - **The origin.** Each call's `Origin` names the `mcp` surface and the client's name from
   its `initialize` handshake, exactly as sent; `cw_app`'s actor rule decides what an audit
   line records of it.
@@ -43,7 +48,8 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
 
 - **`initialize`** advertises the tools capability only.
 - **`tools/list`** gives each tool's name, description, input schema (JSON Schema 2020-12,
-  an object) and `annotations.readOnlyHint`, in the order the tools were given.
+  an object) and `annotations.readOnlyHint`, in the order the tools were given. All tools come
+  in one page; a cursor is ignored.
 - **A tool that succeeded** answers with its JSON as `structuredContent`. A list is wrapped
   as `{"items": [...]}` and any other non-object value as `{"value": ...}`, because some
   clients refuse structured content that is not a record.
@@ -61,10 +67,16 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
 - **A request the server cannot route** (an unknown tool, or arguments that do not match the
   input schema, including arguments that are not an object) is a JSON-RPC error `-32602`
   with the request's id, and no tool runs.
-- **Arguments left out, or an explicit `"arguments": null`,** are read as an empty object,
-  because the protocol SDK decodes the two the same way. The tool runs if its input type's
+- **Arguments left out** are read as an empty object. The tool runs if its input type's
   `Deserialize` accepts `{}`; otherwise the call answers `-32602` with the request's id, and
-  no tool runs.
+  no tool runs. An explicit `"arguments": null` is refused with `-32602`, and no tool runs.
+- **A cancelled call** still runs to its end once its tool has started; the client only gets
+  no answer.
+- **Two limits come from the protocol SDK.** A request on a line longer than 16 MiB is not
+  run: it is answered `-32600` with its id when the SDK finds the id and the method in the
+  line's first 8 KiB, and otherwise not at all. A line nested deeper than the SDK's JSON
+  parser reads (128 levels) is ignored like one that is not complete JSON, even if it has an
+  id.
 - **Framing is the protocol SDK's** (`rmcp`), including where it departs from JSON-RPC 2.0:
   a line that is not complete JSON is ignored rather than answered with `-32700`, and valid
   JSON whose shape the SDK rejects as a JSON-RPC message (neither a request, a
@@ -89,7 +101,8 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
   running then gets 2 s more, and is abandoned on its thread with its answer never sent. The
   2 s bounds the wait for a tool only: while standard output cannot be written, the SDK's
   own close waits on the write first. A function that changes data should leave it whole
-  whether or not it runs to the end.
+  whether or not it runs to the end. An abandoned tool goes on until the process exits, so a
+  program should exit once `serve_stdio` returns.
 
 ## Tests in a project
 
