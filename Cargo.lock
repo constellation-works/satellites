@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "cw-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cw-base",
  "cw-fs",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "cw-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "clap_complete",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "cw-git"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cw-base",
  "cw-git",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "cw-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cw-app",
  "cw-base",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "cw-sqlite"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "cw-base",
  "cw-fs",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "cw-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "rustix",

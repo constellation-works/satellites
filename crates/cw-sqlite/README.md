@@ -135,6 +135,30 @@ its read-only attribute, which does not show what its access list allows.
 cargo run -p cw-sqlite --example note
 ```
 
+## Moving from 0.1
+
+Code compiles as before, but some SQL that ran with 0.1 now fails, and a `-journal` file is now
+checked. Look at these:
+
+- **Your schema.** A view, trigger, constraint, generated column or index that calls your own SQL
+  function or a virtual table not marked harmless (a `pragma_` table among them) fails with
+  "unsafe use of". Register the function with `SQLITE_INNOCUOUS`, or call it directly in a query.
+- **SQL that changes the file's structure.** Setting `writable_schema` or `schema_version`,
+  `journal_mode = OFF` and writing the shadow tables of a virtual table such as FTS5 are refused
+  or ignored.
+- **A `-journal` beside the database** is refused when it is a link, another user's file or has a
+  group or other permission bit. Give it the database's mode, `0600`.
+
+To allow the first two again, set the options on the connection, or on a migration step's
+transaction:
+
+```rust,ignore
+use cw_sqlite::rusqlite::config::DbConfig;
+
+writer.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, true)?;
+writer.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)?;
+```
+
 ## License
 
 MIT.

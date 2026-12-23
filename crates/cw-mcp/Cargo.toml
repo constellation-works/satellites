@@ -1,6 +1,6 @@
 [package]
 name = "cw-mcp"
-version.workspace = true
+version = "0.2.0"
 description = "A stdio Model Context Protocol server over a list of typed, synchronous tools, each running through the same entry point as a program's command line."
 readme = "README.md"
 keywords = ["mcp", "mcp-server", "stdio", "tools", "json-rpc"]

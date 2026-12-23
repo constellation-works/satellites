@@ -637,6 +637,10 @@ Whom the broker serves and refuses did not change.
   named only `declared` needs `..`.
 - `Handler::accept_failed` is new and has a default, so a handler need not change.
 
+A plan can be refused that 0.1 accepted: `bwrap::Plan::rules` now also refuses, or lists, a deny
+for an absent path or with a wildcard when a name on the path's way is looked up in a writable
+directory, wherever that name leads. Write such a rule with the resolved path.
+
 ## License
 
 MIT.
