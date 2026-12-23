@@ -2,7 +2,7 @@
 //! `TRUNCATE` checkpointing.
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,7 +10,9 @@ use std::time::Duration;
 use super::deadline::{Deadline, WaitSwitch};
 use super::reader::open_resolved;
 use super::{create_if_missing, get_pragma, inspect, resolve, set_pragma};
-use crate::error::{Error, Result, checkpoint_busy, inside_transaction, is_busy};
+use crate::error::{
+    Error, Result, checkpoint_busy, inside_transaction, is_busy, needs_rollback, read_only,
+};
 use crate::migration;
 use crate::migration::Step;
 
@@ -201,6 +203,13 @@ fn open_with(
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|error| Error::sqlite("open", path, error))?;
+    // SQLite opens a file it may not write read-only, and says nothing.
+    if conn
+        .is_readonly(MAIN_DB)
+        .map_err(|error| Error::sqlite("open", path, error))?
+    {
+        return Err(Error::sqlite("open for writing", path, read_only()));
+    }
     let configure = |error| Error::sqlite("configure", path, error);
     deadline.install(&mut conn).map_err(configure)?;
     let mut persist = 1;
@@ -315,13 +324,21 @@ pub(crate) fn checkpoint_truncate(
 /// where a read-write open would run WAL recovery. The database file is
 /// never opened outside SQLite: closing such a descriptor would drop the
 /// POSIX locks of every SQLite connection to it in this process.
+///
+/// A crash in rollback mode, the switch of a new database to WAL included,
+/// leaves a journal that only a read-write connection can play back. The
+/// caller's connection does that when it reads the version, before it changes
+/// anything of its own.
 fn refuse_newer_before_writing(
     path: &Path,
     real: &Path,
     migrations: &[Step],
     deadline: Deadline,
 ) -> Result<()> {
-    open_resolved(path, real, migrations, deadline).map(drop)
+    match open_resolved(path, real, migrations, deadline) {
+        Err(Error::Sqlite { source, .. }) if needs_rollback(&source) => Ok(()),
+        result => result.map(drop),
+    }
 }
 
 /// Put the database in WAL mode, which stays set in the file. SQLite may

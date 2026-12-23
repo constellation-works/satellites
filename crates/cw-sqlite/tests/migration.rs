@@ -379,6 +379,35 @@ fn a_database_newer_than_the_steps_is_refused_and_left_unchanged() -> TestResult
     Ok(())
 }
 
+#[test]
+fn a_version_past_the_signed_range_is_newer_for_every_call() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), STEPS);
+    touch(&db)?;
+    let writer = db.open_writer()?;
+    writer.execute_batch("PRAGMA user_version = -2")?;
+    writer.checkpoint_truncate()?;
+    drop(writer);
+    for (name, result) in [
+        ("read", db.read().map(drop)),
+        ("read_snapshot", db.read_snapshot().map(drop)),
+        ("preflight", db.preflight()),
+        ("write", touch(&db)),
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(Error::Incompatible {
+                    found: 0xffff_fffe,
+                    ..
+                })
+            ),
+            "{name}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())

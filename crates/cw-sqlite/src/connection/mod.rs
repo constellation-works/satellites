@@ -127,7 +127,7 @@ mod writer;
 
 pub(crate) use deadline::Deadline;
 pub(crate) use file::{create_if_missing, inspect, resolve};
-pub(crate) use pragma::{get as get_pragma, set as set_pragma};
+pub(crate) use pragma::{get as get_pragma, set as set_pragma, user_version};
 pub(crate) use preflight::preflight;
 pub use reader::Reader;
 pub(crate) use reader::{open as open_reader, open_strict as open_strict_reader};

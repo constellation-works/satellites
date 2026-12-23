@@ -260,11 +260,44 @@ fn is_corrupt(error: &rusqlite::Error) -> bool {
 }
 
 /// SQLite could not open or recover the WAL read-only: the `-wal` or `-shm`
-/// file is missing or unreadable and the directory is not writable.
+/// file is missing or unreadable and the directory is not writable. A
+/// rollback journal to play back is not the WAL's.
 pub(crate) fn is_wal_unreadable(error: &rusqlite::Error) -> bool {
     matches!(
         error.sqlite_error_code(),
         Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
+    ) && !needs_rollback(error)
+}
+
+/// A crash in rollback mode left a journal, which a read-only connection
+/// cannot play back.
+pub(crate) fn needs_rollback(error: &rusqlite::Error) -> bool {
+    error
+        .sqlite_error()
+        .is_some_and(|error| error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+}
+
+/// SQLite used up its own retries for a WAL read mark.
+pub(crate) fn is_protocol(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::FileLockingProtocolFailed)
+}
+
+/// The error for a database that lost its pages while its log still holds
+/// some.
+pub(crate) fn lost_pages() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+        Some(String::from(
+            "the database file is empty, but its write-ahead log holds data",
+        )),
+    )
+}
+
+/// The error for a file a writer could only open read-only.
+pub(crate) fn read_only() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+        Some(String::from("this process may not write the database file")),
     )
 }
 

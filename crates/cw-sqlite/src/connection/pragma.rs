@@ -17,6 +17,13 @@ pub(crate) fn set(conn: &Connection, name: &str, value: impl Display) -> rusqlit
     Ok(())
 }
 
+/// The schema version, `PRAGMA user_version`. SQLite reads the four bytes as a
+/// signed number; they are taken as they are, so a value past `i32::MAX` is a
+/// very new version, not an unreadable one.
+pub(crate) fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
+    get::<i32>(conn, "user_version", None).map(i32::cast_unsigned)
+}
+
 /// `PRAGMA name`, or `PRAGMA name = value` when `value` is given, and the
 /// first column of the row it returns.
 pub(crate) fn get<T: FromSql>(

@@ -9,6 +9,7 @@
 )]
 
 use cw_base::Kind;
+use cw_sqlite::rusqlite::ErrorCode;
 use cw_sqlite::{Db, Error, Step};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -65,13 +66,15 @@ fn a_database_that_is_a_symlink_is_refused() -> TestResult {
 
 #[test]
 fn a_sidecar_that_is_a_symlink_is_refused() -> TestResult {
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         let root = tempfile::tempdir()?;
         let db = db_in(root.path());
         touch(&db)?;
         let elsewhere = root.path().join("elsewhere");
         std::fs::write(&elsewhere, b"")?;
-        std::fs::remove_file(sidecar(&db, suffix))?;
+        if suffix != "-journal" {
+            std::fs::remove_file(sidecar(&db, suffix))?;
+        }
         symlink(&elsewhere, sidecar(&db, suffix))?;
         let err = touch(&db).err().ok_or("a symlinked sidecar was opened")?;
         assert!(
@@ -86,12 +89,32 @@ fn a_sidecar_that_is_a_symlink_is_refused() -> TestResult {
 
 #[test]
 fn a_group_or_other_permission_bit_is_refused() -> TestResult {
-    for (suffix, bits) in [("", 0o640), ("", 0o604), ("-wal", 0o620), ("-shm", 0o602)] {
+    for (suffix, bits) in [
+        ("", 0o640),
+        ("", 0o604),
+        ("-wal", 0o620),
+        ("-shm", 0o602),
+        ("-journal", 0o606),
+    ] {
         let root = tempfile::tempdir()?;
         let db = db_in(root.path());
         touch(&db)?;
         let file = sidecar(&db, suffix);
+        if suffix == "-journal" {
+            std::fs::write(&file, b"")?;
+        }
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits))?;
+        for (name, result) in [
+            ("read_strict", db.read_strict().map(drop)),
+            ("read_snapshot", db.read_snapshot().map(drop)),
+            ("preflight", db.preflight()),
+            ("checkpoint_truncate", db.checkpoint_truncate()),
+        ] {
+            assert!(
+                matches!(result, Err(Error::File(cw_fs::Error::Permissions { .. }))),
+                "{name} {suffix} {bits:o}: {result:?}"
+            );
+        }
         let err = touch(&db).err().ok_or("an open file was accepted")?;
         assert!(
             matches!(err, Error::File(cw_fs::Error::Permissions { .. })),
@@ -135,5 +158,49 @@ fn the_wal_is_kept_after_the_last_connection_closes() -> TestResult {
     drop(db.read()?);
     assert!(sidecar(&db, "-wal").exists());
     assert!(sidecar(&db, "-shm").exists());
+    Ok(())
+}
+
+#[test]
+fn a_database_this_process_may_not_write_opens_no_writer() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = db_in(root.path());
+    touch(&db)?;
+    std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o400))?;
+    for (name, result) in [
+        ("open_writer", db.open_writer().map(drop)),
+        ("write", touch(&db)),
+        ("checkpoint_truncate", db.checkpoint_truncate()),
+    ] {
+        let Err(Error::Sqlite { source, .. }) = result else {
+            return Err(format!("{name}: {result:?}").into());
+        };
+        assert_eq!(
+            source.sqlite_error_code(),
+            Some(ErrorCode::ReadOnly),
+            "{name}"
+        );
+    }
+    db.read()?;
+    Ok(())
+}
+
+#[test]
+fn a_database_this_process_may_not_open_is_not_blamed_on_its_log() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = db_in(root.path());
+    touch(&db)?;
+    std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o000))?;
+    for (name, result) in [("read_strict", db.read_strict()), ("read", db.read())] {
+        let Err(Error::Sqlite { action, source, .. }) = result else {
+            return Err(format!("{name}: {result:?}").into());
+        };
+        assert_eq!(
+            source.sqlite_error_code(),
+            Some(ErrorCode::CannotOpen),
+            "{name}"
+        );
+        assert_eq!(action, "open", "{name}");
+    }
     Ok(())
 }

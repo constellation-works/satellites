@@ -6,9 +6,9 @@ use std::ops::Deref;
 use std::path::Path;
 
 use super::deadline::Deadline;
-use super::file::{directory_writable, is_empty_file, missing_sidecars, sidecar, wal_has_content};
-use super::{get_pragma, inspect, resolve, set_pragma};
-use crate::error::{Error, Result, is_wal_unreadable};
+use super::file::{directory_writable, holds_no_page, missing_sidecars, sidecar, wal_has_content};
+use super::{inspect, resolve, set_pragma, user_version};
+use crate::error::{Error, Result, is_protocol, is_wal_unreadable};
 use crate::migration;
 use crate::migration::Step;
 
@@ -129,7 +129,7 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 /// open, SQLite may create them as an ordinary read does.
 pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
     let real = resolve(path)?;
-    if !inspect(&real)? || is_empty_file(&real)? {
+    if !inspect(&real)? || holds_no_page(path, &real)? {
         return Err(Error::Missing {
             path: path.to_path_buf(),
         });
@@ -150,6 +150,14 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
                     missing: Vec::new(),
                     source: Some(error),
                 },
+                // SQLite gave up on a log its index does not match.
+                Attempt::Failed(Error::Sqlite { source, .. }) if is_protocol(&source) => {
+                    Error::WalUnavailable {
+                        path: path.to_path_buf(),
+                        missing: Vec::new(),
+                        source: Some(source),
+                    }
+                }
                 Attempt::Failed(error) => error,
             }
         })?;
@@ -212,6 +220,8 @@ pub(crate) fn open_resolved(
             path: path.to_path_buf(),
         });
     }
+    // Before SQLite sees the files: it deletes a log beside an empty database.
+    holds_no_page(path, real)?;
     let open = |how| open_as(path, real, migrations, deadline, how);
     let fail = |attempt: Attempt| attempt.into_error(path);
     if directory_writable(real)? {
@@ -286,7 +296,8 @@ fn begin(
             }
         }
     };
-    let mut conn = conn.map_err(sqlite("open"))?;
+    // Opening reads no page, so its failure is never the log's.
+    let mut conn = conn.map_err(|error| Attempt::Failed(Error::sqlite("open", path, error)))?;
     // A reader that closes last must not try to checkpoint: that would take
     // the database's exclusive lock, and a read-only connection could not
     // write the pages anyway.
@@ -299,8 +310,7 @@ fn begin(
     conn.prepare_cached("BEGIN DEFERRED")
         .and_then(|mut begin| begin.execute([]))
         .map_err(sqlite("begin a read of"))?;
-    let found: u32 =
-        get_pragma(&conn, "user_version", None).map_err(sqlite("read the schema version of"))?;
+    let found = user_version(&conn).map_err(sqlite("read the schema version of"))?;
     let version = migration::refuse_past(path, found, migrations).map_err(Attempt::Failed)?;
     Ok(Reader {
         conn,
@@ -327,7 +337,7 @@ pub(crate) fn main_file_version(path: &Path, real: &Path) -> Result<u32> {
     )
     .map_err(sqlite("open"))?;
     set_pragma(&conn, "query_only", "ON").map_err(sqlite("configure"))?;
-    get_pragma(&conn, "user_version", None).map_err(sqlite("read the schema version of"))
+    user_version(&conn).map_err(sqlite("read the schema version of"))
 }
 
 /// `path` for a `file:` URI: `%`, `?` and `#` escaped, as SQLite requires.

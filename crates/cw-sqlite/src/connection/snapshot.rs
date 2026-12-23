@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::ptr;
 
-use super::file::{is_empty_file, missing_sidecars, sidecar, wal_has_content};
+use super::file::{holds_no_page, missing_sidecars, sidecar, wal_has_content};
 use super::reader::{self, Reader};
 use super::{Deadline, inspect, resolve};
 use crate::{Error, Result, Step};
@@ -131,7 +131,7 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 }
 
 fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
-    if !inspect(real)? || is_empty_file(real)? {
+    if !inspect(real)? || holds_no_page(path, real)? {
         return Err(Error::Missing {
             path: path.to_owned(),
         });
@@ -149,7 +149,7 @@ fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Re
     // writer, then recheck all companions under the exclusive lock.
     main.lock(ffi::SQLITE_LOCK_EXCLUSIVE).map_err(sqlite)?;
     refuse_journal(path, real)?;
-    if !inspect(real)? {
+    if !inspect(real)? || holds_no_page(path, real)? {
         return Err(Error::Missing {
             path: path.to_owned(),
         });
