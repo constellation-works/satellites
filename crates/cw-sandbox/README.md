@@ -335,7 +335,11 @@ Bubblewrap's:
   create writable on the private `/tmp`.
 - **A deny no mount can hold is refused, or handed over.** `Unmountable::Refuse`
   refuses a plan whose deny names an absent path or a wildcard under a writable
-  mount, or matches a dangling link. `Unmountable::Defer` mounts what exists and
+  mount, or matches a dangling link. A path beneath a regular file is an absent one if
+  the rule spells the file's own path; through a link or a `..` it cannot be inspected,
+  which refuses the plan too. A path also counts as under a writable mount if a name on
+  its way is looked up in a writable directory, a link there for instance, wherever that
+  link leads: the child can replace the name. `Unmountable::Defer` mounts what exists and
   returns exactly those denies, each with the reason it would have been refused for.
 - **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when
   the child would still reach the path, or what a mount beneath it shows, through a
@@ -490,6 +494,13 @@ The broker's:
 - A deny holds what exists when the plan is written. A name created later under a
   wildcard deny has no mount: `Refuse` refuses such a plan where a writable mount
   reaches it, and `Defer` leaves the check to the caller.
+- A deny whose path exists is mounted where the path leads. What is there stays
+  read-only. The name does not: if it runs through a link in a writable directory, the
+  child can point that link elsewhere. Write such a rule with the resolved path, or deny
+  the directory that holds the link.
+- A wildcard does not go through a link. `!/data/*/cache` matches no `cache` behind a
+  link in `/data`; a deny for one is written with the path of the directory that holds
+  it.
 - `restore_scratch` binds the host's directory read-only, so the child reads what
   else that directory holds.
 - A file under `hide` cannot be opened at all, where one under `mask` reads empty.

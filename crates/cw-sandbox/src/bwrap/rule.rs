@@ -6,13 +6,17 @@
 //! rule. What a rule cannot mount is decided by the plan's rule clause.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::path::{below, keeps_place, physical};
 use crate::rule::{
     Glob, List, Matches, WriteScope, canonical_existing, expand_each, static_prefix,
 };
+
+/// The most links followed on the way of one path. Linux follows 40.
+const MAX_LINKS: u32 = 40;
 
 /// A write rule list, compiled and expanded once.
 ///
@@ -207,9 +211,12 @@ pub(super) fn is_exact_or_subtree(rule: &str) -> bool {
 }
 
 /// Whether the deny `rule` can name a path under one of the writable
-/// `roots`.
+/// `roots`, now or after a name on the way to it was replaced.
 pub(super) fn overlaps_writable_root(rule: &str, roots: &[PathBuf]) -> bool {
     let literal = static_prefix(rule);
+    if passes_writable_directory(&literal, roots) {
+        return true;
+    }
     let prefix = physical(&literal);
     roots.iter().any(|root| {
         if !(root.starts_with(&prefix) || prefix.starts_with(root)) {
@@ -243,4 +250,74 @@ pub(super) fn overlaps_writable_root(rule: &str, roots: &[PathBuf]) -> bool {
         }
         true
     })
+}
+
+/// Whether a name on the way of `path` is looked up in one of the writable
+/// `roots`, or in a directory beneath one.
+///
+/// Such a name can be replaced, by a link for instance, so where the path
+/// leads now does not settle where it leads later. Names are taken one at a
+/// time, as the kernel takes them, and a link's own names in its place. A
+/// name that does not exist is followed by name alone, as in [`physical`]. A
+/// step that cannot be inspected counts as one that can be replaced.
+fn passes_writable_directory(path: &Path, roots: &[PathBuf]) -> bool {
+    // A root that is one regular file holds no names.
+    let directories: Vec<&PathBuf> = roots.iter().filter(|root| !root.is_file()).collect();
+    if directories.is_empty() {
+        return false;
+    }
+    let (mut at, mut missing, mut links) = (PathBuf::new(), 0_usize, 0);
+    let mut rest = path.to_path_buf();
+    loop {
+        let mut names = rest.components();
+        let Some(name) = names.next() else {
+            return false;
+        };
+        let mut after = names.as_path().to_path_buf();
+        match name {
+            Component::Prefix(_) | Component::RootDir => {
+                at.push(name);
+                missing = 0;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                at.pop();
+                missing = missing.saturating_sub(1);
+            }
+            Component::Normal(name) => {
+                if directories.iter().any(|root| at.starts_with(root)) {
+                    return true;
+                }
+                at.push(name);
+                if missing > 0 {
+                    missing += 1;
+                } else {
+                    match at.symlink_metadata() {
+                        Ok(metadata) if metadata.is_symlink() => {
+                            links += 1;
+                            let Ok(target) = at.read_link() else {
+                                return true;
+                            };
+                            if links > MAX_LINKS {
+                                return true;
+                            }
+                            at.pop();
+                            after = target.join(after);
+                        }
+                        Ok(_) => {}
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            missing = 1;
+                        }
+                        Err(_) => return true,
+                    }
+                }
+            }
+        }
+        rest = after;
+    }
 }
