@@ -310,7 +310,7 @@ Seatbelt's:
   physical path that is not UTF-8 are errors. Nothing is appended by a call that
   fails.
 - **The order is the caller's.** Each call appends where the profile ends. A read
-  deny placed after a caller's re-allow still denies.
+  deny outranks the general allows before it, a caller's re-allow included.
 - **A scoped write rule keeps its place.** A rule listed in a `WriteScope` is granted
   only if its literal part is its own physical path and lies under the scope's root.
   A link in the way, a dangling one included, a different spelling and a `..` are

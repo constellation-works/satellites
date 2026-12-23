@@ -249,7 +249,8 @@ impl Profile {
     }
 
     /// Append, for each rule of `read` with a leading `!` and in order, a
-    /// `file-read*` deny and a `file-write-unlink` deny on the same paths.
+    /// deny of `file-read*` and `file-read-metadata` and a deny of
+    /// `file-write-unlink` on the same paths.
     /// Rules without a `!` are not written: what may be read is the
     /// profile's start and the caller's own clauses.
     ///
@@ -282,7 +283,7 @@ impl Profile {
         Ok(())
     }
 
-    /// Append the network clause.
+    /// Append the network clause. Call it once.
     ///
     /// A caller that wants nothing added, leaving the network to what the
     /// profile already allows, does not call this.
@@ -292,7 +293,8 @@ impl Profile {
     /// the caller's with a filter, such as `(allow network-outbound (remote
     /// ip "localhost:80"))`, therefore stays open after [`Network::None`]
     /// and [`Network::Loopback`] too: write none that this call is to take
-    /// back.
+    /// back. The allows of [`Network::Loopback`] have filters as well, so a
+    /// later call with [`Network::None`] does not take them back there.
     ///
     /// [`Network::Loopback`] denies the network and re-allows loopback
     /// addresses and Unix sockets. Every `(deny network-outbound ...)`
