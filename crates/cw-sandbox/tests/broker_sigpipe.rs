@@ -31,10 +31,10 @@ fn listener() -> (UnixListener, PathBuf, tempfile::TempDir) {
 }
 
 fn timing(deadline: Option<Duration>) -> Timing {
-    Timing {
-        operation: Duration::from_secs(10),
-        deadline: deadline.map(|after| Instant::now() + after),
-        response_cap: 1024,
+    let timing = Timing::new(Duration::from_secs(10), 1024);
+    match deadline {
+        Some(after) => timing.deadline(Instant::now() + after),
+        None => timing,
     }
 }
 

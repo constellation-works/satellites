@@ -344,16 +344,20 @@ fn short_root() -> tempfile::TempDir {
     root
 }
 
+/// The default limits, with the ones a test sets.
+fn limits(set: impl FnOnce(&mut Limits)) -> Limits {
+    let mut limits = Limits::default();
+    set(&mut limits);
+    limits
+}
+
 /// One exchange, as the string a test compares: the response, or `closed`
 /// when the server closed the connection without one.
 fn ask(socket: &Path, body: &[u8]) -> String {
-    let timing = Timing {
-        operation: Duration::from_secs(10),
-        deadline: Some(Instant::now() + Duration::from_secs(20)),
-        response_cap: 1 << 20,
-    };
+    let timing = Timing::new(Duration::from_secs(10), 1 << 20)
+        .deadline(Instant::now() + Duration::from_secs(20));
     match exchange(socket, body, timing) {
-        Ok(response) => String::from_utf8_lossy(&response).into_owned(),
+        Ok(response) => String::from_utf8_lossy(&response.body).into_owned(),
         Err(ExchangeError::Read(read) | ExchangeError::Send { read, .. }) if is_close(&read) => {
             "closed".to_owned()
         }
@@ -659,10 +663,7 @@ fn a_peer_outside_the_sandbox_is_closed_without_a_reply() {
 #[test]
 fn a_connection_with_no_anchor_is_closed_without_a_reply() {
     let wait = Duration::from_millis(200);
-    let running = Running::start(Limits {
-        anchor_wait: wait,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| limits.anchor_wait = wait));
     let started = Instant::now();
 
     assert_eq!(ask(running.server.socket(), b"early"), "closed");
@@ -695,11 +696,10 @@ fn a_server_told_to_refuse_all_still_serves_what_it_had_admitted() {
     if !sandbox_or_skip("a_server_told_to_refuse_all_still_serves_what_it_had_admitted") {
         return;
     }
-    let running = Running::start(Limits {
-        in_flight: 1,
-        queued: 1,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
     let mut peer = Sandboxed::start("refused", running.server.socket());
     running.anchor(&peer);
     // The busy answer shows the two connections before it were admitted.
@@ -728,10 +728,7 @@ fn an_oversized_request_is_answered_without_being_dispatched() {
     if !sandbox_or_skip("an_oversized_request_is_answered_without_being_dispatched") {
         return;
     }
-    let running = Running::start(Limits {
-        request_cap: CAP,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| limits.request_cap = CAP));
     let mut peer = Sandboxed::start("oversized", running.server.socket());
     running.anchor(&peer);
 
@@ -752,11 +749,10 @@ fn a_connection_beyond_the_bound_is_answered_busy_without_being_read() {
     if !sandbox_or_skip("a_connection_beyond_the_bound_is_answered_busy_without_being_read") {
         return;
     }
-    let running = Running::start(Limits {
-        in_flight: 1,
-        queued: 1,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
     let mut peer = Sandboxed::start("busy", running.server.socket());
     running.anchor(&peer);
     running.open_gate();
@@ -785,10 +781,7 @@ fn an_incomplete_request_is_closed_at_its_deadline() {
     if !sandbox_or_skip("an_incomplete_request_is_closed_at_its_deadline") {
         return;
     }
-    let running = Running::start(Limits {
-        request: REQUEST,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| limits.request = REQUEST));
     let mut peer = Sandboxed::start("incomplete", running.server.socket());
     running.anchor(&peer);
 
@@ -806,10 +799,7 @@ fn a_request_that_keeps_arriving_is_closed_at_its_deadline() {
     if !sandbox_or_skip("a_request_that_keeps_arriving_is_closed_at_its_deadline") {
         return;
     }
-    let running = Running::start(Limits {
-        request: REQUEST,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| limits.request = REQUEST));
     let mut peer = Sandboxed::start("trickle", running.server.socket());
     running.anchor(&peer);
 
@@ -837,11 +827,10 @@ fn a_peer_that_exits_before_its_request_is_read_is_closed() {
     if !sandbox_or_skip("a_peer_that_exits_before_its_request_is_read_is_closed") {
         return;
     }
-    let running = Running::start(Limits {
-        in_flight: 1,
-        queued: 1,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
     // This process keeps the connection the peer makes: the peer connects a
     // socket made here, so the connection outlives the peer and no process
     // is left behind to hold it.
@@ -894,11 +883,10 @@ fn a_peer_that_closes_before_its_request_is_read_is_served_only_on_linux() {
     if !sandbox_or_skip("a_peer_that_closes_before_its_request_is_read_is_served_only_on_linux") {
         return;
     }
-    let running = Running::start(Limits {
-        in_flight: 1,
-        queued: 1,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
     let mut peer = Sandboxed::start("abandon", running.server.socket());
     running.anchor(&peer);
     running
@@ -935,11 +923,10 @@ fn a_handler_that_panics_keeps_its_worker_and_its_place() {
     }
     // One worker and two places: a panic that cost either would leave a
     // later request unanswered or refused as busy.
-    let running = Running::start(Limits {
-        in_flight: 1,
-        queued: 1,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
     let mut peer = Sandboxed::start("panic", running.server.socket());
     running.anchor(&peer);
 
@@ -1058,11 +1045,10 @@ fn unusable_worker_limits_are_refused_before_binding() {
         let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
         let dir = socket.dir().to_path_buf();
         let path = socket.path().to_path_buf();
-        let limits = Limits {
-            in_flight,
-            queued,
-            ..Limits::default()
-        };
+        let limits = limits(|limits| {
+            limits.in_flight = in_flight;
+            limits.queued = queued;
+        });
 
         let error =
             Server::bind(socket, Arc::clone(&handler), limits).expect_err("invalid worker limits");
@@ -1093,11 +1079,10 @@ fn unusable_worker_limits_are_refused_before_binding() {
     let error = Server::bind(
         socket,
         handler,
-        Limits {
-            in_flight: 0,
-            queued: 1,
-            ..Limits::default()
-        },
+        limits(|limits| {
+            limits.in_flight = 0;
+            limits.queued = 1;
+        }),
     )
     .expect_err("invalid worker limits before bind");
     assert!(
@@ -1121,11 +1106,10 @@ fn unusable_worker_limits_are_refused_before_binding() {
 /// The documented ceiling is a capacity the channel and the worker list hold.
 #[test]
 fn the_largest_accepted_worker_limits_bind() {
-    let running = Running::start(Limits {
-        in_flight: Limits::MAX_IN_FLIGHT,
-        queued: Limits::MAX_QUEUED,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = Limits::MAX_IN_FLIGHT;
+        limits.queued = Limits::MAX_QUEUED;
+    }));
     drop(running);
 }
 
@@ -1134,11 +1118,10 @@ fn a_server_with_zero_queue_serves_one_and_refuses_a_second_busy() {
     if !sandbox_or_skip("a_server_with_zero_queue_serves_one_and_refuses_a_second_busy") {
         return;
     }
-    let running = Running::start(Limits {
-        in_flight: 1,
-        queued: 0,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 0;
+    }));
     let mut peer = Sandboxed::start("busy_no_queue", running.server.socket());
     running.anchor(&peer);
     running.open_gate();
@@ -1165,12 +1148,11 @@ fn a_handler_whose_callbacks_panic_keeps_the_server_serving() {
     if !sandbox_or_skip("a_handler_whose_callbacks_panic_keeps_the_server_serving") {
         return;
     }
-    let running = Running::start(Limits {
-        request_cap: CAP,
-        in_flight: 1,
-        queued: 1,
-        ..Limits::default()
-    });
+    let running = Running::start(limits(|limits| {
+        limits.request_cap = CAP;
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
     running
         .handler
         .callbacks_panic

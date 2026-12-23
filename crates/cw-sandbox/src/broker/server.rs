@@ -5,7 +5,8 @@
 //! [`Limits::queued`] more wait; a connection beyond that is answered with
 //! the caller's bytes for [`Refusal::Busy`]. A peer that is not accepted is
 //! closed with no reply, so nothing reveals whether the socket belongs to a
-//! live run.
+//! live run. An accept that fails is tried again and reported, and does not
+//! stop the server.
 
 use std::fmt;
 use std::io::{self, Read, Write as _};
@@ -93,14 +94,16 @@ pub enum Refusal {
 /// unparseable one is answered with and whether a closed connection is
 /// logged are the handler's.
 ///
-/// A panic that unwinds out of any of the three methods stays in the
-/// connection it happened on. That connection is closed without an answer,
-/// the worker and its place go on to the next one, and nothing is retried.
-/// A panic in [`Self::call`] or [`Self::refusal`] is reported once, as
-/// [`Closed::HandlerPanicked`]; a panic in [`Self::closed`] is dropped, and
-/// what it was reporting with it. The handler's own state after its panic,
-/// a poisoned lock for one, is the handler's to recover. A process built
-/// to abort on panic ends as it would anywhere else.
+/// A panic that unwinds out of any of these methods does not stop the
+/// server. In [`Self::call`], [`Self::refusal`] or [`Self::closed`] it
+/// stays in the connection it happened on: that connection is closed
+/// without an answer, the worker and its place go on to the next one, and
+/// nothing is retried. A panic in [`Self::call`] or [`Self::refusal`] is
+/// reported once, as [`Closed::HandlerPanicked`]; a panic in
+/// [`Self::closed`] or [`Self::accept_failed`] is dropped, and what it was
+/// reporting with it. The handler's own state after its panic, a poisoned
+/// lock for one, is the handler's to recover. A process built to abort on
+/// panic ends as it would anywhere else.
 pub trait Handler: Send + Sync {
     /// Perform one authenticated request and return the response body.
     ///
@@ -121,6 +124,19 @@ pub trait Handler: Send + Sync {
     /// for the caller's log, and the default ignores it.
     fn closed(&self, closed: Closed) {
         let _ = closed;
+    }
+
+    /// The server could not take a waiting connection, for instance because
+    /// this process is out of descriptors. This is for the caller's log, and
+    /// the default ignores it.
+    ///
+    /// The server goes on trying, with a short pause after each further
+    /// failure. Linux leaves the connection waiting, so it is served once
+    /// the cause has passed; macOS closes it. Failures in a row are reported
+    /// once, with the error of the first: a failure is reported again only
+    /// after a connection was taken or none was left waiting.
+    fn accept_failed(&self, error: io::Error) {
+        let _ = error;
     }
 }
 
@@ -152,7 +168,17 @@ impl fmt::Debug for Request {
     }
 }
 
-/// The server's bounds.
+/// The server's bounds. Start from [`Limits::default`] and set the ones that
+/// differ:
+///
+/// ```
+/// use cw_sandbox::broker::Limits;
+///
+/// let mut limits = Limits::default();
+/// limits.in_flight = 1;
+/// limits.queued = 4;
+/// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The largest request body the server reads. A frame that declares
@@ -581,18 +607,53 @@ impl Acceptor {
         }
     }
 
+    /// Wait for a moment, or until shutdown is requested.
+    fn pause(&self) {
+        let mut wakeup = libc::pollfd {
+            fd: self.wakeup.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `wakeup` is a valid single-element poll array.
+        let ready = unsafe { libc::poll(&raw mut wakeup, 1, poll_millis()) };
+        if ready < 0 {
+            thread::sleep(POLL);
+        }
+    }
+
     fn run(self) {
+        // Whether the last accept failed: a run of failures is one report.
+        let mut failing = false;
         while !self.stop.load(Ordering::SeqCst) {
             if !self.wait_readable() {
                 break;
             }
             while !self.stop.load(Ordering::SeqCst) {
                 match self.listener.accept() {
-                    Ok((stream, _)) => self.admit(stream),
+                    Ok((stream, _)) => {
+                        failing = false;
+                        self.admit(stream);
+                    }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    // Nothing is pending, or the accept failed: wait for the
-                    // listener to be readable again.
-                    Err(_) => break,
+                    // Nothing is pending: wait for the listener to be
+                    // readable again.
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        failing = false;
+                        break;
+                    }
+                    // The connection can still be pending, and the listener
+                    // readable: without a pause this would turn at full
+                    // speed for as long as the cause lasts.
+                    Err(_) if failing => {
+                        self.pause();
+                        break;
+                    }
+                    Err(error) => {
+                        failing = true;
+                        let _ = catch_unwind(AssertUnwindSafe(|| {
+                            self.handler.accept_failed(error);
+                        }));
+                    }
                 }
             }
         }
@@ -658,11 +719,10 @@ impl Worker {
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                let wait = libc::c_int::try_from(POLL.as_millis()).unwrap_or(libc::c_int::MAX);
                 while !finished.load(Ordering::SeqCst) {
                     // SAFETY: `fd` is initialized and the stream stays open
                     // for this scope.
-                    let ready = unsafe { libc::poll(&raw mut fd, 1, wait) };
+                    let ready = unsafe { libc::poll(&raw mut fd, 1, poll_millis()) };
                     if self.stop.load(Ordering::SeqCst) || ready > 0 {
                         cancelled.store(true, Ordering::SeqCst);
                         break;
@@ -775,6 +835,11 @@ impl Read for RequestReader<'_> {
             }
         }
     }
+}
+
+/// [`POLL`] as `poll` takes it.
+fn poll_millis() -> libc::c_int {
+    libc::c_int::try_from(POLL.as_millis()).unwrap_or(libc::c_int::MAX)
 }
 
 /// The handler's bytes for a refusal. `None` when it panicked: the peer is
