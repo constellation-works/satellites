@@ -56,6 +56,22 @@ kernel. The last clause that matches an operation decides it, so the order of th
 clauses is the policy. `Profile` appends each clause where the profile now ends and
 moves nothing, and a caller writes its own lines between them with `raw`.
 
+The order decides only between clauses that name the operation alike. On macOS 27 a
+clause that names one operation, such as `file-read-metadata`, wins over a general
+one, such as `file-read*`, wherever each stands; before, the last one won. A line of
+your own that must hold on both names each operation it is about:
+
+- A read re-allow after a read deny, a mask or a read boundary names both:
+  `(allow file-read* file-read-metadata (subpath "..."))`. With `file-read*` alone the
+  content can be read on macOS 27 and `stat` still fails.
+- A write re-allow after a read deny or a read boundary that must also remove or
+  rename names both: `(allow file-write* file-write-unlink (subpath "..."))`.
+- A file grant that a later clause of the crate is to take back is written in the
+  general form, `file-read*` or `file-write*`.
+- A network grant with a filter, such as `(allow network* (remote ip "localhost:80"))`,
+  is not taken back by `Profile::network` on macOS 27. There a clause without a filter,
+  as `(deny network*)` is, gives way to every clause with one.
+
 ```rust,no_run
 # use cw_sandbox::rule::WriteScope;
 # use cw_sandbox::seatbelt::{self, Network, Profile};
@@ -80,7 +96,7 @@ profile.write_rules(modify, Some(scope))?;
 let unlisted = profile.pin_denied_ancestors(read, modify, scratch)?;
 // 3. The caller's own clauses, a re-allow for one program among them.
 profile.raw(own_clauses);
-// 4. The read denies, last: they outrank every allow above them.
+// 4. The read denies, last: they outrank the general allows above them.
 profile.read_denies(read)?;
 profile.network(Network::Loopback);
 // The wrapper, with the profile inline and an empty environment. Add the
@@ -459,7 +475,12 @@ The broker's:
   collapses it by name and leaves it relative.
 
 - `Profile::raw` is not read. A caller's line can allow anything, and a line placed
-  after a deny outranks it.
+  after a deny outranks it. On macOS 27 a line that names a single operation, such as
+  `file-read-data` or `file-write-data`, also outranks a deny of the crate that comes
+  after it, a mask included. The exceptions are the operations the crate denies by
+  name: `file-read-metadata`, and `file-write-unlink` by a read deny or a read
+  boundary. A network grant with a filter outranks `Network::None` and
+  `Network::Loopback` in the same way.
 - A read deny costs the denied entry its removal: Seatbelt has one operation for
   removing a name and renaming it, so a confined process can write a read-denied
   file but cannot delete it, or replace it by renaming another file onto it.
@@ -574,8 +595,9 @@ The broker's:
 - **Seatbelt reads that stay allowed.** `Profile::deny_default` allows
   `sysctl-read`, so the child can read system settings and facts about the
   machine, and `file-read-metadata`, so it can learn whether a path exists and
-  its size, owner and times without reading its content. A later deny of
-  `file-read*`, as masks and read denies write, covers the metadata too.
+  its size, owner and times without reading its content. The masks, the read denies
+  and the read boundary name `file-read-metadata` as well, so what they deny cannot be
+  looked at either.
 
 ## Errors
 

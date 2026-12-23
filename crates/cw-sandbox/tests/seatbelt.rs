@@ -88,7 +88,7 @@ fn clauses_are_written_in_the_order_they_are_called() {
          (allow file-write* (subpath \"/cw-golden/ws/.git/objects\"))\n\
          (deny file-write* (regex \"^/[Cc][Ww]-[Gg][Oo][Ll][Dd][Ee][Nn]/[Ww][Ss]/(.*/)?\\\\.[Ee][Nn][Vv]$\"))\n\
          (allow file-read* (subpath \"/cw-golden/home/.ssh\"))\n\
-         (deny file-read* (subpath \"/cw-golden/home/.ssh\"))\n\
+         (deny file-read* file-read-metadata (subpath \"/cw-golden/home/.ssh\"))\n\
          (deny file-write-unlink (subpath \"/cw-golden/home/.ssh\"))\n"
     );
 }
@@ -127,7 +127,9 @@ fn a_glob_becomes_a_regex_that_ignores_case_and_a_trailing_subtree_a_subpath() {
             .expect("a read deny");
         assert_eq!(
             profile.text(),
-            format!("(deny file-read* {filter})\n(deny file-write-unlink {filter})\n"),
+            format!(
+                "(deny file-read* file-read-metadata {filter})\n(deny file-write-unlink {filter})\n"
+            ),
             "{rule}"
         );
     }
@@ -189,7 +191,7 @@ fn every_path_is_written_at_its_physical_location() {
     assert!(!written.contains("alias"), "{written}");
     assert!(
         written.ends_with(&format!(
-            "(deny file-read* file-write* (literal \"{real}/later\"))\n"
+            "(deny file-read* file-read-metadata file-write* (literal \"{real}/later\"))\n"
         )),
         "{written}"
     );
@@ -224,7 +226,7 @@ fn a_wildcard_character_in_a_resolved_directory_name_is_itself() {
             profile.text(),
             format!(
                 "(allow file-write* {subpath})\n(allow file-write* {subpath})\n\
-                 (deny file-read* {subpath})\n(deny file-write-unlink {subpath})\n"
+                 (deny file-read* file-read-metadata {subpath})\n(deny file-write-unlink {subpath})\n"
             )
         );
 
@@ -276,9 +278,9 @@ fn a_prefix_that_resolves_to_the_root_is_joined_with_one_slash() {
         .expect("read denies");
     assert_eq!(
         profile.text(),
-        "(deny file-read* (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
+        "(deny file-read* file-read-metadata (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
          (deny file-write-unlink (regex \"^/[^/]*\\\\.[Xx]$\"))\n\
-         (deny file-read* (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n\
+         (deny file-read* file-read-metadata (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n\
          (deny file-write-unlink (regex \"^/(.*/)?\\\\.[Xx](/.*)?$\"))\n"
     );
 }
@@ -682,7 +684,7 @@ fn loopback_repeats_the_socket_denies_written_before_it() {
 
     assert_eq!(
         before,
-        "(deny file-read* file-write* (subpath \"/cw-golden/agent\"))\n\
+        "(deny file-read* file-read-metadata file-write* (subpath \"/cw-golden/agent\"))\n\
          (deny network-outbound (remote unix-socket (subpath \"/cw-golden/agent\")))\n"
     );
     assert_eq!(
@@ -747,17 +749,17 @@ fn a_read_boundary_lets_resolution_through_the_denied_directories_only() {
     // inside it. A readable file stays held.
     assert_eq!(
         profile.text(),
-        "(deny file-read* (subpath \"/cw-golden/state\"))\n\
+        "(deny file-read* file-read-metadata (subpath \"/cw-golden/state\"))\n\
          (deny file-write-unlink (require-all (subpath \"/cw-golden/state\") \
          (require-not (subpath \"/cw-golden/state/plugins/mine\"))))\n\
-         (deny file-read* (subpath \"/cw-golden/other\"))\n\
+         (deny file-read* file-read-metadata (subpath \"/cw-golden/other\"))\n\
          (deny file-write-unlink (subpath \"/cw-golden/other\"))\n\
          (allow file-read-metadata (literal \"/cw-golden/state\"))\n\
          (allow file-read-metadata (literal \"/cw-golden/state/plugins\"))\n\
          (allow file-read-metadata (literal \"/cw-golden/state/sessions\"))\n\
-         (allow file-read* (subpath \"/cw-golden/state/plugins/mine\"))\n\
-         (allow file-read* (subpath \"/cw-golden/elsewhere\"))\n\
-         (allow file-read* (literal \"/cw-golden/state/sessions/one.json\"))\n"
+         (allow file-read* file-read-metadata (subpath \"/cw-golden/state/plugins/mine\"))\n\
+         (allow file-read* file-read-metadata (subpath \"/cw-golden/elsewhere\"))\n\
+         (allow file-read* file-read-metadata (literal \"/cw-golden/state/sessions/one.json\"))\n"
     );
 }
 
@@ -830,18 +832,20 @@ fn a_mask_and_a_read_boundary_pin_the_directories_above_them() {
         (
             masked,
             format!(
-                "(deny file-read* file-write* (subpath \"{own}/tree\"))\n\
+                "(deny file-read* file-read-metadata file-write* (subpath \"{own}/tree\"))\n\
                  (deny network-outbound (remote unix-socket (subpath \"{own}/tree\")))\n"
             ),
         ),
         (
             file,
-            format!("(deny file-read* file-write* (literal \"{own}/absent\"))\n"),
+            format!(
+                "(deny file-read* file-read-metadata file-write* (literal \"{own}/absent\"))\n"
+            ),
         ),
         (
             boundary,
             format!(
-                "(deny file-read* (subpath \"{own}/tree\"))\n\
+                "(deny file-read* file-read-metadata (subpath \"{own}/tree\"))\n\
                  (deny file-write-unlink (subpath \"{own}/tree\"))\n"
             ),
         ),
