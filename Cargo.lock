@@ -176,6 +176,7 @@ dependencies = [
  "cw-base",
  "cw-fs",
  "getrandom",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",

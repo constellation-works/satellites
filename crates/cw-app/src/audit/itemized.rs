@@ -138,8 +138,9 @@ impl<'a> AuditHandle<'a> {
     ///
     /// Call it inside the command's transaction, after the last write and
     /// before the commit. Each item gets its own 128-bit id. No items writes
-    /// nothing and takes no lock: the command admitted nothing. A command
-    /// admits once; the kit settles the batch:
+    /// nothing and takes no lock: the command admitted nothing, and the call
+    /// does not count as its one admission. A command admits once; the kit
+    /// settles the batch:
     ///
     /// - when `run` returns `Ok`, each item's outcome is what was admitted
     ///   (success, or failure with its refusal code);
