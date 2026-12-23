@@ -1,11 +1,13 @@
 //! What a rule list asks for and its mounts do not hold.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use super::grant::Unsatisfied;
 use super::rule::{Rules, exact_or_subtree_root, is_exact_or_subtree, overlaps_writable_root};
 use crate::error::{Error, Result};
+use crate::path::physical;
 
 /// What [`Plan::rules`](super::Plan::rules) could not mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,9 +23,12 @@ pub struct Unmounted {
     /// A wildcard deny is here even when each path it matches now is
     /// mounted: a name created later is not held. A deny that no writable
     /// mount reaches needs no mount, and is not here, unless it matches a
-    /// dangling link: that one is here wherever it is. Under
-    /// [`Unmountable::Defer`](super::Unmountable::Defer) a deny whose path
-    /// cannot be inspected is here too, since it is not known to be held.
+    /// dangling link: that one is here wherever it is. A path beneath a
+    /// regular file counts as one that does not exist, as long as the rule
+    /// spells the file's own path, with no link and no `..` on the way.
+    /// Under [`Unmountable::Defer`](super::Unmountable::Defer) a deny whose
+    /// path cannot be inspected is here too, since it is not known to be
+    /// held.
     pub denies: Vec<UnmountedDeny>,
 }
 
@@ -68,7 +73,7 @@ pub(super) fn unheld(
                 )));
             }
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if is_absent(&root, &error) => {}
             Err(error) => return Err(Error::io("inspect denied path", root, error)),
         }
     }
@@ -99,4 +104,19 @@ pub(super) fn unheld(
             dangling.entry.display()
         )
     }))
+}
+
+/// Whether `error`, from inspecting `path`, shows that nothing is there.
+///
+/// Nothing can exist beneath a regular file. That counts only when `path`
+/// spells the file's own path, with no link and no `..` on the way. Any
+/// other spelling stays a path that cannot be inspected.
+fn is_absent(path: &Path, error: &io::Error) -> bool {
+    if error.kind() != io::ErrorKind::NotADirectory {
+        return error.kind() == io::ErrorKind::NotFound;
+    }
+    let nearest = path
+        .ancestors()
+        .find_map(|ancestor| ancestor.symlink_metadata().ok());
+    nearest.is_some_and(|metadata| metadata.is_file()) && physical(path) == path
 }

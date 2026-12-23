@@ -308,7 +308,9 @@ Bubblewrap's:
   create writable on the private `/tmp`.
 - **A deny no mount can hold is refused, or handed over.** `Unmountable::Refuse`
   refuses a plan whose deny names an absent path or a wildcard under a writable
-  mount, or matches a dangling link. `Unmountable::Defer` mounts what exists and
+  mount, or matches a dangling link. A path beneath a regular file is an absent one if
+  the rule spells the file's own path; through a link or a `..` it cannot be inspected,
+  which refuses the plan too. `Unmountable::Defer` mounts what exists and
   returns exactly those denies, each with the reason it would have been refused for.
 - **A hidden path is hidden, or the plan is refused.** `mask` and `hide` refuse when
   the child would still reach the path, or what a mount beneath it shows, through a

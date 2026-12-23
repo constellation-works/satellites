@@ -9,6 +9,11 @@
   nothing, as it already did for a directory that does not exist. It used to return
   `Error::Unresolved` and refuse the boundary. A directory that cannot be resolved for another
   reason, such as a link loop, is still refused.
+- `bwrap::Plan::rules` takes a deny without a wildcard for a path beneath a regular file, such as
+  `!/app/notes.txt/cache`, as one for an absent path. Where no writable mount reaches it the plan
+  is accepted and the deny is not listed; where one does it is refused, or listed, with that
+  reason. It used to be refused, or listed, everywhere as a path that cannot be inspected. A rule
+  that leads to the file through a link or a `..` still is.
 
 ## 0.1.0
 
