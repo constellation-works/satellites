@@ -234,8 +234,8 @@ fn a_read_deny_after_a_callers_reallow_still_denies() {
 }
 
 /// Seatbelt matches names, so a read-denied entry that could be renamed
-/// would be readable under its new name. Orbit's profile leaves it free to
-/// move; the read-deny clause here refuses the rename as well.
+/// would be readable under its new name. A read deny alone leaves the entry
+/// free to be renamed; the read-deny clause here refuses the rename as well.
 #[test]
 fn a_read_denied_entry_in_a_writable_tree_cannot_be_moved_out_of_its_deny() {
     if !seatbelt_or_skip("a_read_denied_entry_in_a_writable_tree_cannot_be_moved_out_of_its_deny") {
@@ -306,7 +306,7 @@ fn a_read_denied_entry_in_a_writable_tree_cannot_be_moved_out_of_its_deny() {
     );
     assert!(!ran.stdout.contains("hidden"), "{}", ran.stdout);
 
-    // The read deny alone, as Orbit writes it, lets each of these through.
+    // The read deny alone lets each of these through.
     let mut unpinned = open_but_read_only();
     unpinned.write_rules(&modify, None).expect("write rules");
     unpinned.raw(&format!(
