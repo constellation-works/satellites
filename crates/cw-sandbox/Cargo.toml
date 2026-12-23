@@ -1,6 +1,6 @@
 [package]
 name = "cw-sandbox"
-version.workspace = true
+version = "0.2.0"
 description = "Confine a child process: path rules, inherited descriptors, Linux Landlock, macOS Seatbelt and a call broker."
 readme = "README.md"
 keywords = ["sandbox", "landlock", "process"]
