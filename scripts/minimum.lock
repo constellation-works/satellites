@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "cw-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cw-base",
  "cw-fs",
@@ -253,6 +253,7 @@ version = "0.1.1"
 dependencies = [
  "cw-base",
  "cw-fs",
+ "proptest",
  "rusqlite",
  "rustix",
  "tempfile",
@@ -273,6 +274,7 @@ dependencies = [
 name = "cw-testkit"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustix",
  "tempfile",
  "thiserror",

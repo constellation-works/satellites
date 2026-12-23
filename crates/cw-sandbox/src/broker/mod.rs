@@ -56,7 +56,7 @@ mod socket;
 #[cfg(test)]
 mod tests;
 
-pub use client::{ExchangeError, Timing, exchange};
+pub use client::{ExchangeError, Response, Timing, exchange};
 pub use peer::Anchor;
 pub use server::{Closed, Handler, Limits, Refusal, Request, Server};
 pub use socket::{Kept, RunSocket, Sweep};

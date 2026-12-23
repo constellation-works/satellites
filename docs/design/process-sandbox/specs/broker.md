@@ -85,6 +85,8 @@ pub trait Handler: Send + Sync {
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
     /// A connection closed without an answer. For the caller's log; nothing is sent.
     fn closed(&self, closed: Closed) {}
+    /// The server could not take a waiting connection. For the caller's log, once per run of failures.
+    fn accept_failed(&self, error: io::Error) {}
 }
 
 /// Answered: the peer is authenticated and gets the caller's bytes.
@@ -105,25 +107,48 @@ impl Server {
     pub fn shutdown(self) -> Result<(), Error>;
 }
 
+/// Built from `Limits::default()`, its fields then set one by one.
+#[non_exhaustive]
 pub struct Limits { pub request_cap: u32, pub operation: Duration, pub request: Duration, pub anchor_wait: Duration, pub in_flight: usize, pub queued: usize }
 
 /// One request from inside the sandbox.
-pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Vec<u8>, ExchangeError>;
+pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Response, ExchangeError>;
 
+/// `request_sent` is true when the whole request was written. A server with no
+/// room answers before it reads, so an answer can follow a request that was cut
+/// short. `Debug` output gives the body's length and none of its bytes.
+#[non_exhaustive]
+pub struct Response { pub body: Vec<u8>, pub request_sent: bool }
+
+#[non_exhaustive]
 pub struct Timing {
     /// The timeout on each socket read and write.
     pub operation: Duration,
     /// When set, a bound on the whole exchange, connect to last response byte.
     pub deadline: Option<Instant>,
+    /// When set, a bound on the connect alone, from the start of `exchange`.
+    pub connect: Option<Duration>,
     /// The largest response the client will read.
     pub response_cap: u32,
 }
+impl Timing {
+    /// No deadline and no connect limit until the two methods set them.
+    pub const fn new(operation: Duration, response_cap: u32) -> Self;
+    pub const fn deadline(self, deadline: Instant) -> Self;
+    pub const fn connect(self, limit: Duration) -> Self;
+}
 
 /// Where an exchange failed. It does not say whether the server dispatched the request.
-pub enum ExchangeError { Connect(io::Error), ServerIdentity(io::Error), DeadlineSpent, Send { send: io::Error, read: io::Error }, Read(io::Error), ResponseTooLarge { declared: u32 } }
+pub enum ExchangeError { Connect(io::Error), ServerIdentity(io::Error), DeadlineSpent, Send { send: io::Error, read: io::Error }, Read(io::Error), ResponseTooLarge { declared: u32, request_sent: bool } }
+impl ExchangeError {
+    /// Whether the whole request was written before the exchange failed.
+    pub const fn request_sent(&self) -> bool;
+    /// Whether a limit of `Timing` ended the exchange.
+    pub fn timed_out(&self) -> bool;
+}
 ```
 
-`Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). `Server::bind` takes the caller's `Limits`, so a caller may set a different request cap or timeouts. `in_flight` must be from 1 through `Limits::MAX_IN_FLIGHT` and `queued` at most `Limits::MAX_QUEUED`; anything outside that is `Error::Limits` before the socket is bound, because the admission channel and the worker list are allocated up front. `Timing` has no default: the caller supplies `operation`, `deadline` and `response_cap` to `exchange`, so the client response cap is whatever the caller chose — Orbit's client chose 4 MiB (`client.rs:20`). The port differs from what this section first proposed in five places:
+`Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). `Server::bind` takes the caller's `Limits`, so a caller may set a different request cap or timeouts. `in_flight` must be from 1 through `Limits::MAX_IN_FLIGHT` and `queued` at most `Limits::MAX_QUEUED`; anything outside that is `Error::Limits` before the socket is bound, because the admission channel and the worker list are allocated up front. `Timing` has no default: the caller gives `Timing::new` the `operation` timeout and the `response_cap` and adds a `deadline` or a `connect` limit if it wants one, so the client response cap is whatever the caller chose — Orbit's client chose 4 MiB (`client.rs:20`). The port differs from what this section first proposed in five places:
 
 - **The server owns its run socket.** `Server::bind` takes the `RunSocket`, as Orbit's broker owns its directory, so one drop stops the listener and removes the directory, and no order between two drops can leave a socket behind.
 - **`Anchor` is opaque.** Which kind a platform has is not the caller's choice, so the two kinds are not public variants.
@@ -135,7 +160,9 @@ Three shapes were fixed before the port because they are behaviour:
 
 - **Two outcomes, not one.** `Refusal` is answered and `Closed` is not. Merging them would either answer an unauthenticated peer or silence a busy one.
 - **Two timings, not one.** Orbit's ordinary call uses a per-operation timeout of 310 s with no total bound; only a call that carries its own deadline bounds the whole exchange, with a connect that retries until that deadline (`client.rs:165–205`, `:333–336`). A single mandatory total deadline would change the ordinary call.
+- **The connect has a limit of its own.** A call that may run for minutes should still find out soon that nobody takes it. `Timing::connect` counts from the start of `exchange`, and the connect ends at it or at the deadline, whichever is first. With neither set a connect can wait for as long as the server's queue is full. Only Linux waits there: macOS refuses such a connect at once.
 - **The crate reports what the client could read, not who owns the failure.** Orbit sends a failure to the caller's audit whenever the client has no usable answer (a failed connect, identity check, send or read, an oversized or unparseable response, a missing field) and whenever the answer carries one of the listener's own codes. Only a well-formed error from a dispatched call goes to the broker's audit (`client.rs:226–276`, `:314–325`). A send that succeeded does not show that the server dispatched, so the stage of a transport failure cannot decide ownership. The crate returns the response bytes or the stage that failed, and Orbit decides from the response it parses.
+- **What was sent and what ran out are answers, not guesses.** Both a response and an error say whether the whole request was written, so a caller can tell an unknown outcome from a call that this crate's server cannot have dispatched. An error also says whether a time limit ended the exchange: a socket timeout has another `io::ErrorKind` than a deadline, and not the same one on every platform. A write that completes as the deadline passes counts as sent; the read after it reports the deadline. That a request was not wholly sent does not prove that another server ignored it.
 
 ## 5. Guarantees
 
@@ -145,7 +172,7 @@ Each is ported from Orbit and each is a line in stage 2's security review.
 2. **A recycled pid does not pass.** Where the kernel offers it (`SO_PEERPIDFD`, Linux 6.5 and later, `peer.rs:276`) the server holds a descriptor for the peer; otherwise it compares the peer's start time before and after. On macOS the pid comes from the peer's audit token (`LOCAL_PEERTOKEN`, `peer.rs:302`) and falls back to `LOCAL_PEERPID`.
 3. **The peer is checked twice.** Once on accept and again after the request is read, immediately before the handler runs, so a peer that exits or is replaced while its request is in flight is closed without an answer.
 4. **Nothing is dispatched before the frame is complete.** The length is compared with the cap — `Limits::request_cap`, 4 MiB under `Limits::default` or the caller's value — before any body is allocated. A stream that does not deliver a whole frame by the request deadline is closed (STD-05 §R18). One connection carries one exchange.
-5. **Waiting is bounded; the handler is not.** Every socket read and write has a timeout, and the request must arrive within a deadline that starts when a worker takes the connection, not when it was queued. At most `Limits::in_flight` calls run and `Limits::queued` wait — four and sixteen under `Limits::default`, fewer or more under a caller-supplied `Limits` up to `Limits::MAX_IN_FLIGHT` and `Limits::MAX_QUEUED`; the next authenticated peer is answered `Busy`. The server puts no time limit on the handler: it sets `cancelled` when the peer closes, sends extra input, or the server shuts down (`server.rs:399–420`), and stopping is the handler's part.
+5. **Waiting is bounded; the handler is not.** Every socket read and write has a timeout (a client's connect is bounded only by what its `Timing` sets), and the request must arrive within a deadline that starts when a worker takes the connection, not when it was queued. At most `Limits::in_flight` calls run and `Limits::queued` wait — four and sixteen under `Limits::default`, fewer or more under a caller-supplied `Limits` up to `Limits::MAX_IN_FLIGHT` and `Limits::MAX_QUEUED`; the next authenticated peer is answered `Busy`. The server puts no time limit on the handler: it sets `cancelled` when the peer closes, sends extra input, or the server shuts down (`server.rs:399–420`), and stopping is the handler's part.
 6. **The socket is private to the user.** The run directory is created at `0700` one component at a time without following a link, and is refused if its path does not fit `sun_path` (`socket.rs:33`, `:44–58`, `:228`). An `owner` file records the server's pid and start time when the start time can be read (`socket.rs:62–72`). The sweep leaves a directory with no owner record alone (`socket.rs:119–125`). Orbit removes any other directory whose recorded owner does not answer with the recorded start time; the port removes one only when the owner is confirmed gone (section 8).
 7. **The client knows who answered.** `exchange` checks that the server's user id is its own before it sends (`client.rs:468`, `:491`), and reads no more than its response cap — the caller-supplied `Timing::response_cap` passed to `exchange`, which has no default (Orbit's client used 4 MiB, `client.rs:20`).
 8. **A missing kernel facility is a refusal.** If the peer cannot be placed, because a query fails or the facility is absent, the connection is closed. It is never treated as authenticated.
@@ -179,11 +206,12 @@ On Linux the anchor is a pid namespace (`peer.rs:39`), so the broker pairs with 
 Each test named here is in `crates/cw-sandbox/tests/`.
 
 - **The socket file's mode.** It follows the process's umask, as in Orbit: nothing sets it. The run directory and its parent, both `0700`, keep other users out (`broker.rs`, `a_bound_socket_is_reached_only_through_private_directories`).
-- **A handler that panics.** In Orbit the worker thread ends and its admitted place is never released, so four panics leave a server that answers `Busy` to everyone. The port catches a panic that unwinds out of any of the handler's three methods, on a worker or on the accept thread: the peer sees a close, nothing is retried, and the worker and the place stay. The place is given back by a guard, so no path through a connection keeps it. A panic in `call` or `refusal` is reported once as `Closed::HandlerPanicked`; one in `closed` is dropped, so a report is never itself reported (`broker.rs`, `a_handler_that_panics_keeps_its_worker_and_its_place`, `a_handler_whose_callbacks_panic_keeps_the_server_serving`).
+- **A handler that panics.** In Orbit the worker thread ends and its admitted place is never released, so four panics leave a server that answers `Busy` to everyone. The port catches a panic that unwinds out of any of the handler's methods, on a worker or on the accept thread: the peer sees a close, nothing is retried, and the worker and the place stay. The place is given back by a guard, so no path through a connection keeps it. A panic in `call` or `refusal` is reported once as `Closed::HandlerPanicked`; one in `closed` or `accept_failed` is dropped, so a report is never itself reported (`broker.rs`, `a_handler_that_panics_keeps_its_worker_and_its_place`, `a_handler_whose_callbacks_panic_keeps_the_server_serving`).
 - **What a sweep takes as proof.** Orbit's sweep removes a run directory whenever the recorded pid does not answer with the recorded start time, which a failed lookup of a running owner also satisfies (`socket.rs:110–148`), and it would unlink a live socket. The port asks the kernel whether the pid exists before it reads anything about it. It removes a directory only when the pid does not exist or belongs to a process with another start time, the record is a regular file of this user holding exactly a pid and a start time, and the directory holds nothing but this user's socket and owner file. Everything else is left untouched and returned in `Sweep::kept` (`broker_socket.rs`, the `a_sweep_` tests; `src/broker/tests/socket.rs` for an owner that runs and cannot be described). Orbit's sweep keeps its behaviour until its switch, which takes this one.
 - **No `CONFIG_PROC_CHILDREN`.** No CI kernel lacks it, so the missing option itself is not tested. Its effect is that no namespace leader is found beneath the process, and that path is tested with a process that has none: `Anchor::for_sandbox` fails with `Error::Anchor` after five seconds (`broker.rs`, `a_process_with_no_pid_namespace_beneath_it_cannot_be_an_anchor`).
 - **`cw_fs::dir::private_root` against `create_private_dir_chain`.** It checks more. Orbit creates two components under a root it has canonicalized, refuses a link at either, and sets each to `0700`. `private_root` walks every ancestor to `/`: each must be owned by this user or root, not writable by group or others unless sticky, and not a link this user owns; the directory itself must be this user's, not a link, and already `0700` if it exists. It refuses a wrong mode where Orbit repairs it (`broker_socket.rs`, `a_symlinked_parent_is_refused`, `a_parent_beneath_a_symlink_of_this_user_is_refused`, `a_parent_others_can_enter_is_refused`).
 - **Who removes a run directory on a failure path.** The `RunSocket`, when dropped: after a failed owner write, after a failed bind, and when a server thread cannot start (`broker_socket.rs`, `dropping_a_run_socket_removes_its_directory`). It removes the owner file it wrote, the socket only once its server bound it, and the directory if that empties it. A bind that fails because the name is taken leaves what holds the name, and so the directory, in place (`broker.rs`, `a_socket_name_that_is_taken_is_reported_and_left_in_place`); Orbit unlinks it. `RunSocket::remove` and `Server::shutdown` report a directory that stayed (`broker_socket.rs`, `removing_a_run_socket_reports_a_directory_it_had_to_leave`; `broker.rs`, `shutdown_reports_a_run_directory_it_could_not_remove`).
+- **An accept that fails.** Orbit's accept thread waits for the listener again after any error (`server.rs`). On Linux a process with no descriptor left leaves the connection in the queue, so the listener stays readable and the wait returns at once. The port pauses 50 ms after each further failure, which a shutdown ends at once, and serves the connection when it can. macOS closes such a connection. `Handler::accept_failed` hears of the first failure of a run and not of the rest (`broker_accept.rs`, `a_server_out_of_descriptors_reports_it_once_and_goes_on`).
 - **What `refuse_all` closes.** Connections waiting for an anchor and every later one. Work admitted earlier is served (`broker.rs`, `a_server_told_to_refuse_all_still_serves_what_it_had_admitted`).
 
 One difference between the platforms was found and is in the README: a live peer that closes its connection before a worker reads its whole request is closed unserved on macOS, where the kernel refuses a read timeout on such a socket, and dispatched on Linux (`broker.rs`, `a_peer_that_closes_before_its_request_is_read_is_served_only_on_linux`). Orbit behaves the same way.
@@ -192,4 +220,4 @@ One difference between the platforms was found and is in the README: a live peer
 
 - **The owner file.** One line, a pid and a start time, under each run directory. Read by the sweep and by nobody else. At most one per live run; removed with the run.
 - **The sweep report.** Returned to whoever swept, and kept by the `RunSocket` a `create` made. One entry per run directory removed or left in doubt, so it is bounded by the directories under the parent. The crate keeps none of it after that value is dropped.
-- **Closed connections and refusals.** The crate logs nothing. It reports each to `Handler::closed` or `Handler::refusal`, and the caller decides whether to record it. Orbit keeps its present warning for a refused connection and its present audit rows.
+- **Closed connections, refusals and failed accepts.** The crate logs nothing. It reports each to `Handler::closed` or `Handler::refusal`, and a run of failed accepts once to `Handler::accept_failed`; the caller decides whether to record it. Orbit keeps its present warning for a refused connection and its present audit rows.

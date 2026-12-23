@@ -1,10 +1,11 @@
-//! The database file and its WAL-mode companions.
+//! The database file and its companions: the WAL-mode `-wal` and `-shm`, and
+//! the `-journal` a crash in rollback mode leaves.
 
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, lost_pages};
 
 /// The `suffix` file (`-wal`, `-shm`) beside the database at `path`.
 pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -72,7 +73,7 @@ fn not_utf8(path: &Path) -> Error {
 /// open to a group or other permission bit; `Ok(false)` when the database
 /// does not exist.
 pub(crate) fn inspect(path: &Path) -> Result<bool> {
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         cw_fs::inspect_file(&sidecar(path, suffix))?;
     }
     Ok(cw_fs::inspect_file(path)?)
@@ -135,23 +136,24 @@ pub(crate) fn missing_sidecars(path: &Path) -> Result<Vec<&'static str>> {
     Ok(missing)
 }
 
-/// Whether the database file at `path` has no bytes, so holds nothing yet
-/// (as a first writer's does until its first migration step commits). Looked
-/// at by name, without opening it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "looks at the database by name, without opening it, to see whether it holds any bytes"
-)]
-pub(crate) fn is_empty_file(path: &Path) -> Result<bool> {
-    std::fs::symlink_metadata(path)
-        .map(|meta| meta.len() == 0)
-        .map_err(|source| {
-            Error::File(cw_fs::Error::Io {
-                action: "inspect",
-                path: path.to_path_buf(),
-                source,
-            })
-        })
+/// Whether the database file at `real`, the resolved `path`, holds nothing
+/// yet, as a first writer's does until its switch to WAL. Looked at by name,
+/// without opening it. SQLite takes a file of one byte for an empty one too.
+///
+/// A log with content beside such a file is [`Error::Corrupt`]: the log only
+/// has content once the database has its first page, so the database lost its
+/// pages, and SQLite would delete the log. The log is looked at first, so a
+/// first writer at work is never taken for that.
+pub(crate) fn holds_no_page(path: &Path, real: &Path) -> Result<bool> {
+    let log = wal_has_content(real)?;
+    let empty = stat(real)?.is_some_and(|meta| meta.len() < 2);
+    if empty && log {
+        return Err(Error::Corrupt {
+            path: path.to_path_buf(),
+            source: lost_pages(),
+        });
+    }
+    Ok(empty)
 }
 
 /// Whether this process, with its effective credentials, may create files
