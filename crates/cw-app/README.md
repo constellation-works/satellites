@@ -25,7 +25,8 @@ A surface may call `read_terminal_confirmation(expected)` after showing its prom
 It reads one newline-terminated line from the process's terminal stdin and compares the
 text exactly, within 256 UTF-8 bytes. A mismatch, EOF, excess input or a non-terminal
 stream gives a typed error. An overlong line is discarded through its newline before the
-error is returned. Pass the resulting `TerminalConfirmation` to core, where
+error is returned. This is written for Linux and macOS terminals: a Windows console's line
+ending is not removed, so the confirmation is refused there. Pass the resulting `TerminalConfirmation` to core, where
 `proof.consume(required_text)` consumes it and checks the exact text again. Terminal
 confirmation establishes interaction only. Account identity and authorization belong to
 the caller.
@@ -50,6 +51,9 @@ if let Some(warning) = warning { eprintln!("warning: {warning}") }
 - The clock and the actor a command sees come from its `Ctx`; a test pins the clock with
   `Runtime::with_clock(Clock::fixed(..))`.
 
+Production code reaches a command through `exec` only. `Runtime::ctx` and `Ctx::new` are for
+tests: their audit handle is detached, and a program can refuse both in its `clippy.toml`.
+
 ## Itemized commands
 
 A command declares one of three audits: none (`App::audit` returns `None`, read-only), single
@@ -68,8 +72,8 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   under one hold of the audit lock. An `Err` (`audit_start_failed`, or `audit_id_failed`)
   means nothing may commit: return it and roll back. It leaves no outcome line. A command
   admits once; a second `admit` is `audit_admitted_twice`, and a command that is not itemized
-  gets `audit_not_itemized` (both kind `internal`). Admitting no items writes nothing and takes
-  no lock. A subject is guarded like any target: an identifier of at most 128 bytes, else `<invalid>`.
+  gets `audit_not_itemized` (both kind `internal`). Admitting no items writes nothing, takes
+  no lock and does not count as the one admission, before or after it. A subject is guarded like any target: an identifier of at most 128 bytes, else `<invalid>`.
 - The kit keeps the `Batch`; the surface settles it after the reply, as it does `Finished`
   for a single command. If `run` returned `Ok`, each item's outcome is what was admitted
   (success, or failure with its refusal code), in one append. If `run` returned `Err`,
@@ -149,9 +153,25 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   to append once the log's newest readable line is format 6 and reads a format 6 line as
   `NewerFormat`. Code that used `Record::actor` now uses `Record::self_reported_actor`.
 
-For the next `rust-cli-template` pin, account for `Status::Unknown`, the optional
-`Record::duration_ms`, `Record::self_reported_actor`, `Record::euid`,
-`Record::instruction_session` and `Record::instruction_message` in readers.
+### What the log does and does not hold
+
+- **Guarded fields.** The self-reported actor, the target and the two instruction IDs are
+  checked as described above. The time, surface, command and error code are written as given,
+  by `AuditLog::append` too. JSON escapes every line break, so no text can start a new line.
+- **Line length.** A line longer than 64 KiB, its line break included, is refused with
+  `Error::Encode`.
+- **Pairs.** An outcome without a target keeps the target of its started line. An outcome with
+  another command than its start, or with status unknown, is a `Corrupt` line and the start
+  stays `Status::Unknown`.
+- **Torn lines.** A last line that lost only its line break is complete, so it is read once the
+  next append closes it. Anything shorter is then reported as one `Corrupt` line.
+- **Failed appends.** When the append of the started lines fails partway, or its sync fails,
+  whole started lines can remain and read as `Status::Unknown`. The command still does not
+  commit. This holds for a single command and for an itemized one.
+- **Growth.** The file only grows, and a read of a file past its cap is refused.
+- **Not tamper-evident.** Whoever can write the file can rewrite, remove or reorder its lines.
+- **Errors name the path.** An error from the log carries its path, which can come from
+  `<APP>_ROOT` or `HOME`.
 
 Read the log back using only `cw_app` paths, including its byte cap:
 
@@ -169,7 +189,7 @@ for record in log.read(Cap::bytes(1 << 20))? {
 
 `Env::capture()` is called once, in `main`. The presentation variables live in the same
 snapshot: `NO_COLOR`, `CLICOLOR_FORCE`, `TERM`, `COLUMNS`, `<APP>_FORMAT`, `<APP>_LOG`. An empty
-value reads as unset.
+value reads as unset. Names are matched exactly, on Windows too.
 `Debug` shows variable names only, never values. `clippy.toml` bans the `std::env` reads, and
 `src/env/` is the one module whose `#![expect]` allows them, so `make ci-lint` fails when another
 file under `src/` reads the environment. Tests and examples may read it under their own reasoned

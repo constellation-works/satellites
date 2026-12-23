@@ -21,6 +21,11 @@ pub const UPDATE_VAR: &str = "UPDATE_GOLDENS";
 
 /// The golden files of one test target, in one folder.
 ///
+/// The folder is part of the checkout and trusted. Links are checked before
+/// the file is accessed, not during the access, and an update writes the file
+/// in place, so an interrupted update is repaired from git. An empty folder
+/// name means the current directory.
+///
 /// [`Goldens::new`] reads [`UPDATE_VAR`] once. When it is `1`,
 /// [`check`](Self::check) writes the output to the golden file and passes;
 /// otherwise it compares and returns [`Error::GoldenMismatch`] or
@@ -77,12 +82,26 @@ impl Goldens {
     /// `..`; [`Error::GoldenSymlink`] if [`dir`](Self::dir) itself, the
     /// golden file or a directory between them is a symbolic link, when
     /// comparing and when updating; [`Error::GoldenMissing`] or [`Error::GoldenMismatch`] when
-    /// comparing; [`Error::Io`] if the file cannot be read or written.
+    /// comparing; [`Error::Io`] if the golden exists and is not a regular
+    /// file, when comparing and when updating, or if it cannot be read or
+    /// written.
     pub fn check(&self, name: impl AsRef<Path>, actual: &str) -> Result<(), Error> {
         // `shown` is the path as configured, for messages; `resolved` is the
         // one path every inspection and access goes through.
         let shown = self.path_of(name.as_ref())?;
         let resolved = self.resolve(name.as_ref())?;
+        // Opening a pipe or a device could block the test for good.
+        if lstat(&resolved)?.is_some_and(|meta| !meta.is_file()) {
+            return Err(Error::Io {
+                action: if self.update {
+                    "write the golden"
+                } else {
+                    "read the golden"
+                },
+                path: shown,
+                source: std::io::Error::other("not a regular file"),
+            });
+        }
         if self.update {
             return write(&resolved, actual);
         }

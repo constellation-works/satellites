@@ -459,6 +459,60 @@ fn a_wildcard_read_exclusion_outside_every_grant_carves_nothing() {
     assert!(compiled.notices.is_empty());
 }
 
+/// Nothing can exist beneath a regular file, so a wildcard rule about such a
+/// place has no match to withhold. It does not refuse the boundary, and the
+/// rules beside it still hold.
+#[test]
+fn a_wildcard_read_exclusion_beneath_a_regular_file_matches_nothing() {
+    let (_temp, root) = root();
+    let file = root.join("notes.txt");
+    write(&file, "NOTES");
+    write(&root.join("app/token.env"), "TOKEN");
+    write(&root.join("app/main.rs"), "CODE");
+    let rules = vec![
+        format!("{}/missing/*.env", file.display()),
+        format!("{}/app/*.env", root.display()),
+    ];
+
+    let compiled = compile(&Boundary {
+        read: vec![root.clone()],
+        read_exclusions: rules.clone(),
+        ..Boundary::default()
+    });
+
+    assert!(grants_read(&compiled.grants, &file));
+    assert!(grants_read(&compiled.grants, &root.join("app/main.rs")));
+    assert!(!grants_read(&compiled.grants, &root.join("app/token.env")));
+    assert_eq!(
+        compiled.notices,
+        [Notice::ExclusionsHeldAtCompile { rules }]
+    );
+}
+
+/// A directory that leads round in a loop is not known to be empty, so the
+/// rule about it is refused and never taken for one that matches nothing.
+#[test]
+fn a_wildcard_read_exclusion_in_a_link_loop_refuses_the_boundary() {
+    let (_temp, root) = root();
+    write(&root.join("app/main.rs"), "CODE");
+    symlink("loop", root.join("loop")).expect("link to itself");
+
+    for directory in [root.join("loop"), root.join("loop/deeper")] {
+        let error = Boundary {
+            read: vec![root.clone()],
+            read_exclusions: vec![format!("{}/*.env", directory.display())],
+            ..Boundary::default()
+        }
+        .grants(Extra::default())
+        .expect_err("a directory in a loop must be refused");
+
+        assert!(
+            matches!(&error, Error::Unresolved { path, .. } if *path == directory),
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn a_read_root_at_or_beneath_a_read_exclusion_is_not_granted() {
     let (_temp, root) = root();
