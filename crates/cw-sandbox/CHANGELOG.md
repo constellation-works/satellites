@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `landlock::Boundary::grants` accepts a wildcard read exclusion whose directory would lie beneath
+  a regular file, such as `/app/notes.txt/cache/*.env`. Nothing can exist there, so the rule matches
+  nothing, as it already did for a directory that does not exist. It used to return
+  `Error::Unresolved` and refuse the boundary. A directory that cannot be resolved for another
+  reason, such as a link loop, is still refused.
+
 ## 0.1.0
 
 First release: path rules, the descriptor hand-off, Linux Landlock, Linux Bubblewrap, macOS
