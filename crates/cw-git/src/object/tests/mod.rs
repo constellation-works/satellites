@@ -7,7 +7,7 @@ use proptest::{prop_assert, prop_assert_eq, prop_oneof};
 
 use super::{batch_blobs, commit_id, listing, single_entry};
 use crate::property::check;
-use crate::{Entry, EntryKind, ObjectId};
+use crate::{Entry, EntryKind, Error, ObjectId};
 
 // The pieces of well-formed replies, so mixtures of them reach past the first
 // field of each parser.
@@ -136,10 +136,24 @@ fn a_listing_is_read_back_exactly() {
 
 #[test]
 fn a_single_entry_is_read_back_exactly() {
-    check(&record(), |(entry, meta)| {
-        let read = single_entry(&line(&meta, &entry.path), "path", "path");
+    check(&(record(), "[^\0]{1,24}"), |((mut entry, meta), path)| {
+        entry.path = path.clone().into_bytes();
+        let read = single_entry(&line(&meta, &entry.path), &path, &path);
         prop_assert!(
             matches!(&read, Ok(Some(read)) if *read == entry),
+            "{read:?}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_reply_naming_another_path_is_unreadable() {
+    check(&record(), |(mut entry, meta)| {
+        entry.path.push(b'x');
+        let read = single_entry(&line(&meta, &entry.path), "path", "path");
+        prop_assert!(
+            matches!(read, Err(Error::Unreadable { call: "ls-tree" })),
             "{read:?}"
         );
         Ok(())

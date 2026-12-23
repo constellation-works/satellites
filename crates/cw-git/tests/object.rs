@@ -382,7 +382,7 @@ fn entry_is_absent_or_refuses_a_directory() -> TestResult {
     }
     assert!(matches!(
         git.entry(&id, "../escape"),
-        Err(Error::Failed { .. })
+        Err(Error::NotFile { .. })
     ));
     Ok(())
 }
@@ -445,5 +445,62 @@ fn entries_keeps_the_one_mebibyte_default() -> TestResult {
         Err(Error::TooLarge { limit: 1_048_576 })
     ));
     assert_eq!(git.entries_limited(&id, "", 4 << 20)?.len(), 12_000);
+    Ok(())
+}
+
+#[test]
+fn a_path_no_tree_can_hold_is_refused_before_git_starts() -> TestResult {
+    let repo = fixture()?;
+    let id = head(&repo)?;
+    // With no Git to find, a call that started it would be `Unavailable`.
+    let empty = repo.root().join("empty");
+    fs::create_dir(&empty)?;
+    let git = Git::sealed(repo.root(), Some(empty.into_os_string()));
+    for path in [
+        ".",
+        "..",
+        "./docs",
+        "docs/.",
+        "docs/..",
+        "docs/../docs2",
+        "docs//a.md",
+        "/",
+        "/docs",
+    ] {
+        let entry = git.entry(&id, path);
+        assert!(
+            matches!(&entry, Err(Error::NotFile { path: named }) if named == path),
+            "{path}: {entry:?}"
+        );
+        let entries = git.entries(&id, path);
+        assert!(
+            matches!(&entries, Err(Error::NotDirectory { path: named }) if named == path),
+            "{path}: {entries:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn names_holding_dots_and_trailing_slashes_are_still_read() -> TestResult {
+    let repo = TestRepo::new()?;
+    fs::create_dir(repo.root().join("..."))?;
+    fs::write(repo.root().join(".../.hidden..md"), b"dots\n")?;
+    fs::write(repo.root().join("\u{e9}.md"), b"accent\n")?;
+    repo.commit_all("first")?;
+    let git = repo.sealed();
+    let id = head(&repo)?;
+    let entry = git
+        .entry(&id, ".../.hidden..md")?
+        .ok_or("expected a file")?;
+    assert_eq!(entry.path, b".../.hidden..md");
+    assert_eq!(git.entries(&id, "...//")?.len(), 1);
+    assert!(git.entry(&id, "\u{e9}.md")?.is_some());
+    // A decomposed spelling answers as Git does: it finds the composed name
+    // where Git composes path arguments, and nothing elsewhere.
+    let decomposed = git.entry(&id, "e\u{301}.md")?;
+    if let Some(found) = decomposed {
+        assert_eq!(found.path, "\u{e9}.md".as_bytes());
+    }
     Ok(())
 }

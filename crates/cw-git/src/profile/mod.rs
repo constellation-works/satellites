@@ -48,6 +48,7 @@ impl Profile {
                 Allow::names(["PATH"]).apply_from(command, vars);
                 command.envs([
                     ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_ATTR_NOSYSTEM", "1"),
                     ("GIT_CONFIG_GLOBAL", "/dev/null"),
                     ("GIT_NO_REPLACE_OBJECTS", "1"),
                     ("GIT_NO_LAZY_FETCH", "1"),
@@ -62,6 +63,8 @@ impl Profile {
                     "core.fsmonitor=false",
                     "-c",
                     "protocol.allow=never",
+                    "-c",
+                    "log.showSignature=false",
                 ]);
             }
             Self::Operator(vars) => {
