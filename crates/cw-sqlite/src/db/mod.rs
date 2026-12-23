@@ -109,10 +109,11 @@ impl Db {
     /// Open an owned, configured, migrated read-write connection.
     ///
     /// Enforces the same `cw-fs` inspection, `0600` creation when missing,
-    /// newer-version refusal, WAL switch, `synchronous = FULL`,
+    /// newer-version refusal at the open, WAL switch, `synchronous = FULL`,
     /// `foreign_keys = ON`, `PersistWal`, optional `secure_delete`, deadline
     /// busy handler and migrations as [`Db::write`], without starting a write
-    /// transaction.
+    /// transaction. [`Db::write`] also checks the version under its write lock;
+    /// a caller of this one does that itself, as [`Writer`] shows.
     ///
     /// Use [`Db::write`] for a single `IMMEDIATE` transaction. Use
     /// `open_writer` when a caller owns its own transaction scope (for
@@ -149,7 +150,9 @@ impl Db {
     /// committed pages into the main file and truncate `-wal` to zero bytes so
     /// deleted text no longer sits in older WAL frames.
     ///
-    /// Does not create a missing database.
+    /// Does not create a missing database. It opens a writer, so it also runs
+    /// the steps the database has not had, and an empty file gets the whole
+    /// schema.
     ///
     /// # Errors
     ///
@@ -161,8 +164,13 @@ impl Db {
     /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
-        let conn = open_existing_writer(&self.path, self.migrations, deadline, self.secure_delete)?;
-        checkpoint_truncate(&conn, &self.path, deadline)
+        let mut conn =
+            open_existing_writer(&self.path, self.migrations, deadline, self.secure_delete)?;
+        deadline
+            .without_waiting(&mut conn, |conn| {
+                checkpoint_truncate(conn, &self.path, deadline)
+            })
+            .map_err(|error| Error::sqlite("configure", &self.path, error))?
     }
 
     /// A new read-only connection. It writes no row, and blocks no writer,
@@ -199,8 +207,8 @@ impl Db {
     /// exist, so the main file alone cannot be trusted (`immutable=1` is not
     /// safe), and a strict read needs both `-wal` and `-shm` to exist and the
     /// `-shm` to be usable as it is. When either file is missing, or the
-    /// `-shm` needs recovery (the last connection that held it has closed,
-    /// say, and nothing can be rebuilt read-only), it fails with
+    /// `-shm` needs recovery (its content does not match the log, say, and
+    /// nothing can be rebuilt read-only), it fails with
     /// [`Error::WalUnavailable`], naming the database and the missing files,
     /// before it creates a file or reads a page. A later [`Db::read`] or
     /// [`Db::write`] of the same database creates or rebuilds the files, as
@@ -233,7 +241,10 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// [`Error::WalUnavailable`] as above; [`Error::Missing`] when the
+    /// [`Error::WalUnavailable`] as above, which takes about 10 seconds, outside
+    /// the lock wait, when the log and its index do not match: SQLite retries on
+    /// a schedule of its own, and an ordinary read or write repairs it;
+    /// [`Error::Missing`] when the
     /// database does not exist yet, or holds nothing yet;
     /// [`Error::Incompatible`] when a newer build migrated it;
     /// [`Error::File`] when a file is refused; [`Error::Corrupt`] or
@@ -255,7 +266,8 @@ impl Db {
     ///
     /// As for [`Db::read_strict`], plus [`Error::Locked`] on contention,
     /// [`Error::NotWal`] for a rollback journal and [`Error::Sqlite`] if
-    /// the image cannot be allocated. A nonempty WAL without an index
+    /// the image cannot be allocated, or this process may not write the main
+    /// file while a sidecar is missing. A nonempty WAL without an index
     /// returns [`Error::WalUnavailable`] rather than serving stale data.
     pub fn read_snapshot(&self) -> Result<Reader> {
         open_snapshot(&self.path, self.migrations, Deadline::after(self.lock_wait))
@@ -321,7 +333,8 @@ impl Db {
     }
 
     /// Run `PRAGMA quick_check` on a read-only connection, for a doctor
-    /// command.
+    /// command. It reads every table and does not compare an index with its
+    /// table; `PRAGMA integrity_check` through a [`Reader`] does.
     ///
     /// # Errors
     ///
@@ -388,8 +401,8 @@ impl Db {
     /// default: it costs a write per freed page, and only a project that
     /// promises to forget text needs it. Pair it with
     /// [`Db::checkpoint_truncate`] or [`Writer::checkpoint_truncate`] (or
-    /// [`Step::checkpoint_truncate_before`] during migrations) to physically
-    /// clear older pages from the persisted `-wal` file after commit.
+    /// [`Step::checkpoint_truncate_before`] during migrations) to remove
+    /// older pages from the persisted `-wal` file after commit.
     #[must_use]
     pub fn secure_delete(self, on: bool) -> Self {
         Self {

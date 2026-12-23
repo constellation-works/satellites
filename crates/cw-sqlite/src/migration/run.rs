@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::Step;
 use crate::connection::{
-    CheckpointAttempt, Deadline, get_pragma, set_pragma, try_checkpoint_truncate_once,
+    CheckpointAttempt, Deadline, set_pragma, try_checkpoint_truncate_once, user_version,
 };
 use crate::error::{Error, Result, ended_transaction};
 
@@ -25,7 +25,7 @@ fn supported(migrations: &[Step]) -> u32 {
 /// The database's `user_version`, refused as [`Error::Incompatible`] when it
 /// is past the end of `migrations`.
 pub(crate) fn refuse_newer(conn: &Connection, path: &Path, migrations: &[Step]) -> Result<u32> {
-    let found: u32 = get_pragma(conn, "user_version", None)
+    let found = user_version(conn)
         .map_err(|error| Error::sqlite("read the schema version of", path, error))?;
     refuse_past(path, found, migrations)
 }
@@ -61,7 +61,12 @@ pub(crate) fn run(
             return Ok(version);
         };
         if step.runs_checkpoint_truncate_before() {
-            match checkpoint_truncate_barrier(conn, path, migrations, version, deadline)? {
+            let barrier = deadline
+                .without_waiting(conn, |conn| {
+                    checkpoint_truncate_barrier(conn, path, migrations, version, deadline)
+                })
+                .map_err(|error| Error::sqlite("configure", path, error))?;
+            match barrier? {
                 Barrier::Completed => {}
                 Barrier::VersionChanged => continue,
             }
