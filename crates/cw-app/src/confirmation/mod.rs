@@ -85,6 +85,8 @@ pub enum ConfirmationError {
 /// with `expected` byte for byte. Only the terminating newline is removed.
 /// A caller that needs a prompt displays it separately.
 /// An overlong line is discarded through its newline before returning.
+/// This is written for Linux and macOS terminals: a Windows console's line
+/// ending is not removed, so the confirmation is refused there.
 ///
 /// # Errors
 ///

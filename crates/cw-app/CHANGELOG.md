@@ -1,0 +1,17 @@
+# Changelog
+
+## Unreleased
+
+### Changed
+
+- `AuditLog::read` keeps the started line's target when the outcome names none. An outcome whose
+  command differs from its start's, or whose status is unknown, is an `Error::Corrupt` line and
+  the start stays `Status::Unknown`.
+- A line in format 4 or older reads with no `euid`, and its claim from `actor`, whatever else
+  the line held.
+- An append of a line longer than 64 KiB, its line break included, is refused with
+  `Error::Encode`.
+- Terminal confirmation repeats a read that a signal interrupted while it discards an overlong
+  line.
+- Documentation: which fields are guarded, torn and partly written lines, growth and tampering,
+  error paths, exact variable names, empty admissions and test-only contexts.
