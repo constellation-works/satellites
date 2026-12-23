@@ -2,7 +2,7 @@
 title: cw-sandbox — Decisions
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-22
+updated_date: 2026-12-23
 status: Accepted
 feature: process-sandbox
 doc_role: decisions
@@ -108,7 +108,7 @@ Cost: a second adopter writes its own runtime table. That is the signal to revis
 
 ## One release per stage, proved before it is published
 
-**Status:** accepted by the operator 2026-12-19 · four releases, each after Orbit's draft switch is green against the candidate, and no Orbit switch before Orbit 1.0.0
+**Status:** accepted by the operator 2026-12-19 · amended 2026-12-23: one release, `0.1.0`, holds all four stages, and the Orbit switches land before Orbit 1.0.0
 **Paths:** orbit `deny.toml` (`[sources]`), orbit `Cargo.toml`
 **Principles:** CP-5 over CP-4: a published version cannot be recalled, so the proof comes first and costs a temporary git pin per stage.
 
@@ -134,6 +134,10 @@ Cost: the crate's first release and all four Orbit switches wait for Orbit 1.0.0
 On 2026-12-19 the operator set a further bar: no kit crate is released, tagged or published until the release-readiness work for the whole kit closes (ORB-39093), or he says otherwise. That work is an adversarial review of every crate, its comparison with the public equivalents, and the CI checks the kit lacks. The crate side of stages 3 and 4 continues, and each stage's security review counts toward it.
 
 Cost: the crate's first release now waits on that work as well as on Orbit 1.0.0, whichever is later.
+
+**Amended 2026-12-23.** The two conditions above no longer hold. The operator published `0.1.0` with all four stages, before Orbit 1.0.0 and before a draft switch had been proved against it. On 2026-12-23 he decided that the four switches land before Orbit 1.0.0. Their order, their gates and both reviews stay ([design, section 6.3](2_design.md#63-the-stages)).
+
+Cost: a surface Orbit turns out not to fit is corrected by a further release, the risk the proof before publishing was meant to avoid. Orbit's switch also comes under its first major release instead of after it.
 
 ## The glob grammar has two definitions, held equal by a test
 

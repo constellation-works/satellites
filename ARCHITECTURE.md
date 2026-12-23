@@ -112,6 +112,7 @@ call/
 error/
 object/
 profile/
+property.rs
 run/
 test_support/
 ```
@@ -120,6 +121,7 @@ test_support/
 - `error/` — typed Git failures, their shared error kinds, and the full object id value used in errors and object reads.
 - `object/` — typed readers for commits, trees and blob batches using full object ids.
 - `profile/` — the sealed and operator environments for Git children.
+- `property.rs` — the fixed-seed runner for the crate's own property tests.
 - `run/` — one repository's Git commands and their supervised replies.
 - `test_support/` — a temporary Git repository with isolated configuration for tests.
 

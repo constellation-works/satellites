@@ -9,6 +9,8 @@ mod call;
 mod error;
 mod object;
 mod profile;
+#[cfg(test)]
+mod property;
 mod run;
 #[cfg(feature = "test-support")]
 pub mod test_support;

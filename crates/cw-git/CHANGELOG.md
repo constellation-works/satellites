@@ -1,0 +1,18 @@
+# Changelog
+
+## Unreleased
+
+### Changed
+
+- `Git::entry` refuses a path with a `.` or `..` component, an empty component or a leading `/`
+  with `Error::NotFile`, and `Git::entries` and `Git::entries_limited` refuse such a directory with
+  `Error::NotDirectory`, before Git starts. Trailing slashes are read as before. Git rewrote some
+  of these spellings, so `Git::entry` answered a path such as `docs/../a` or `docs//a`: pass the
+  path as the tree holds it. A listing of an absent directory in such a spelling used to answer
+  empty and is now refused.
+- `Git::entry` returns `Error::Unreadable` when Git's reply names a different path from the one
+  asked for. On macOS a path outside ASCII is not compared, since Git may compose it.
+- The sealed profile sets `GIT_ATTR_NOSYSTEM=1`, so system attributes are not read, and pins
+  `log.showSignature=false`.
+- Documentation: a root or ceiling with a `..` component is not physically resolved, and
+  discovery is then not confined to it.
