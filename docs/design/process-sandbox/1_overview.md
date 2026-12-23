@@ -2,12 +2,12 @@
 title: cw-sandbox — Overview
 owner: claude
 created_date: 2026-12-04
-updated_date: 2026-12-19
+updated_date: 2026-12-23
 status: Accepted
 feature: process-sandbox
 doc_role: overview
 stage: building
-next: Review stage 4, Bubblewrap (ORB-38932); the Orbit switches wait for Orbit 1.0.0.
+next: Compare Orbit's sandbox code with the crate, then draft the first Orbit switch (ORB-38925).
 summary: A kit crate that takes over Orbit's generic process-sandbox code - Landlock, Bubblewrap, Seatbelt and the per-run broker socket - in four stages, each proved against Orbit's own sandbox gates before it is released.
 ---
 
@@ -60,7 +60,7 @@ The earlier task for this, ORB-18147, set the method the design keeps: port the 
 
 ## 4. Who takes it
 
-Orbit, stage by stage, and not before Orbit 1.0.0 is out. The crate itself is ported ahead of that, all four stages. It takes no `cw-*` crate today, so stage 1 is also its first kit dependency. No other tool is committed. The crate is written to be used without Orbit: it names no Orbit path, provider, task or policy type, and its README and example confine a child from a plain rule list.
+Orbit, stage by stage, before Orbit 1.0.0 ([design, section 6.3](2_design.md#63-the-stages)). The crate holds all four stages and is released as `0.1.0`; none of the four switches has landed. Orbit takes no `cw-*` crate today, so the first switch is also its first kit dependency. No other tool is committed. The crate is written to be used without Orbit: it names no Orbit path, provider, task or policy type, and its README and example confine a child from a plain rule list.
 
 ## Task References
 
