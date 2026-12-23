@@ -460,6 +460,9 @@ The broker's:
   read-only. The name does not: if it runs through a link in a writable directory, the
   child can point that link elsewhere. Write such a rule with the resolved path, or deny
   the directory that holds the link.
+- A wildcard does not go through a link. `!/data/*/cache` matches no `cache` behind a
+  link in `/data`; a deny for one is written with the path of the directory that holds
+  it.
 - `restore_scratch` binds the host's directory read-only, so the child reads what
   else that directory holds.
 - A file under `hide` cannot be opened at all, where one under `mask` reads empty.
