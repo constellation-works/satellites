@@ -14,7 +14,10 @@
 //!    also refuses the rename of what it denies.
 //!
 //! The three rule clauses are separate calls so that a caller's lines keep
-//! their place between them. SBPL takes the last clause that matches.
+//! their place between them. SBPL takes the last clause that matches, among
+//! those that name the operation alike: on macOS 27 a clause that names one
+//! operation wins over a general one such as `file-read*`, wherever each
+//! stands. [`Profile::raw`] says what a caller's line has to name.
 //!
 //! [`probe`] says whether a child can be confined here, and [`probe_once`]
 //! asks once and remembers. The trial is run, since finding the wrapper is

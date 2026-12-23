@@ -37,6 +37,11 @@ const RUNTIME: &str = "(subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\")
                        (subpath \"/System\") (subpath \"/Library/Apple\") \
                        (subpath \"/private/var/db/dyld\") (literal \"/dev/null\")";
 
+/// Shell functions that print `name=status` for one look at one path.
+const LOOKS: &str = "look() { /usr/bin/stat -f %z \"$2\" >/dev/null; echo \"$1=$?\"; }; \
+                     read_it() { cat \"$2\"; echo \"$1=$?\"; }; \
+                     list() { ls \"$2\"; echo \"$1=$?\"; }; ";
+
 /// What a confined shell script did: its exit status and both streams.
 struct Ran {
     status: Option<i32>,
@@ -1113,4 +1118,270 @@ fn a_profile_that_cannot_be_applied_runs_nothing() {
 
     assert_ne!(ran.status, Some(0), "{}", ran.stderr);
     assert!(!marker.exists(), "the program ran without its profile");
+}
+
+/// The two starts a profile has: the crate's deny-default one, with programs
+/// to run and `root` to read, and one that allows everything but writes.
+fn starts(root: &Path) -> [(&'static str, Profile); 2] {
+    let mut strict = Profile::deny_default();
+    strict.raw(&format!(
+        "(allow file-read* {RUNTIME} (subpath \"{}\"))\n(allow process-exec {RUNTIME})\n\
+         (allow file-write-data (literal \"/dev/null\"))\n",
+        escape(root.to_str().expect("a UTF-8 root"))
+    ));
+    [("deny default", strict), ("open", open_but_read_only())]
+}
+
+#[test]
+fn a_masked_path_can_be_neither_read_nor_looked_at() {
+    if !seatbelt_or_skip("a_masked_path_can_be_neither_read_nor_looked_at") {
+        return;
+    }
+    let (_dir, root) = root();
+    fs::create_dir(root.join("tree")).expect("the masked tree");
+    fs::write(root.join("tree/a"), b"hidden\n").expect("a file in it");
+    fs::write(root.join("token"), b"hidden\n").expect("the masked file");
+    fs::write(root.join("shown"), b"shown\n").expect("a file beside them");
+    for (start, mut profile) in starts(&root) {
+        profile.mask_subpaths(&[root.join("tree")]).expect("a mask");
+        profile.mask_files(&[root.join("token")]).expect("a mask");
+        let ran = run(
+            &profile,
+            &format!(
+                "{LOOKS} cd {}; look tree tree; look in_tree tree/a; read_it read_tree tree/a; \
+                 look file token; read_it read_file token; look beside shown; \
+                 read_it read_beside shown",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            [
+                "tree=1",
+                "in_tree=1",
+                "read_tree=1",
+                "file=1",
+                "read_file=1",
+                "beside=0",
+                "read_beside=0"
+            ],
+            "{start}: {}",
+            ran.stderr
+        );
+    }
+}
+
+#[test]
+fn a_read_denied_path_can_be_neither_read_nor_looked_at() {
+    if !seatbelt_or_skip("a_read_denied_path_can_be_neither_read_nor_looked_at") {
+        return;
+    }
+    let (_dir, root) = root();
+    fs::create_dir(root.join("tree")).expect("the denied tree");
+    fs::write(root.join("tree/a"), b"hidden\n").expect("a file in it");
+    fs::write(root.join("exact"), b"hidden\n").expect("the denied file");
+    fs::write(root.join("one.env"), b"hidden\n").expect("a file a glob denies");
+    fs::write(root.join("shown"), b"shown\n").expect("a file beside them");
+    let read = rules(&[
+        format!("!{}/exact", root.display()),
+        format!("!{}/tree/**", root.display()),
+        format!("!{}/*.env", root.display()),
+    ]);
+    for (start, mut profile) in starts(&root) {
+        profile.read_denies(&read).expect("read denies");
+        let ran = run(
+            &profile,
+            &format!(
+                "{LOOKS} cd {}; look exact exact; read_it read_exact exact; look tree tree; \
+                 look in_tree tree/a; read_it read_tree tree/a; look glob one.env; \
+                 read_it read_glob one.env; look beside shown; read_it read_beside shown",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            [
+                "exact=1",
+                "read_exact=1",
+                "tree=1",
+                "in_tree=1",
+                "read_tree=1",
+                "glob=1",
+                "read_glob=1",
+                "beside=0",
+                "read_beside=0"
+            ],
+            "{start}: {}",
+            ran.stderr
+        );
+    }
+}
+
+/// A read deny placed after a caller's re-allow outranks it, also when the
+/// re-allow names the operation.
+#[test]
+fn a_read_deny_outranks_an_earlier_reallow_that_names_the_metadata() {
+    if !seatbelt_or_skip("a_read_deny_outranks_an_earlier_reallow_that_names_the_metadata") {
+        return;
+    }
+    let (_dir, root) = root();
+    fs::write(root.join("exact"), b"hidden\n").expect("the denied file");
+    let read = rules(&[format!("!{}/exact", root.display())]);
+    for (start, mut profile) in starts(&root) {
+        profile.raw(&format!(
+            "(allow file-read* file-read-metadata (literal \"{}/exact\"))\n",
+            root.display()
+        ));
+        profile.read_denies(&read).expect("read denies");
+        let ran = run(
+            &profile,
+            &format!(
+                "{LOOKS} cd {}; look exact exact; read_it read_exact exact",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            ["exact=1", "read_exact=1"],
+            "{start}: {}",
+            ran.stderr
+        );
+    }
+}
+
+/// A caller's re-allow placed after a read deny opens what it names again:
+/// both the general operation and the metadata.
+#[test]
+fn a_reallow_after_a_read_deny_that_names_the_metadata_opens_the_path_again() {
+    if !seatbelt_or_skip("a_reallow_after_a_read_deny_that_names_the_metadata_opens_the_path_again")
+    {
+        return;
+    }
+    let (_dir, root) = root();
+    fs::create_dir(root.join("tree")).expect("the denied tree");
+    fs::write(root.join("tree/open"), b"shown\n").expect("the file opened again");
+    fs::write(root.join("tree/shut"), b"hidden\n").expect("the file beside it");
+    let read = rules(&[format!("!{}/tree/**", root.display())]);
+    for (start, mut profile) in starts(&root) {
+        profile.read_denies(&read).expect("read denies");
+        profile.raw(&format!(
+            "(allow file-read* file-read-metadata (literal \"{}/tree/open\"))\n",
+            root.display()
+        ));
+        let ran = run(
+            &profile,
+            &format!(
+                "{LOOKS} cd {}; look open tree/open; read_it read_open tree/open; \
+                 look shut tree/shut; read_it read_shut tree/shut",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            ["open=0", "read_open=0", "shut=1", "read_shut=1"],
+            "{start}: {}",
+            ran.stderr
+        );
+    }
+}
+
+/// The same for removing: a read deny also denies `file-write-unlink`, so a
+/// re-allow placed after it names that operation, beside the metadata that a
+/// tool looks at first.
+#[test]
+fn a_write_reallow_after_a_read_deny_that_names_the_unlink_can_remove() {
+    if !seatbelt_or_skip("a_write_reallow_after_a_read_deny_that_names_the_unlink_can_remove") {
+        return;
+    }
+    let (_dir, root) = root();
+    fs::create_dir(root.join("tree")).expect("the denied tree");
+    let read = rules(&[format!("!{}/tree/**", root.display())]);
+    for (start, mut profile) in starts(&root) {
+        fs::write(root.join("tree/open"), b"ours\n").expect("the file opened again");
+        fs::write(root.join("tree/shut"), b"ours\n").expect("the file beside it");
+        profile.read_denies(&read).expect("read denies");
+        profile.raw(&format!(
+            "(allow file-read* file-read-metadata file-write* file-write-unlink \
+             (literal \"{}/tree/open\"))\n",
+            root.display()
+        ));
+        let ran = run(
+            &profile,
+            &format!(
+                "cd {}; unlink tree/open; echo open=$?; unlink tree/shut; echo shut=$?",
+                quoted(&root)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            ["open=0", "shut=1"],
+            "{start}: {}",
+            ran.stderr
+        );
+        assert!(!root.join("tree/open").exists() && root.join("tree/shut").exists());
+    }
+}
+
+/// What a read boundary re-allows can be resolved, looked at and read; a
+/// directory on the way to it can be looked at and not listed; what is
+/// beside it can be neither read nor looked at.
+#[test]
+fn a_read_boundary_hides_everything_beside_what_it_opens() {
+    if !seatbelt_or_skip("a_read_boundary_hides_everything_beside_what_it_opens") {
+        return;
+    }
+    let (_dir, root) = root();
+    let state = root.join("state");
+    fs::create_dir_all(state.join("plugins/mine/deep")).expect("the readable tree");
+    fs::create_dir_all(state.join("plugins/theirs")).expect("its sibling");
+    fs::create_dir_all(state.join("sessions")).expect("a directory of files");
+    fs::write(state.join("plugins/mine/deep/data"), b"mine\n").expect("readable");
+    fs::write(state.join("plugins/theirs/data"), b"hidden\n").expect("denied");
+    fs::write(state.join("sessions/one"), b"one\n").expect("readable");
+    fs::write(state.join("sessions/two"), b"hidden\n").expect("denied");
+    for (start, mut profile) in starts(&root) {
+        profile
+            .read_boundary(ReadBoundary {
+                denied_subpaths: std::slice::from_ref(&state),
+                readable_subpaths: &[state.join("plugins/mine")],
+                readable_files: &[state.join("sessions/one")],
+            })
+            .expect("a read boundary");
+        let ran = run(
+            &profile,
+            &format!(
+                "{LOOKS} s={}; look tree \"$s/plugins/mine\"; list list_tree \"$s/plugins/mine\"; \
+                 look in_tree \"$s/plugins/mine/deep/data\"; \
+                 read_it read_tree \"$s/plugins/mine/deep/data\"; \
+                 /bin/realpath \"$s/plugins/mine/deep/data\" >/dev/null; echo resolve=$?; \
+                 look file \"$s/sessions/one\"; read_it read_file \"$s/sessions/one\"; \
+                 look on_the_way \"$s/sessions\"; list list_on_the_way \"$s/sessions\"; \
+                 look sibling_tree \"$s/plugins/theirs\"; \
+                 look in_sibling \"$s/plugins/theirs/data\"; \
+                 look sibling_file \"$s/sessions/two\"; \
+                 read_it read_sibling \"$s/sessions/two\"",
+                quoted(&state)
+            ),
+        );
+        assert_eq!(
+            results(&ran),
+            [
+                "tree=0",
+                "list_tree=0",
+                "in_tree=0",
+                "read_tree=0",
+                "resolve=0",
+                "file=0",
+                "read_file=0",
+                "on_the_way=0",
+                "list_on_the_way=1",
+                "sibling_tree=1",
+                "in_sibling=1",
+                "sibling_file=1",
+                "read_sibling=1"
+            ],
+            "{start}: {}",
+            ran.stderr
+        );
+    }
 }

@@ -8,6 +8,8 @@ On macOS a child is confined by a profile: SBPL text that `/usr/bin/sandbox-exec
 
 SBPL decides an operation by the last clause that matches it. The order of the clauses is therefore the policy, and the module's first duty is to keep it.
 
+That holds between clauses that name the operation alike. On macOS 27 a clause that names one operation (`file-read-metadata`) wins over a general one (`file-read*`), wherever each stands; on earlier versions the last one won. The crate writes its clauses so that both rules give the same answer: every read deny and every read re-allow names `file-read-metadata` beside `file-read*`, because `deny_default` allows that operation by name. A caller's own line has to do the same; `Profile::raw` says how. On macOS 27 a clause without a filter also gives way to every clause with one, wherever each stands, so `(deny network*)` does not take back a caller's filtered network grant.
+
 ## 2. The boundary
 
 The [module map, sections 4 and 5](module-map.md#4-seatbelt-cratesorbit-execsrcmacos_sandbox-stage-3) give each file its verdict. In short:
@@ -43,7 +45,7 @@ impl Profile {
     pub fn write_rules(&mut self, modify: &[String], scope: Option<&WriteScope<'_>>) -> Result<(), Error>;
     /// A write deny on each writable entry above a denied path. Returns the directories it could not list.
     pub fn pin_denied_ancestors(&mut self, read: &[String], modify: &[String], scratch_roots: &[PathBuf]) -> Result<Vec<PathBuf>, Error>;
-    /// One `file-read*` deny per `!` rule, in order.
+    /// One deny of `file-read*` and `file-read-metadata` per `!` rule, in order.
     pub fn read_denies(&mut self, read: &[String]) -> Result<(), Error>;
     /// A caller that wants nothing added does not call it.
     pub fn network(&mut self, network: Network);
@@ -77,7 +79,7 @@ Each is ported from Orbit unless section 6 says otherwise, and each is a line in
 
 1. **One wrapper.** `sandbox-exec` is `/usr/bin/sandbox-exec` (`spawn.rs:6`). It must be an executable regular file, and it is looked up when the command is built, not only at the probe. `PATH` is never read and a caller cannot add a candidate.
 2. **Physical, escaped paths.** A rule's literal part, above its first wildcard, and every path argument is resolved through its links before it is written, because the kernel compares physical paths. A `"` and a `\` are escaped (`sbpl_filter.rs:6`). The wildcard part of a rule goes into a regex with every regex metacharacter escaped and each ASCII letter as a two-letter class, since macOS resolves names without regard to case and `sandbox-exec` rejects `(?i)`.
-3. **The caller's order.** Each call appends where the profile ends. The three rule clauses are separate calls so that a caller's lines sit between them, and a read deny placed after a caller's re-allow denies (`compile.rs:326–355`).
+3. **The caller's order.** Each call appends where the profile ends. The three rule clauses are separate calls so that a caller's lines sit between them, and a read deny outranks the general allows before it, a caller's re-allow included (`compile.rs:326–355`).
 4. **A scoped write rule keeps its place.** A rule listed in the scope is written as given, and only if its literal part is its own physical path and lies under the scope's root (`sbpl_filter.rs:23–34`). A rule the scope does not list is resolved and granted where it physically is.
 5. **What holds a denied path is pinned.** Each existing writable entry above a path that a read or a write rule denies gets `(deny file-write* (literal ...))`. Writable means under a positive write rule, or strictly under a scratch root. For a glob deny, each existing match is found by one walk per search root that follows no link, and the writable directories between the match and the glob's anchor are pinned (`compile.rs:508–610`). The masks and the read boundary pin every existing directory above their paths.
 6. **A read-denied path stays where its deny is.** Each read deny is written with `(deny file-write-unlink ...)` on the same filter. A read-denied entry cannot be renamed, an entry inside a read-denied directory cannot be moved out of it, and the directory cannot be swapped with another, so none of it can be read under a new name. The read boundary's denied trees are held the same way, with each readable tree it re-allows left out of the deny, since that tree is readable under any name and its owner deletes and replaces files in it. New in the crate: see section 6.
@@ -87,7 +89,7 @@ Each is ported from Orbit unless section 6 says otherwise, and each is a line in
 
 ## 5. What it does not promise
 
-- **`raw` is unread.** A caller's line can allow anything, and one placed after a deny outranks it.
+- **`raw` is unread.** A caller's line can allow anything, and one placed after a deny outranks it. On macOS 27 one that names a single operation the crate's denies do not name (`file-read-data`, `file-write-data`) outranks a later deny too, a mask included, and a network grant with a filter outranks the network clause.
 - **A read-denied entry cannot be removed.** Seatbelt has one operation, `file-write-unlink`, for removing a name and renaming it. Guarantee 6 denies it, so a confined process can write a read-denied file but not delete it, nor replace it by renaming another file onto it. The same holds for everything beneath a tree the read boundary denies, a re-allowed file included, and not for a re-allowed tree.
 - **No pin for a later name.** A glob deny denies a name created after the profile was written; the directories above that name are not pinned. A match inside a directory that could not be listed is not pinned, and the directory is returned.
 - **No wildcard character in a rule's name.** `*` and `?` are always wildcards in a rule. The masks take paths and write such a name as itself.

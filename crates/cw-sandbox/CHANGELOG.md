@@ -41,6 +41,10 @@
 
 ### Security
 
+- Each Seatbelt read deny, mask and read boundary names `file-read-metadata` beside `file-read*`, and
+  so do the paths a read boundary opens again. On macOS 27 a clause that names one operation wins
+  over a general one wherever each stands. A caller's own re-allow after one of these, added with
+  `Profile::raw`, has to name both: `(allow file-read* file-read-metadata ...)`.
 - `bwrap::Plan::rules` refuses, or lists, a deny for an absent path or with a wildcard also when a
   name on the path's way is looked up in a writable directory, wherever that name leads. An example
   is `!/work/link/cache` where `/work` is writable and `link` leads outside it. It used to accept

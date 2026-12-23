@@ -11,6 +11,14 @@ use super::probe::wrapper;
 use crate::error::Result;
 use crate::rule::WriteScope;
 
+/// Every read, for a clause that denies one or allows one again.
+///
+/// `file-read*` holds `file-read-metadata`, but macOS 27 lets a clause that
+/// names one operation win over a general one, wherever each stands, and
+/// [`Profile::deny_default`] allows the metadata of every path by name. With
+/// both here the last clause decides, on macOS 27 and before.
+const READ: &str = "file-read* file-read-metadata";
+
 /// What a confined process may reach over the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
@@ -38,7 +46,9 @@ pub struct ReadBoundary<'a> {
 /// A Seatbelt profile being written.
 ///
 /// SBPL decides an operation by the last clause that matches it, so the
-/// order of the calls is the policy. Each method appends its clauses where
+/// order of the calls is the policy. On macOS 27 that holds only between
+/// clauses that name the operation alike ([`Self::raw`] has the rule, and
+/// what it asks of a caller's line). Each method appends its clauses where
 /// the profile now ends and nothing is reordered: a caller's own text,
 /// added with [`Self::raw`], keeps its place between them.
 ///
@@ -146,6 +156,20 @@ impl Profile {
     /// Append `text` as it is. A line the caller writes is the caller's:
     /// the crate neither checks nor escapes it. SBPL takes the last clause
     /// that matches, so a line written here can undo an earlier deny.
+    ///
+    /// On macOS 27 a clause that names one operation wins over a general one
+    /// such as `file-read*`, wherever each stands. A line that is to mean the
+    /// same there and before names each operation it is about:
+    ///
+    /// - A re-allow after [`Self::read_denies`], [`Self::read_boundary`] or a
+    ///   mask, which deny `file-read-metadata` by name:
+    ///   `(allow file-read* file-read-metadata ...)`. After the first two, one
+    ///   that must also remove or rename: `(allow file-write*
+    ///   file-write-unlink ...)`.
+    /// - A file grant that a later clause of the crate is to take back uses
+    ///   the general form. One that names another operation, `file-read-data`
+    ///   or `file-write-data` for instance, keeps it open. On macOS 27 a
+    ///   network grant with a filter is not taken back ([`Self::network`]).
     pub fn raw(&mut self, text: &str) {
         self.text.push_str(text);
     }
@@ -225,7 +249,8 @@ impl Profile {
     }
 
     /// Append, for each rule of `read` with a leading `!` and in order, a
-    /// `file-read*` deny and a `file-write-unlink` deny on the same paths.
+    /// deny of `file-read*` and `file-read-metadata` and a deny of
+    /// `file-write-unlink` on the same paths.
     /// Rules without a `!` are not written: what may be read is the
     /// profile's start and the caller's own clauses.
     ///
@@ -237,7 +262,9 @@ impl Profile {
     /// contents can still be written where a write rule allows, and new
     /// entries created inside a denied directory.
     ///
-    /// Placed after a caller's re-allow, these denies outrank it.
+    /// Placed after a caller's re-allow, these denies outrank it, also when
+    /// it names `file-read-metadata`. One placed after them has to name that
+    /// operation ([`Self::raw`]).
     ///
     /// # Errors
     ///
@@ -249,17 +276,25 @@ impl Profile {
         for denied in read.iter().filter_map(|rule| rule.strip_prefix('!')) {
             let filter = deny_filter(denied)?;
             clauses.push_str(&format!(
-                "(deny file-read* {filter})\n(deny file-write-unlink {filter})\n"
+                "(deny {READ} {filter})\n(deny file-write-unlink {filter})\n"
             ));
         }
         self.text.push_str(&clauses);
         Ok(())
     }
 
-    /// Append the network clause.
+    /// Append the network clause. Call it once.
     ///
     /// A caller that wants nothing added, leaving the network to what the
     /// profile already allows, does not call this.
+    ///
+    /// The network deny has no filter, and on macOS 27 a clause without one
+    /// gives way to every clause with one, wherever each stands. A grant of
+    /// the caller's with a filter, such as `(allow network-outbound (remote
+    /// ip "localhost:80"))`, therefore stays open after [`Network::None`]
+    /// and [`Network::Loopback`] too: write none that this call is to take
+    /// back. The allows of [`Network::Loopback`] have filters as well, so a
+    /// later call with [`Network::None`] does not take them back there.
     ///
     /// [`Network::Loopback`] denies the network and re-allows loopback
     /// addresses and Unix sockets. Every `(deny network-outbound ...)`
@@ -297,8 +332,10 @@ impl Profile {
     }
 
     /// Deny every read, every write and every outbound Unix-socket
-    /// connection beneath each of `subpaths`. Placed last, the denial is
-    /// final: no earlier grant reaches back into these trees. Each
+    /// connection beneath each of `subpaths`. Placed last, no earlier grant
+    /// in the general form or of `file-read-metadata` reaches back into
+    /// these trees; on macOS 27 one that names another operation does
+    /// ([`Self::raw`]). Each
     /// directory that exists above one gets a write deny on itself alone,
     /// so the tree stays where its mask is.
     ///
@@ -316,7 +353,7 @@ impl Profile {
         for path in &masked {
             let path = escape(path);
             clauses.push_str(&format!(
-                "(deny file-read* file-write* (subpath \"{path}\"))\n\
+                "(deny {READ} file-write* (subpath \"{path}\"))\n\
                  (deny network-outbound (remote unix-socket (subpath \"{path}\")))\n"
             ));
         }
@@ -326,8 +363,8 @@ impl Profile {
 
     /// Deny every read and write of exactly each of `files`. A file that
     /// does not exist yet is denied all the same, so one created during the
-    /// run stays hidden. The directories above it are held as for
-    /// [`Self::mask_subpaths`].
+    /// run stays hidden. Which earlier grants it outranks, and how the
+    /// directories above it are held, is as for [`Self::mask_subpaths`].
     ///
     /// # Errors
     ///
@@ -340,7 +377,7 @@ impl Profile {
         let mut clauses = holder_pins(&masked)?;
         for path in &masked {
             clauses.push_str(&format!(
-                "(deny file-read* file-write* (literal \"{}\"))\n",
+                "(deny {READ} file-write* (literal \"{}\"))\n",
                 escape(path)
             ));
         }
@@ -392,7 +429,7 @@ impl Profile {
                 format!("(require-all {filter}{kept})")
             };
             clauses.push_str(&format!(
-                "(deny file-read* {filter})\n(deny file-write-unlink {held})\n"
+                "(deny {READ} {filter})\n(deny file-write-unlink {held})\n"
             ));
         }
         let mut metadata_ancestors = BTreeSet::new();
@@ -415,16 +452,10 @@ impl Profile {
             ));
         }
         for path in &trees {
-            clauses.push_str(&format!(
-                "(allow file-read* (subpath \"{}\"))\n",
-                escape(path)
-            ));
+            clauses.push_str(&format!("(allow {READ} (subpath \"{}\"))\n", escape(path)));
         }
         for path in &leaves {
-            clauses.push_str(&format!(
-                "(allow file-read* (literal \"{}\"))\n",
-                escape(path)
-            ));
+            clauses.push_str(&format!("(allow {READ} (literal \"{}\"))\n", escape(path)));
         }
         self.text.push_str(&clauses);
         Ok(())
