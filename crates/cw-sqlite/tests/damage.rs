@@ -439,6 +439,33 @@ fn a_log_beside_a_database_that_lost_its_pages_is_kept_and_the_store_is_corrupt(
 }
 
 #[test]
+fn a_write_starts_over_where_only_the_database_file_was_deleted() -> TestResult {
+    let mut files = start_files(&Start::Logged)?;
+    files[0] = None;
+    for call in CALLS {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("store.db");
+        write_files(&path, &files)?;
+        let db = db_at(&path);
+        let result = call.run(&db);
+        if matches!(call, Call::Write | Call::OpenWriter) {
+            result?;
+            db.check()?;
+            let items: i64 = db
+                .read()?
+                .query_row("SELECT count(*) FROM item", [], |row| row.get(0))?;
+            assert_eq!(items, 1, "{call:?} kept rows of the old log");
+            continue;
+        }
+        let missing = matches!(result, Err(Error::Missing { .. }));
+        let nothing_newer = call == Call::Preflight && result.is_ok();
+        assert!(missing || nothing_newer, "{call:?}: {result:?}");
+        assert!(files == files_at(&path)?, "{call:?} changed a file");
+    }
+    Ok(())
+}
+
+#[test]
 fn an_empty_file_with_no_log_is_a_store_nothing_was_written_to() -> TestResult {
     let dir = TempDir::new()?;
     let path = dir.path().join("store.db");

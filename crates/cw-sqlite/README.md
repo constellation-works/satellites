@@ -53,6 +53,9 @@ timestamps, JSON in text columns with a `json_valid` check.
   does it and goes on.
 - **A log with content beside an empty database file** is `Error::Corrupt` for every call, and
   nothing is changed. Restore the file, or delete all its files to start over.
+- **A log with content and no database file** is a database that was deleted: a read answers
+  `Error::Missing`, and the next `Db::write` or `Db::open_writer` creates a new database and drops
+  the old log with what was in it.
 - **A log that does not match its index** makes `read_strict` and `read_snapshot` answer
   `Error::WalUnavailable` after about 10 seconds: SQLite retries on a schedule of its own, outside
   the lock wait. An ordinary read or write repairs it.
