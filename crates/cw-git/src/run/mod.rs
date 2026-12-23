@@ -20,8 +20,9 @@ const STDERR_CAP: usize = 64 << 10;
 /// A repository root and the policy for running Git there.
 ///
 /// Pass an absolute, physically resolved root. A custom ceiling must be a
-/// physically resolved ancestor. Git uses a colon-separated ceiling list,
-/// so the ceiling cannot contain a colon.
+/// physically resolved ancestor. A root or ceiling with a `..` component is
+/// not physically resolved, and discovery is then not confined to it. Git
+/// uses a colon-separated ceiling list, so the ceiling cannot contain a colon.
 #[must_use]
 pub struct Git {
     root: PathBuf,
@@ -177,7 +178,9 @@ impl Git {
     }
 
     /// Stop discovery before Git checks this ancestor. The default is the
-    /// root's parent, which confines discovery to the root.
+    /// root's parent, which confines discovery to a physically resolved root.
+    /// With a `..` component in the root or the ceiling, discovery is not
+    /// confined.
     pub fn ceiling(mut self, dir: impl Into<PathBuf>) -> Self {
         self.ceiling = Some(dir.into());
         self
