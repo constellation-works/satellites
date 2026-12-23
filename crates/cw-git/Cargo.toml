@@ -22,6 +22,7 @@ thiserror.workspace = true
 [dev-dependencies]
 cw-git = { path = ".", features = ["test-support"] }
 libc.workspace = true
+proptest.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
 

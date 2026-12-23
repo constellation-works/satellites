@@ -1,5 +1,8 @@
 //! One repository's Git commands and their supervised replies.
 
+#[cfg(test)]
+mod tests;
+
 use cw_supervise::{Cap, Captured, End, Run};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
