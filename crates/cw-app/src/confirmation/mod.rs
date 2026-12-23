@@ -1,6 +1,9 @@
 //! One-use confirmation from the process's terminal input.
 
-use std::io::{self, BufRead as _, IsTerminal as _, Read as _};
+#[cfg(test)]
+mod tests;
+
+use std::io::{self, BufRead, IsTerminal as _, Read as _};
 
 const MAX_TEXT_BYTES: u16 = 256;
 
@@ -110,15 +113,7 @@ pub fn read_terminal_confirmation(
     let text = line.strip_suffix(b"\n");
     if text.unwrap_or(&line).len() > max_bytes {
         if text.is_none() {
-            loop {
-                let buffer = input.fill_buf().map_err(ConfirmationError::Read)?;
-                let end = buffer.iter().position(|&byte| byte == b'\n');
-                let consumed = end.map_or(buffer.len(), |index| index + 1);
-                input.consume(consumed);
-                if end.is_some() || consumed == 0 {
-                    break;
-                }
-            }
+            discard_line(&mut input).map_err(ConfirmationError::Read)?;
         }
         return Err(ConfirmationError::TooLong);
     }
@@ -129,4 +124,22 @@ pub fn read_terminal_confirmation(
     Ok(TerminalConfirmation {
         text: expected.into(),
     })
+}
+
+/// Consume `input` through its next line break, or to its end. A read that a
+/// signal interrupted is repeated.
+fn discard_line(input: &mut impl BufRead) -> io::Result<()> {
+    loop {
+        let buffer = match input.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let end = buffer.iter().position(|&byte| byte == b'\n');
+        let consumed = end.map_or(buffer.len(), |index| index + 1);
+        input.consume(consumed);
+        if end.is_some() || consumed == 0 {
+            return Ok(());
+        }
+    }
 }

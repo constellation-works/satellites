@@ -87,6 +87,104 @@ fn a_started_line_keeps_its_target_and_the_outcome_line_replaces_the_record() ->
     Ok(())
 }
 
+#[test]
+fn an_outcome_keeps_its_starts_target_and_an_unlike_outcome_is_corrupt() -> TestResult {
+    let scratch = private_tempdir()?;
+    let root = scratch.path().join("data");
+    cw_fs::create_private_dir(&root)?;
+    let log = AuditLog::new(&root);
+    let line = |phase: &str, id: &str, command: &str, status: &str, target: Option<&str>| {
+        serde_json::json!({
+            "format": 6, "phase": phase, "id": id, "at": "2026-01-01T00:00:00Z",
+            "surface": "cli", "self_reported_actor": null, "euid": null,
+            "command": command, "status": status, "target": target,
+            "instruction_session": null, "instruction_message": null,
+            "error_code": null, "duration_ms": 1,
+        })
+        .to_string()
+    };
+    let lines = [
+        line("started", "a", "note touch", "unknown", Some("n-1")),
+        line("outcome", "a", "note touch", "success", None),
+        line("started", "b", "note touch", "unknown", Some("n-2")),
+        line("outcome", "b", "note remove", "success", None),
+        line("started", "c", "note touch", "unknown", Some("n-3")),
+        line("outcome", "c", "note touch", "unknown", None),
+    ];
+    cw_fs::append(&log.path(), format!("{}\n", lines.join("\n")).as_bytes())?;
+
+    let read = log.read(Cap::bytes(1 << 16))?;
+    let [
+        Ok(kept),
+        Ok(unlike),
+        Err(other_command),
+        Ok(unfinished),
+        Err(no_result),
+    ] = read.as_slice()
+    else {
+        return Err(format!("three records and two line errors expected, got {read:?}").into());
+    };
+    assert_eq!(kept.status, Status::Success);
+    assert_eq!(kept.target.as_deref(), Some("n-1"));
+    for (start, target) in [(unlike, "n-2"), (unfinished, "n-3")] {
+        assert_eq!(start.status, Status::Unknown);
+        assert_eq!(start.target.as_deref(), Some(target));
+    }
+    assert!(matches!(other_command, Error::Corrupt { line: 4, .. }));
+    assert!(matches!(no_result, Error::Corrupt { line: 6, .. }));
+    Ok(())
+}
+
+#[test]
+fn a_line_before_format_5_names_no_euid_and_only_its_actor() -> TestResult {
+    let scratch = private_tempdir()?;
+    let root = scratch.path().join("data");
+    cw_fs::create_private_dir(&root)?;
+    let log = AuditLog::new(&root);
+    let line = serde_json::json!({
+        "format": 4, "phase": "standalone", "at": "2026-01-01T00:00:00Z", "surface": "cli",
+        "actor": "u", "self_reported_actor": "other", "euid": 0, "command": "note add",
+        "status": "success", "target": null, "error_code": null, "duration_ms": 1,
+    });
+    cw_fs::append(&log.path(), format!("{line}\n").as_bytes())?;
+
+    let read = log.read(Cap::bytes(1 << 16))?;
+    let [Ok(record)] = read.as_slice() else {
+        return Err(format!("one readable line expected, got {read:?}").into());
+    };
+    assert_eq!(record.self_reported_actor.as_deref(), Some("u"));
+    assert_eq!(record.euid, None);
+    Ok(())
+}
+
+#[test]
+fn a_line_too_long_for_the_tail_is_refused_and_appends_go_on() -> TestResult {
+    const LIMIT: usize = 64 * 1024;
+    let (_scratch, log, mut record) = seeded_log()?;
+    let wait = std::time::Duration::from_secs(5);
+    let length = || cw_fs::read(&log.path(), Cap::bytes(1 << 20)).map(|bytes| bytes.len());
+
+    record.command = String::new();
+    let before = length()?;
+    log.append(&record, wait)?;
+    let empty = length()? - before;
+
+    record.command = "x".repeat(LIMIT - empty + 1);
+    let before = length()?;
+    assert!(matches!(log.append(&record, wait), Err(Error::Encode(_))));
+    assert_eq!(length()?, before);
+
+    record.command = "x".repeat(LIMIT - empty);
+    log.append(&record, wait)?;
+    assert_eq!(length()? - before, LIMIT);
+    record.command = "note add".to_owned();
+    log.append(&record, wait)?;
+    let read = log.read(Cap::bytes(1 << 20))?;
+    assert_eq!(read.len(), 4);
+    assert!(read.iter().all(Result::is_ok));
+    Ok(())
+}
+
 /// The effective user ID of a file, read from the file system rather than
 /// from the process: the cross-check on the host's `euid`.
 #[cfg(unix)]
