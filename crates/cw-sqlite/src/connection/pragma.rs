@@ -6,8 +6,23 @@
 //! never a caller's text.
 
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 use rusqlite::types::FromSql;
 use std::fmt::Display;
+
+/// Take the file for suspect, as SQLite advises for one another program could
+/// have written. Every connection does this before its first SQL.
+///
+/// - Defensive: SQL cannot damage the file, by `writable_schema`, by turning
+///   the journal off, or by writing a virtual table's own tables.
+/// - No trusted schema: a view, trigger, constraint or index of the file runs no
+///   function or virtual table that is not marked harmless.
+/// - Cell sizes are checked as a page is read, so damage shows there.
+pub(crate) fn suspect_file(conn: &Connection) -> rusqlite::Result<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    set(conn, "cell_size_check", "ON")
+}
 
 /// `PRAGMA name = value`, stepping through any row it returns.
 pub(crate) fn set(conn: &Connection, name: &str, value: impl Display) -> rusqlite::Result<()> {
@@ -15,6 +30,13 @@ pub(crate) fn set(conn: &Connection, name: &str, value: impl Display) -> rusqlit
     let mut rows = statement.query([])?;
     while rows.next()?.is_some() {}
     Ok(())
+}
+
+/// The schema version, `PRAGMA user_version`. SQLite reads the four bytes as a
+/// signed number; they are taken as they are, so a value past `i32::MAX` is a
+/// very new version, not an unreadable one.
+pub(crate) fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
+    get::<i32>(conn, "user_version", None).map(i32::cast_unsigned)
 }
 
 /// `PRAGMA name`, or `PRAGMA name = value` when `value` is given, and the
