@@ -30,6 +30,7 @@ test-support = []
 [dev-dependencies]
 cw-mcp = { path = ".", features = ["test-support"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+proptest.workspace = true
 tempfile.workspace = true
 tokio-util = { version = "0.7.16", default-features = false, features = ["codec"] }
 

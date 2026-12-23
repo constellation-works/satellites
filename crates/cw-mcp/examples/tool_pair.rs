@@ -76,6 +76,7 @@ impl App for Tally {
 
 /// `tally_add`'s input: its schema is derived from this type.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct AddInput {
     /// How much to add; zero is refused.
     amount: u64,
@@ -83,6 +84,7 @@ struct AddInput {
 
 /// `tally_show` takes no input.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ShowInput {}
 
 /// Run one command and render it as the JSON the client receives. The

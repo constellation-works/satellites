@@ -50,15 +50,17 @@ impl<S: 'static> Tool<S> {
     /// that a call can break and still reach the function. A value limit
     /// belongs in a field type whose `Deserialize` refuses what breaks it.
     ///
-    /// A call that leaves its arguments out, or sends an explicit `null`,
-    /// is parsed as an empty object: the protocol SDK decodes the two the
-    /// same way.
+    /// A call that leaves its arguments out is parsed as an empty object.
+    /// An explicit `"arguments": null` is refused with `-32602`, and the
+    /// function does not run. A field `I` does not name is ignored unless
+    /// `I` is marked `#[serde(deny_unknown_fields)]`.
     ///
     /// ```
     /// use cw_mcp::{Access, Tool};
     /// use serde_json::json;
     ///
     /// #[derive(serde::Deserialize, schemars::JsonSchema)]
+    /// #[serde(deny_unknown_fields)]
     /// struct Input {
     ///     name: String,
     /// }
