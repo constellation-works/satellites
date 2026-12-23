@@ -806,6 +806,105 @@ fn a_deny_beneath_a_regular_file_is_answered_as_an_absent_one() {
     }
 }
 
+/// A name in a writable directory can be replaced, so a deny whose path runs
+/// through one is refused or listed even where it leads outside now. A path
+/// whose every name is looked up in directories that are not writable is
+/// settled, links included.
+#[test]
+fn a_deny_whose_path_runs_through_a_writable_directory_is_not_held() {
+    let (_dir, root) = root();
+    let (workspace, outside) = (root.join("workspace"), root.join("outside"));
+    for dir in [workspace.join("dir"), outside.join("dir")] {
+        fs::create_dir_all(dir).expect("a directory");
+    }
+    let link = |target: PathBuf, name: PathBuf| symlink(target, name).expect("a link");
+    link(outside.join("dir"), workspace.join("out"));
+    link(workspace.join("out"), outside.join("chain"));
+    link(PathBuf::from("../workspace/out"), outside.join("relative"));
+    link(workspace.clone(), outside.join("in"));
+    link(workspace.join("absent"), outside.join("dangling"));
+    link(outside.join("dir"), outside.join("settled"));
+
+    for (directory, held) in [
+        (workspace.join("out"), false),
+        // The middle link of a chain lies in the writable directory.
+        (outside.join("chain"), false),
+        (outside.join("relative"), false),
+        // A plain directory there can become a link, which moves the `..`.
+        (workspace.join("dir/../../outside/dir"), false),
+        // These lead into the writable directory.
+        (outside.join("in"), false),
+        (outside.join("dangling"), false),
+        (outside.join("settled"), true),
+        (outside.join("settled/../dir"), true),
+        (outside.join("dir"), true),
+        (outside.join("absent"), true),
+    ] {
+        for (denied, wording) in [
+            (exact(&directory.join("x")), "does not exist"),
+            (subtree(&directory.join("x")), "does not exist"),
+            (format!("{}/*.env", directory.display()), "wildcard"),
+            (format!("{}/**/.env", directory.display()), "wildcard"),
+        ] {
+            let modify = [subtree(&workspace), deny(&denied)];
+            let rules = Rules::expand(&modify, None).expect("expand the rules");
+            let listed = Plan::render_only()
+                .rules(&rules, Unmountable::Defer)
+                .expect("mount what exists")
+                .denies;
+            if held {
+                assert!(listed.is_empty(), "{denied}: {listed:?}");
+                let (plan, _) = mounted(&modify, Unmountable::Refuse);
+                let bound = exact(&workspace);
+                assert_eq!(added(&plan), ["--bind", &bound, &bound], "{denied}");
+                continue;
+            }
+            let (error, plan) = refused(&modify, Unmountable::Refuse);
+            assert_eq!(plan.args(), START, "{denied}");
+            let [deny] = listed.as_slice() else {
+                panic!("{denied}: one deny is listed: {listed:?}");
+            };
+            assert!(
+                matches!(&error, Error::Deny { rule, reason } if *rule == denied
+                    && *reason == deny.reason && reason.contains(wording)),
+                "{denied}: {error:?}, {deny:?}"
+            );
+        }
+    }
+}
+
+/// Only a directory holds names. A path that runs through a link beside a
+/// writable file is settled, and where nothing is writable every path is.
+#[test]
+fn a_link_beside_a_writable_file_does_not_unsettle_a_deny() {
+    let (_dir, root) = root();
+    fs::create_dir(root.join("dir")).expect("a directory");
+    fs::write(root.join("file"), b"").expect("a file");
+    symlink(root.join("dir"), root.join("link")).expect("a link");
+    symlink(root.join("loop"), root.join("loop")).expect("a link to itself");
+    let link = root.join("link");
+    let denied = [exact(&link.join("x")), format!("{}/*.env", link.display())];
+
+    for denied in &denied {
+        let (plan, _) = mounted(
+            &[exact(&root.join("file")), deny(denied)],
+            Unmountable::Refuse,
+        );
+        assert_eq!(added(&plan)[1], exact(&root.join("file")), "{denied}");
+    }
+    let through_the_loop = format!("{}/*.env", root.join("loop").display());
+    let (plan, _) = mounted(&[deny(&through_the_loop)], Unmountable::Refuse);
+    assert!(added(&plan).is_empty());
+
+    // Beside a writable directory, what cannot be followed is not settled.
+    let elsewhere = root.join("dir");
+    let (error, _) = refused(
+        &[subtree(&elsewhere), deny(&through_the_loop)],
+        Unmountable::Refuse,
+    );
+    assert!(matches!(error, Error::Deny { .. }), "{error:?}");
+}
+
 /// A re-allow that a later deny covers is never bound, so it is not writable
 /// and does not stand between an absent or wildcard deny and the plan.
 #[test]

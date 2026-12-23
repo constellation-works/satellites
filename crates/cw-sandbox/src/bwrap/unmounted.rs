@@ -23,7 +23,10 @@ pub struct Unmounted {
     /// A wildcard deny is here even when each path it matches now is
     /// mounted: a name created later is not held. A deny that no writable
     /// mount reaches needs no mount, and is not here, unless it matches a
-    /// dangling link: that one is here wherever it is. A path beneath a
+    /// dangling link: that one is here wherever it is. A writable mount
+    /// reaches a path that lies under it, and one with a name on its way
+    /// that is looked up in a writable directory, because the child can
+    /// replace that name. A path beneath a
     /// regular file counts as one that does not exist, as long as the rule
     /// spells the file's own path, with no link and no `..` on the way.
     /// Under [`Unmountable::Defer`](super::Unmountable::Defer) a deny whose
