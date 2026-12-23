@@ -1,5 +1,8 @@
 //! Typed readers for commits, trees and blob batches using full object ids.
 
+#[cfg(test)]
+mod tests;
+
 use crate::run::Execution;
 use crate::{Call, Error, Git, ObjectId, Rev};
 
@@ -61,20 +64,20 @@ impl Git {
                 rev: rev.as_str().to_owned(),
             });
         }
-        std::str::from_utf8(&reply.stdout)
-            .ok()
-            .and_then(|id| ObjectId::parse(id.strip_suffix('\n')?))
-            .ok_or(Error::Unreadable { call: CALL })
+        commit_id(&reply.stdout).ok_or(Error::Unreadable { call: CALL })
     }
 
     /// List non-directory entries recursively beneath the literal `dir`
     /// at `commit`, with a 1 MiB cap on Git's listing output. An empty `dir`
-    /// denotes the root. An unmatched directory returns an empty list. Use
-    /// [`Git::entries_limited`] to set the cap.
+    /// denotes the root. An unmatched directory returns an empty list.
+    /// Trailing slashes are ignored. Use [`Git::entries_limited`] to set the
+    /// cap.
     ///
     /// # Errors
     ///
-    /// [`Error::NotDirectory`] if `dir` identifies a non-directory entry,
+    /// [`Error::NotDirectory`] if `dir` identifies a non-directory entry or
+    /// cannot name one in a tree (a `.` or `..` component, an empty component
+    /// or a leading `/`, refused before Git starts),
     /// [`Error::TooLarge`] if the listing passes the cap,
     /// [`Error::ObjectMissing`] if a listed blob is missing (Git reports a
     /// `BAD` size for it), [`Error::Unreadable`] for a mode or object type
@@ -114,23 +117,18 @@ impl Git {
             .stdout_cap(usize::try_from(cap).unwrap_or(usize::MAX));
         let prefix = dir.trim_end_matches('/');
         if !dir.is_empty() {
-            call = call.path(if prefix.is_empty() { dir } else { prefix });
+            if !names_tree_path(prefix) {
+                return Err(Error::NotDirectory {
+                    path: dir.to_owned(),
+                });
+            }
+            call = call.path(prefix);
         }
         let reply = match self.execute(&call, self.command(&call))? {
             Execution::Reply(reply) => reply,
             Execution::OutputLimit(_) => return Err(Error::TooLarge { limit: cap }),
         };
-        if reply.stdout.is_empty() {
-            return Ok(Vec::new());
-        }
-        let records = reply
-            .stdout
-            .strip_suffix(b"\0")
-            .ok_or(Error::Unreadable { call: CALL })?;
-        records
-            .split(|byte| *byte == 0)
-            .map(|record| listing_entry(record, prefix, dir))
-            .collect()
+        listing(&reply.stdout, prefix, dir)
     }
 
     /// Read the one entry at the literal `path` at `commit`, without
@@ -143,7 +141,9 @@ impl Git {
     ///
     /// # Errors
     ///
-    /// [`Error::NotFile`] if `path` names a directory,
+    /// [`Error::NotFile`] if `path` names a directory or cannot name an entry
+    /// in a tree (a `.` or `..` component, an empty component or a leading
+    /// `/`, refused before Git starts),
     /// [`Error::ObjectMissing`] if the entry is a file or link whose blob is
     /// missing (Git reports a `BAD` size for it), [`Error::Unreadable`] for a
     /// mode or object type that is not a file, executable, link, submodule or
@@ -152,7 +152,7 @@ impl Git {
     pub fn entry(&self, commit: &ObjectId, path: &str) -> Result<Option<Entry>, Error> {
         const CALL: &str = "ls-tree";
         let prefix = path.trim_end_matches('/');
-        if prefix.is_empty() {
+        if !names_tree_path(prefix) {
             return Err(Error::NotFile {
                 path: path.to_owned(),
             });
@@ -165,24 +165,7 @@ impl Git {
             .rev(&rev)
             .path(prefix);
         let reply = self.run(&call)?;
-        if reply.stdout.is_empty() {
-            return Ok(None);
-        }
-        let record = reply
-            .stdout
-            .strip_suffix(b"\0")
-            .filter(|record| !record.contains(&0))
-            .ok_or(Error::Unreadable { call: CALL })?;
-        let record = split_record(record)?;
-        if (record.mode, record.object_type) == ("040000", "tree") {
-            return Err(Error::NotFile {
-                path: path.to_owned(),
-            });
-        }
-        if prefix.len() != path.len() {
-            return Ok(None);
-        }
-        record.entry_named(record.name).map(Some)
+        single_entry(&reply.stdout, path, prefix)
     }
 
     /// Read the blobs in order, with one batch call. `limit` is the total
@@ -259,6 +242,56 @@ impl Record<'_> {
             size,
         })
     }
+}
+
+fn commit_id(stdout: &[u8]) -> Option<ObjectId> {
+    let id = std::str::from_utf8(stdout).ok()?;
+    ObjectId::parse(id.strip_suffix('\n')?)
+}
+
+fn listing(stdout: &[u8], prefix: &str, dir: &str) -> Result<Vec<Entry>, Error> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    stdout
+        .strip_suffix(b"\0")
+        .ok_or(Error::Unreadable { call: "ls-tree" })?
+        .split(|byte| *byte == 0)
+        .map(|record| listing_entry(record, prefix, dir))
+        .collect()
+}
+
+// `prefix` is `path` without its trailing slashes.
+fn single_entry(stdout: &[u8], path: &str, prefix: &str) -> Result<Option<Entry>, Error> {
+    if stdout.is_empty() {
+        return Ok(None);
+    }
+    let record = stdout
+        .strip_suffix(b"\0")
+        .filter(|record| !record.contains(&0))
+        .ok_or(Error::Unreadable { call: "ls-tree" })?;
+    let record = split_record(record)?;
+    // On macOS Git may compose the Unicode of a path argument before it looks
+    // the path up, so a name outside ASCII can come back spelled differently.
+    let respelled = cfg!(target_os = "macos") && !prefix.is_ascii();
+    if record.name != prefix.as_bytes() && !respelled {
+        return Err(Error::Unreadable { call: "ls-tree" });
+    }
+    if (record.mode, record.object_type) == ("040000", "tree") {
+        return Err(Error::NotFile {
+            path: path.to_owned(),
+        });
+    }
+    if prefix.len() != path.len() {
+        return Ok(None);
+    }
+    record.entry_named(record.name).map(Some)
+}
+
+// Whether `path` could name an entry: a tree holds no empty, `.` or `..` name.
+fn names_tree_path(path: &str) -> bool {
+    path.split('/')
+        .all(|component| !matches!(component, "" | "." | ".."))
 }
 
 fn split_record(record: &[u8]) -> Result<Record<'_>, Error> {
