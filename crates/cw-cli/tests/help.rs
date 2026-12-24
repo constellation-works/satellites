@@ -114,11 +114,39 @@ fn the_option_check_finds_each_fault() {
     for rows in [
         "      --size <N>",
         "      --size <N>\n          How many\n          [default: 2]",
+        "      --size <N>\n          How many\n          [possible values: 1, 2]",
+        "      --size <N>\n          How many\n          [env: SIZE=2]",
+        "      --size <N>\n          How many\n          [alias: --sz]",
+        "      --size <N>\n          How many\n          [aliases: --sz, --num]",
+        "      --size <N>\n          How many\n          [short alias: -z]",
+        "      --size <N>\n          How many\n          [short aliases: -z, -n]",
         "      --size <N>  How many\n                  of them",
         "  -s  How many [default: 1] [default: 2]",
         "      --level <L>  low or high [possible values: low, high]",
     ] {
         assert_eq!(faults_under("Options", rows), 1, "{rows}");
+    }
+    for metadata in [
+        "[default: 2]",
+        "[possible values: 1, 2]",
+        "[env: SIZE=2]",
+        "[alias: --sz]",
+        "[aliases: --sz, --num]",
+        "[short alias: -z]",
+        "[short aliases: -z, -n]",
+    ] {
+        let rows = format!(
+            "      --size <N>  How many\n                  {metadata}\n                  of them"
+        );
+        let faults = option_faults(&format!("Usage: x\n\nOptions:\n{rows}\n"));
+        assert_eq!(
+            faults,
+            vec![
+                format!("the text goes on below its line: {metadata}"),
+                String::from("the text goes on below its line: of them"),
+            ],
+            "{rows}"
+        );
     }
 }
 
@@ -223,4 +251,44 @@ fn the_setup_check_finds_each_fault() {
     ] {
         assert_eq!(faults(&wrong).len(), 1, "{why}: {:?}", faults(&wrong));
     }
+}
+
+#[test]
+fn multi_line_usage_and_global_options_are_ignored() {
+    let page = "\
+Usage:
+  x [OPTIONS] <COMMAND>
+  x help [COMMAND]
+
+Commands:
+  init    Set up Notes: its directory
+  status  Show it
+  help    Print this message or the help of the given subcommand(s)
+
+Global options:
+  -h, --help  Print help
+";
+    let cmd = command(&[String::from("init"), String::from("status")]);
+    assert_eq!(group_faults(&cmd, page), Vec::<String>::new());
+    assert_eq!(
+        setup_faults(page, "Notes", &["status"]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn mixed_case_options_heading_stops_command_sections() {
+    let page = "\
+Usage: x <COMMAND>
+
+Commands:
+  help  Print this message or the help of the given subcommand(s)
+  add   Add a note
+
+Output OPTIONS:
+      --json  Print JSON
+";
+    let cmd = command(&[String::from("add")]);
+    assert_eq!(group_faults(&cmd, page), Vec::<String>::new());
+    assert_eq!(setup_faults(page, "Notes", &[]), Vec::<String>::new());
 }
