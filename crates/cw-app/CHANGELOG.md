@@ -8,12 +8,13 @@
 
 ### Changed
 
-- The `Debug` output of `Origin` shows the actor as the audit line records it.
+- The `Debug` output of `Origin` shows the actor as the audit line records it, and that of
+  `Pending`, `Finished`, `AuditHandle` and `Batch` names only the command of the audit record.
 
 ### Documentation
 
 - The examples work under any umask, and the README says what they need in a project of your own.
-- `Runtime`, `Ctx` and `Finished` say what their `Debug` output holds.
+- `Runtime`, `Ctx`, `Finished` and `Pending` say what their `Debug` output holds.
 
 ## 0.1.1
 

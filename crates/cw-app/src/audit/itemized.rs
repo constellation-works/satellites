@@ -1,6 +1,7 @@
 //! An itemized command's audit: zero or many started and outcome pairs,
 //! admitted inside the command's transaction.
 
+use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
@@ -207,7 +208,6 @@ impl Batch<'_> {
 
 /// The live audit of one itemized command under [`crate::exec()`]: owned by
 /// `exec` while the command runs, then handed to the pending record.
-#[derive(Debug)]
 pub(crate) struct Live {
     log: AuditLog,
     wait: Duration,
@@ -418,7 +418,15 @@ impl Live {
     }
 }
 
-#[derive(Debug)]
+/// The command only: the texts it holds are guarded when a line is encoded.
+impl fmt::Debug for Live {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Live")
+            .field("command", &self.command)
+            .finish_non_exhaustive()
+    }
+}
+
 enum Slot {
     /// Nothing admitted yet.
     Empty,
@@ -427,7 +435,6 @@ enum Slot {
     Admitted(Admitted),
 }
 
-#[derive(Debug)]
 struct Admitted {
     items: Vec<Entry>,
     /// The outcome lines were written (or their write failed) already.
@@ -436,7 +443,6 @@ struct Admitted {
     held: Option<Error>,
 }
 
-#[derive(Debug)]
 struct Entry {
     id: String,
     record: Record,

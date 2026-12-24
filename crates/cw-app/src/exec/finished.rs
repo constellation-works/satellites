@@ -10,7 +10,8 @@ use crate::audit::{AuditWarning, Pending};
 /// the audit outcome follows the output and a failure to write it reaches the
 /// surface as an [`AuditWarning`] value to print after the output.
 ///
-/// Its `Debug` output holds the result's own, the outcome or the error.
+/// Its `Debug` output holds the result's own, the outcome or the error, and
+/// of the audit record the command's name.
 #[must_use = "render the result, then settle the audit record"]
 #[derive(Debug)]
 pub struct Finished<O> {

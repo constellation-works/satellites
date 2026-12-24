@@ -1,5 +1,6 @@
 //! The instruction IDs supplied with an item or noted during a command.
 
+use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -9,7 +10,7 @@ pub(crate) struct Instruction {
 }
 
 /// The notes a single-record command can add through its shared context.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct InstructionNotes(Mutex<Instruction>);
 
 impl InstructionNotes {
@@ -29,5 +30,12 @@ impl InstructionNotes {
 
     pub(crate) fn into_inner(self) -> Instruction {
         self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Without the IDs, which are guarded when a line is encoded.
+impl fmt::Debug for InstructionNotes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstructionNotes").finish_non_exhaustive()
     }
 }
