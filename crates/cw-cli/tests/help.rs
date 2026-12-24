@@ -1,8 +1,11 @@
-//! Grouped root help, and the summary check a program's test calls.
+//! Grouped root help, and the checks a program's test calls.
 
 use clap::Command;
 use cw_cli::Error;
-use cw_cli::help::{Group, SUMMARY_LIMIT, check_summaries, grouped};
+use cw_cli::help::{
+    GROUP_LIMIT, Group, OPTION_WIDTH, SUMMARY_LIMIT, check_summaries, group_faults, grouped,
+    option_faults, setup_faults,
+};
 
 const GROUPS: &[Group<'_>] = &[
     Group {
@@ -61,4 +64,163 @@ fn the_check_fails_a_summary_over_the_limit() -> TestResult {
         other => panic!("expected the summaries to fail: {other:?}"),
     }
     Ok(())
+}
+
+/// How many faults the check finds in `rows` under `heading`.
+fn faults_under(heading: &str, rows: &str) -> usize {
+    option_faults(&format!("Usage: x\n\n{heading}:\n{rows}\n")).len()
+}
+
+#[test]
+fn a_clean_option_or_argument_has_no_fault() {
+    for (heading, rows) in [
+        ("Options", "      --size <N>  How many [default: 20]"),
+        (
+            "Global options",
+            "      --json  Print JSON [default: false]",
+        ),
+        ("Arguments", "  <ID>    The note's id\n  [NAME]  Its name"),
+        (
+            "Options",
+            "      --level <L>  Weight [default: low] [possible values: low, high]",
+        ),
+        // One shared word is prose, not the list again.
+        (
+            "Options",
+            "      --only <K>  Only all tasks [possible values: all, open]",
+        ),
+        // Below the lists a line may begin with a flag.
+        ("Examples", "  --size <N>"),
+    ] {
+        assert_eq!(faults_under(heading, rows), 0, "{rows}");
+    }
+}
+
+#[test]
+fn the_option_check_finds_each_fault() {
+    let wide = |columns: usize| {
+        let row = String::from("  <N>  ");
+        let rest = "x".repeat(columns - row.len());
+        row + &rest
+    };
+    for heading in ["Options", "Global options", "Arguments"] {
+        assert_eq!(faults_under(heading, &wide(OPTION_WIDTH)), 0, "{heading}");
+        assert_eq!(
+            faults_under(heading, &wide(OPTION_WIDTH + 1)),
+            1,
+            "{heading}"
+        );
+    }
+    for rows in [
+        "      --size <N>",
+        "      --size <N>\n          How many\n          [default: 2]",
+        "      --size <N>  How many\n                  of them",
+        "  -s  How many [default: 1] [default: 2]",
+        "      --level <L>  low or high [possible values: low, high]",
+    ] {
+        assert_eq!(faults_under("Options", rows), 1, "{rows}");
+    }
+}
+
+/// A command with `names` as subcommands, a hidden one and `help`.
+fn command(names: &[String]) -> Command {
+    Command::new("x")
+        .subcommands(names.iter().cloned().map(Command::new))
+        .subcommand(Command::new("secret").hide(true))
+        .subcommand(Command::new("help"))
+}
+
+/// A page that lists `groups`, each a heading and its commands.
+fn listing(groups: &[(&str, &[String])]) -> String {
+    let mut page = String::from("Usage: x <COMMAND>\n\n");
+    for (heading, commands) in groups {
+        page.push_str(heading);
+        page.push_str(":\n");
+        for command in *commands {
+            page.push_str("  ");
+            page.push_str(command);
+            page.push_str("  Do it\n");
+        }
+        page.push('\n');
+    }
+    page + "  help  Print this message\n\nOptions:\n  -h, --help  Print help\n"
+}
+
+#[test]
+fn the_group_check_finds_each_fault() {
+    let names: Vec<String> = (0..GROUP_LIMIT + 2)
+        .map(|index| format!("c{index}"))
+        .collect();
+    let (few, many) = (&names[..GROUP_LIMIT], &names[..=GROUP_LIMIT]);
+    let clean = |groups: &[(&str, &[String])], commands: &[String]| {
+        group_faults(&command(commands), &listing(groups)).is_empty()
+    };
+
+    assert!(clean(&[("Commands", few)], few));
+    assert!(clean(&[("Setup", &many[..1]), ("Work", &many[1..])], many));
+    // `Setup` may hold more than the limit.
+    assert!(clean(
+        &[("Setup", many), ("Work", &names[many.len()..])],
+        &names
+    ));
+
+    assert!(!clean(&[("Work", few)], few), "groups for a short list");
+    assert!(!clean(&[("Commands", many)], many), "a long flat list");
+    assert!(
+        !clean(&[("Work", many), ("Setup", &names[many.len()..])], &names),
+        "a long group"
+    );
+    assert!(!clean(&[("Commands", &few[1..])], few), "one left out");
+    assert!(
+        !clean(&[("Commands", few), ("Commands", &few[..1])], few),
+        "one listed twice"
+    );
+    assert!(!clean(&[("Commands", few)], &few[1..]), "one too many");
+}
+
+#[test]
+fn the_setup_check_finds_each_fault() {
+    const HELP: &str = "  help  Print this message or the help of the given subcommand(s)\n";
+    let faults = |list: &str| setup_faults(&format!("Usage: x\n\n{list}"), "Notes", &["status"]);
+
+    for clean in [
+        format!(
+            "Setup:\n  init  Set up Notes: its directory\n  update  Install a Notes release and \
+             bring its files up to date\n  config  Show or update Notes configuration\n  status  \
+             Show it\n  completions  Print shell completions\n{HELP}\nWork:\n  item  Add items\n"
+        ),
+        format!("Commands:\n  status  Show it\n{HELP}  item  Add items\n"),
+    ] {
+        assert_eq!(faults(&clean), Vec::<String>::new());
+    }
+
+    for (wrong, why) in [
+        (String::new(), "no command"),
+        (
+            format!("Commands:\n  item  Add items\n  status  Show it\n{HELP}"),
+            "setup is not first",
+        ),
+        (
+            format!("Work:\n  item  Add items\n\nSetup:\n  status  Show it\n{HELP}"),
+            "another group is first",
+        ),
+        (
+            format!("Setup:\n  status  Show it\n  item  Add items\n{HELP}"),
+            "a stranger in the group",
+        ),
+        (
+            format!("Commands:\n  init  Create the directory\n{HELP}"),
+            "init in its own words",
+        ),
+        (
+            format!("Commands:\n  init  Set up Notes: \n{HELP}"),
+            "init says nothing",
+        ),
+        (
+            format!("Commands:\n  completions  Completions\n{HELP}"),
+            "completions in its own words",
+        ),
+    ] {
+        assert_eq!(faults(&wrong).len(), 1, "{why}: {:?}", faults(&wrong));
+    }
 }
