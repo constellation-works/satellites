@@ -104,7 +104,11 @@ impl Call {
         self
     }
 
-    /// Append a validated revision or ref name after the options.
+    /// Append a revision or ref name after the options.
+    ///
+    /// [`Rev`] says what is checked. Without a path or an operand no `--`
+    /// follows, and some subcommands then also take the text as a path. To
+    /// name a commit and nothing else, pass the id from [`crate::Git::commit`].
     pub fn rev(mut self, rev: &Rev) -> Self {
         self.revisions.push(rev.clone());
         self
@@ -171,11 +175,15 @@ pub(crate) enum PathMode {
 }
 
 /// A revision or ref name that cannot be read as a Git option.
+///
+/// Only the form of the text is checked, not whether it names anything. To be
+/// sure of a commit, resolve the text with [`crate::Git::commit`] and make the
+/// revision from the id it returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rev(String);
 
 impl Rev {
-    /// Validate a revision for use as a call operand.
+    /// Check the form of a revision for use as a call operand.
     ///
     /// # Errors
     ///

@@ -5,6 +5,7 @@
 ### Documentation
 
 - The example works under any umask, and the README says what it needs in a project of your own.
+- `Access` says that it is the program's own statement.
 
 ## 0.2.0
 

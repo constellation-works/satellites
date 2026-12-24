@@ -391,6 +391,30 @@ fn the_clock_and_actor_come_from_the_context() -> TestResult {
 }
 
 #[test]
+fn the_debug_output_of_an_origin_follows_the_audit_rule_for_the_actor() -> TestResult {
+    let (_scratch, root) = data_dir()?;
+    let runtime = Runtime::new(&root, ());
+
+    let claim = format!("client v1 token={SECRET_ARG}");
+    let origin = Origin::new(Surface::MCP, Some(claim.clone()));
+    for shown in [
+        format!("{origin:?}"),
+        format!("{origin:#?}"),
+        format!("{:?}", runtime.ctx(&origin)),
+    ] {
+        assert!(!shown.contains(SECRET_ARG), "{shown}");
+        assert!(shown.contains(cw_app::audit::ACTOR_PLACEHOLDER), "{shown}");
+    }
+    assert_eq!(origin.actor(), Some(claim.as_str()));
+
+    let named = Origin::new(Surface::CLI, Some("ada".to_owned()));
+    assert!(format!("{named:?}").contains("\"ada\""), "{named:?}");
+    let unnamed = Origin::new(Surface::CLI, None);
+    assert!(format!("{unnamed:?}").contains("None"), "{unnamed:?}");
+    Ok(())
+}
+
+#[test]
 fn an_actor_that_is_not_an_identifier_is_never_written_verbatim() -> TestResult {
     let (_scratch, root) = data_dir()?;
     let runtime = Runtime::new(&root, ());

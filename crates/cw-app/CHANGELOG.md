@@ -6,9 +6,14 @@
 
 - `App::target` has a default, `None`. An implementation that only returned `None` can go.
 
+### Changed
+
+- The `Debug` output of `Origin` shows the actor as the audit line records it.
+
 ### Documentation
 
 - The examples work under any umask, and the README says what they need in a project of your own.
+- `Runtime`, `Ctx` and `Finished` say what their `Debug` output holds.
 
 ## 0.1.1
 

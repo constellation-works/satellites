@@ -69,6 +69,7 @@ mod meta;
 mod pending;
 mod target;
 
+pub(crate) use actor::recorded as recorded_actor;
 pub use actor::{ACTOR_MAX_LEN, ACTOR_PLACEHOLDER};
 pub(crate) use instruction::InstructionNotes;
 pub(crate) use itemized::Live;

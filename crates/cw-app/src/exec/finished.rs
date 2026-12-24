@@ -9,6 +9,8 @@ use crate::audit::{AuditWarning, Pending};
 /// owned result from [`Finished::into_parts`]), then settles the record, so
 /// the audit outcome follows the output and a failure to write it reaches the
 /// surface as an [`AuditWarning`] value to print after the output.
+///
+/// Its `Debug` output holds the result's own, the outcome or the error.
 #[must_use = "render the result, then settle the audit record"]
 #[derive(Debug)]
 pub struct Finished<O> {
