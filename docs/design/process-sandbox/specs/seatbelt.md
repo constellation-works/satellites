@@ -96,7 +96,7 @@ Each is ported from Orbit unless section 6 says otherwise, and each is a line in
 - **No wildcard character in a rule's name.** `*` and `?` are always wildcards in a rule. The masks take paths and write such a name as itself.
 - **No check of the profile.** It is text until `sandbox-exec` applies it.
 - **No port rules.** `Network::Loopback` allows every loopback port and every Unix socket not masked.
-- **No check of the wrapper beyond its path.** It is trusted because `/usr/bin` is on the sealed system volume; its owner and mode are not compared.
+- **No check of the wrapper beyond that it is an executable regular file.** It is trusted because `/usr/bin` is on the sealed system volume; its owner and its permission bits other than the execute bit are not compared.
 - **No program lookup.** `sandbox-exec` resolves a program name with no `/` on its own default path.
 - **Seatbelt cannot be applied twice.** Inside another Seatbelt sandbox the probe answers `Refused` and there is nothing weaker to fall back to.
 
