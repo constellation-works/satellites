@@ -214,6 +214,13 @@ prints Rust's own message, neither escaped nor JSON, and exits 101.
 `cargo run -p cw-cli --example note -- list` runs a two-command program on the crate; the
 example's header lists more to try.
 
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-app cw-base cw-cli thiserror
+cargo add clap serde --features clap/derive,serde/derive
+```
+
 ## Shell completions
 
 Mount the shared subcommand on the root clap command and handle it immediately

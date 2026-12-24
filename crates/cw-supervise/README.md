@@ -169,6 +169,12 @@ does not offer what these do:
 cargo run -p cw-supervise --example run_with_deadline
 ```
 
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-supervise
+```
+
 ## License
 
 MIT.

@@ -54,8 +54,18 @@ impl App for Tag {
     }
 }
 
+/// A temporary directory only this user can use, whatever the umask: the kit
+/// refuses a data directory that others can write to, or one below such a
+/// directory.
+fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = scratch_dir()?;
     let runtime = Runtime::new(scratch.path().join("data"), ());
     let origin = Origin::new(Surface::CLI, None);
 

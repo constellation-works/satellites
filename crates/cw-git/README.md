@@ -94,6 +94,13 @@ only a checkout looks for `.git` first.
 The runner itself does not read from the parent environment or discover the
 root.
 
+`cargo run -p cw-git --example read_commit -- .` lists the entries of a repository's `HEAD`.
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-git
+```
+
 Enable `test-support` to use `TestRepo`, a temporary, isolated repository
 with a fixed identity and branch, plus helpers to run Git and commit
 fixture files.
