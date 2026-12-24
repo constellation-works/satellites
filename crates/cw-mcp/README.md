@@ -132,6 +132,13 @@ and handing a session over to a new process: each is one program's own.
 `cargo run -p cw-mcp --example tool_pair` serves `tally_add` and `tally_show` over one
 in-memory tally, both through `cw_app::exec`.
 
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-app cw-base cw-mcp schemars serde_json tempfile thiserror
+cargo add serde --features derive
+```
+
 ## Moving from 0.1
 
 This affects a program with a client that sends `"arguments": null` on `tools/call`. 0.2 answers

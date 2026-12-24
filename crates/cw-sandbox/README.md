@@ -644,6 +644,12 @@ one directory in it can be neither written nor moved.
 [`examples/broker.rs`](examples/broker.rs) serves one call to a child it starts
 inside a sandbox: `sandbox-exec` on macOS, a pid namespace on Linux.
 
+In a project of your own, add what the four use and copy the files to `examples/`:
+
+```sh
+cargo add cw-sandbox cw-supervise
+```
+
 ## Moving from 0.1
 
 The broker's types changed after 0.1 in ways that need an edit before a caller compiles.

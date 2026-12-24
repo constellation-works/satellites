@@ -9,8 +9,18 @@ use cw_fs::{Cap, Lock, append, list, read, write_atomic};
 use std::io::Write as _;
 use std::time::Duration;
 
+/// A temporary directory only this user can use, whatever the umask: the kit
+/// refuses a data directory that others can write to, or one below such a
+/// directory.
+fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = scratch_dir()?;
     // Creates the root owner-only, and checks it and the directories above
     // it before any path under it is used.
     let root = private_root(&scratch.path().join("store"), true)?.ok_or("no private root")?;
