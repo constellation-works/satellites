@@ -482,7 +482,8 @@ The broker's:
   boundary. A network grant with a filter outranks `Network::None` and
   `Network::Loopback` in the same way.
 - What a read deny, the read boundary or a mask denies cannot be read or listed, and
-  its size, owner and times stay closed. Whether a path is there is not kept secret.
+  its size, owner and times stay closed. Whether a path is there, and whether it is a
+  file or a directory, is not kept secret.
 - A read deny costs the denied entry its removal: Seatbelt has one operation for
   removing a name and renaming it, so a confined process can write a read-denied
   file but cannot delete it, or replace it by renaming another file onto it.
@@ -599,7 +600,8 @@ The broker's:
   machine, and `file-read-metadata`, so it can learn whether a path exists and
   its size, owner and times without reading its content. The masks, the read denies
   and the read boundary name `file-read-metadata` as well, which closes the size, owner
-  and times of what they deny, but not whether a path is there.
+  and times of what they deny, but not whether a path is there or whether it is a file
+  or a directory.
 
 ## Errors
 

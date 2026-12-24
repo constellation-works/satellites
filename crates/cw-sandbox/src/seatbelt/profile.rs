@@ -267,7 +267,8 @@ impl Profile {
     /// operation ([`Self::raw`]).
     ///
     /// A denied path cannot be read or listed, and its size, owner and times
-    /// stay closed. Whether it is there is not kept secret.
+    /// stay closed. Whether it is there, and whether it is a file or a
+    /// directory, is not kept secret.
     ///
     /// # Errors
     ///
@@ -343,7 +344,8 @@ impl Profile {
     /// so the tree stays where its mask is.
     ///
     /// A masked path cannot be read or listed, and its size, owner and times
-    /// stay closed. Whether it is there is not kept secret.
+    /// stay closed. Whether it is there, and whether it is a file or a
+    /// directory, is not kept secret.
     ///
     /// # Errors
     ///
@@ -402,7 +404,7 @@ impl Profile {
     ///
     /// What stays denied cannot be read or listed, and its size, owner and
     /// times stay closed, but for those directories' own. Whether a path is
-    /// there is not kept secret.
+    /// there, and whether it is a file or a directory, is not kept secret.
     ///
     /// Each denied tree is also denied `file-write-unlink`, as a read deny
     /// of [`Self::read_denies`] is and for the same reason: where a write
