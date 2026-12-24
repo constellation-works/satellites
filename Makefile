@@ -122,6 +122,7 @@ deny:
 # that drops every test cannot pass silently.
 test:
 	./scripts/tests/cleanup-branches.sh
+	python3 -I -B scripts/tests/fresh_project_test.py
 	@if $(CARGO) nextest --version >/dev/null 2>&1; then \
 		$(CARGO) nextest run --workspace --all-targets $(LOCKED) --no-tests=fail; \
 	else \
@@ -136,10 +137,16 @@ examples-test:
 	python3 -I -B scripts/tests/examples.py "$${CARGO_TARGET_DIR:-target}/debug/examples"
 
 # The examples again in empty projects, as a reader of a README builds them,
-# with the packed crates in place of the published ones.
+# with the packed crates in place of the published ones. Package into a fresh
+# run directory so stale archives in target/packages/package cannot collide.
 fresh-project-test:
-	$(CARGO) package --workspace $(LOCKED) --no-verify --allow-dirty --target-dir target/packages
-	python3 -I -B scripts/tests/fresh_project.py target/packages/package
+	@set -e; mkdir -p target/packages; \
+	packages=$$(mktemp -d target/packages/run.XXXXXXXX); \
+	trap 'rm -rf "$$packages"' EXIT; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	$(CARGO) package --workspace $(LOCKED) --no-verify --allow-dirty --target-dir "$$packages"; \
+	python3 -I -B scripts/tests/fresh_project.py "$$packages/package"
 
 # A program that uses the crates, built and tested against this checkout. Run
 # it for each program you know before a release:
