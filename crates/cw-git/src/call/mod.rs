@@ -4,18 +4,20 @@ use std::ffi::OsString;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::Error;
+use crate::{Error, ObjectId};
 
 /// One Git subcommand and its arguments, stdin and run limits.
 ///
 /// Choose the subcommand and options in source. Each option must have the
-/// argument arity that the subcommand expects. Supply paths separately from
-/// revisions so they are placed after the end-of-options marker.
+/// argument arity that the subcommand expects. Supply paths and other operands
+/// separately from revisions so they are placed after the end-of-options
+/// marker.
 #[must_use]
 pub struct Call {
     pub(crate) subcommand: &'static str,
     options: Vec<OsString>,
     revisions: Vec<Rev>,
+    operands: Vec<OsString>,
     paths: Vec<Pathspec>,
     pub(crate) stdin: Option<Vec<u8>>,
     pub(crate) exits: &'static [i32],
@@ -30,6 +32,7 @@ impl Call {
             subcommand,
             options: Vec::new(),
             revisions: Vec::new(),
+            operands: Vec::new(),
             paths: Vec::new(),
             stdin: None,
             exits: &[0],
@@ -58,9 +61,10 @@ impl Call {
         }
         command.arg(self.subcommand).args(&self.options);
         command.args(self.revisions.iter().map(|rev| rev.0.as_str()));
-        if !self.paths.is_empty() {
+        if !(self.operands.is_empty() && self.paths.is_empty()) {
             command.arg("--");
         }
+        command.args(&self.operands);
         for path in &self.paths {
             match path {
                 Pathspec::Literal(path) if mode == PathMode::Mixed => {
@@ -103,6 +107,17 @@ impl Call {
     /// Append a validated revision or ref name after the options.
     pub fn rev(mut self, rev: &Rev) -> Self {
         self.revisions.push(rev.clone());
+        self
+    }
+
+    /// Append an operand that is neither a revision nor a path in the tree,
+    /// such as a remote's URL, a refspec or a directory to create.
+    ///
+    /// It goes after `--`, before any path, with the supplied bytes. Git reads
+    /// it by the subcommand's own rules, so check a value you did not write
+    /// for what it may name there.
+    pub fn operand(mut self, value: impl Into<OsString>) -> Self {
+        self.operands.push(value.into());
         self
     }
 
@@ -178,5 +193,12 @@ impl Rev {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// A full object id is always a revision, so there is nothing to refuse.
+impl From<&ObjectId> for Rev {
+    fn from(id: &ObjectId) -> Self {
+        Self(id.as_str().to_owned())
     }
 }

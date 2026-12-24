@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `App::target` has a default, `None`. An implementation that only returned `None` can go.
+
 ### Documentation
 
 - The examples work under any umask, and the README says what they need in a project of your own.

@@ -70,6 +70,15 @@ fn invalid_and_unknown_revisions() -> TestResult {
 }
 
 #[test]
+fn an_object_id_is_a_revision() -> TestResult {
+    let repo = fixture()?;
+    let id = head(&repo)?;
+    assert_eq!(Rev::from(&id).as_str(), id.as_str());
+    assert_eq!(repo.sealed().commit(&Rev::from(&id))?, id);
+    Ok(())
+}
+
+#[test]
 fn entries_and_blobs_come_from_the_commit() -> TestResult {
     let repo = fixture()?;
     fs::write(repo.root().join("docs/a.md"), b"changed\n")?;

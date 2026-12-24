@@ -39,6 +39,21 @@ pub fn handle<O: Write, E: Write>(
     let Some(shell) = args.get_one::<String>("shell") else {
         return false;
     };
+    let Some(script) = script(shell, command) else {
+        return false;
+    };
+    sink.write_bytes(script.as_bytes());
+    true
+}
+
+/// The completion script of `command` for `shell`, as text: for a program
+/// that installs the script itself instead of printing it.
+///
+/// `shell` is one of the names [`command`](command()) accepts, `bash`, `zsh`
+/// or `fish`; any other is `None`. Pass the root command used for parsing.
+/// The script is what [`handle`] writes.
+#[must_use]
+pub fn script(shell: &str, command: &Command) -> Option<String> {
     let mut original = command.clone();
     let name = original
         .get_bin_name()
@@ -47,14 +62,13 @@ pub fn handle<O: Write, E: Write>(
     original.build();
     let mut command = visible_tree(&original);
     let mut script = Vec::new();
-    match shell.as_str() {
+    match shell {
         "bash" => generate(shells::Bash, &mut command, name, &mut script),
         "zsh" => generate(shells::Zsh, &mut command, name, &mut script),
         "fish" => generate(shells::Fish, &mut command, name, &mut script),
-        _ => return false,
+        _ => return None,
     }
-    sink.write_bytes(&script);
-    true
+    String::from_utf8(script).ok()
 }
 
 // clap_complete includes hidden commands, so construct its input from the

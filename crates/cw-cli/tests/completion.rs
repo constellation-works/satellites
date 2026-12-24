@@ -58,6 +58,7 @@ fn generates_each_shell_from_the_real_tree() -> Result<(), Box<dyn std::error::E
             let (output, errors) = sink.into_parts();
             let script = String::from_utf8(output)?;
             assert!(!script.is_empty() && script.contains("notes"), "{shell}");
+            assert_eq!(completion::script(shell, &command), Some(script.clone()));
             for visible in ["list", "verbose", "newest", "oldest"] {
                 assert!(script.contains(visible), "{shell}: missing {visible}");
             }
@@ -87,4 +88,10 @@ fn invalid_shell_is_a_usage_error() {
         .try_get_matches_from(["notes", "completions", "unknown"])
         .err();
     assert_eq!(error.map(|error| error.exit_code()), Some(2));
+}
+
+#[test]
+fn a_shell_without_a_script_has_none() {
+    assert_eq!(completion::script("powershell", &cli()), None);
+    assert_eq!(completion::script("", &cli()), None);
 }
