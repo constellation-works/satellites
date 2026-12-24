@@ -1,4 +1,4 @@
-.PHONY: help build test examples-test fresh-project-test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style advisor-gate-test ci-scope-test minimum-test ci-prose ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
+.PHONY: help build test examples-test fresh-project-test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style advisor-gate-test ci-scope-test minimum-test downstream downstream-test ci-prose ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
@@ -38,6 +38,7 @@ help:
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make examples-test    Every example but cw-sandbox's, run under umask 022 and 002"
 	@echo "  make fresh-project-test  Every example built in an empty project from its README's cargo add lines"
+	@echo "  make downstream CHECKOUT=<path>  Test a program that uses the crates against this checkout"
 	@echo "  make hostile-env-test The tests under a hostile HOME, TMPDIR and XDG_*"
 	@echo "  make standards-check  Run the vendored standards check (docs/standards/check.sh)"
 	@echo "  make architecture-map    Check ARCHITECTURE.md maps every crate and top-level module"
@@ -45,7 +46,7 @@ help:
 	@echo "  make dependency-direction  Check which kit crates each crate may depend on"
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
-	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + examples-test + fresh-project-test + hostile-env-test)"
+	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + examples-test + fresh-project-test + downstream-test + hostile-env-test)"
 	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml). Pull requests"
 	@echo "                        outside main proven to change only unshipped prose Markdown, and agent-main"
 	@echo "                        pushes proven to change only unshipped prose Markdown with a passing prior"
@@ -139,6 +140,16 @@ examples-test:
 fresh-project-test:
 	$(CARGO) package --workspace $(LOCKED) --no-verify --allow-dirty --target-dir target/packages
 	python3 -I -B scripts/tests/fresh_project.py target/packages/package
+
+# A program that uses the crates, built and tested against this checkout. Run
+# it for each program you know before a release:
+#   make downstream CHECKOUT=../some-program
+downstream:
+	@test -n "$(CHECKOUT)" || { echo "usage: make downstream CHECKOUT=<path of the program's checkout>" >&2; exit 2; }
+	python3 -I -B scripts/downstream.py --target-dir target/downstream "$(CHECKOUT)"
+
+downstream-test:
+	python3 -I -B scripts/tests/downstream_test.py
 
 # The tests again under a read-only decoy HOME and XDG_* and an awkward
 # TMPDIR, checking the host side afterwards (STD-03 R20). cargo test, not
@@ -237,7 +248,7 @@ ci-lint: clippy doc deny
 # ci (macos-latest) with no native macOS runner. Otherwise Linux CI adds semver,
 # package, minimum-dependency and Rust 1.89 checks after `make ci` in
 # .github/workflows/ci.yml.
-ci: ci-fast ci-lint test examples-test fresh-project-test hostile-env-test
+ci: ci-fast ci-lint test examples-test fresh-project-test downstream-test hostile-env-test
 
 redact-bench:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/redact-bench/bench.py

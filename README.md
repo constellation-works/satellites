@@ -37,7 +37,7 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 `make ci-prose` runs the documentation and policy checks without Rust builds, test suites, or fixture compiles (`standards-check`, `architecture-map`, `readme-releases-test`, `advisor-gate-test`, `ci-scope-test`, `crate-keywords`, `crate-keywords-test`, `dependency-direction`, `mcp-private-runtime`, `source-style`).
 `make ci-fast` is the pre-handoff gate (`ci-prose`, `minimum-test`, `fmt-check`). It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
-`make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, `examples-test`, `fresh-project-test`, and the hostile-environment run).
+`make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, `examples-test`, `fresh-project-test`, `downstream-test`, and the hostile-environment run).
 
 In [`.github/workflows/ci.yml`](.github/workflows/ci.yml), check selection follows the [`changes` job](.github/workflows/ci.yml):
 
@@ -46,6 +46,13 @@ In [`.github/workflows/ci.yml`](.github/workflows/ci.yml), check selection follo
 - On pull requests outside `main` whose complete diff qualifies as portable but is not all-prose — portable non-prose files, including a mix of portable non-prose files with unshipped prose Markdown that is not a build input — `ci (macos-latest)` is skipped while `ci (ubuntu-latest)` runs full `make ci` and the release checks below. Such a mixed diff is not the all-prose fast path, so Linux does not run `make ci-prose` for it.
 - On `agent-main` pushes that are not proven prose-only (including a prose-only candidate whose prior push is uncovered), if an already-running commit is superseded by a newer branch tip when `changes` completes, `macos-scoped` is skipped and the `ci (macos-latest)` gate fails closed with no native macOS runner, so a later prose-only push cannot treat the superseded commit as covered.
 - Except for the superseded `agent-main` push above, build inputs, shipped crate Markdown, uncertain scope, `changes` failures, manual runs (`workflow_dispatch`), release pull requests to `main`, and pushes to `main` always run full `make ci`, native macOS CI, and the Linux release checks below. On `agent-main`, a newer push replaces a pending CI run at workflow level in dispatch order (so a delayed scope check cannot displace a newer pending run); on `main`, a newer push replaces a pending `macos-direct` run while Linux stays per commit. Runs already in progress are not cancelled.
+
+Before a release, `make downstream CHECKOUT=<path>` shows what the change breaks in a program
+that uses the crates, also when their new versions are not published yet. It clones the
+program's last commit into a temporary directory, moves its pins to the versions here and runs
+its tests; the checkout is only read. For another command, such as the program's own gates, call
+`python3 -I scripts/downstream.py <path> make ci`. It exits 2 when the program could not be
+prepared, for example because another crate it uses asks for an older version.
 
 The Linux release checks on stable Rust are:
 
