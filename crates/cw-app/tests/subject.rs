@@ -81,7 +81,7 @@ impl App for Subjects {
     }
 }
 
-/// An app that does not implement `subject`.
+/// An app that implements neither `subject` nor `target`.
 struct Plain;
 
 impl App for Plain {
@@ -96,10 +96,6 @@ impl App for Plain {
 
     fn run(_: &Ctx<'_, ()>, (): ()) -> Result<(), Refused> {
         Ok(())
-    }
-
-    fn target((): &()) -> Option<String> {
-        None
     }
 }
 

@@ -229,6 +229,9 @@ if cw_cli::completion::handle(&matches, &command, &mut sink) {
 }
 ```
 
+A program that installs the script itself gets it as text from
+`cw_cli::completion::script("zsh", &command)`.
+
 `completions bash`, `completions zsh` and `completions fish` print static shell
 scripts to stdout regardless of the output format. Hidden commands and options
 are omitted; visible aliases, flags, global options and possible values come

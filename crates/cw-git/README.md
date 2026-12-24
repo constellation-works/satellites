@@ -72,6 +72,11 @@ an interrupted outcome, `Git::run` reports `Error::Interrupted` with kind
 `Git::command` and apply its own limits. It must supply the input bytes
 to that supervisor when needed.
 
+`Call::operand` is for an operand that is neither a revision nor a path in
+the tree, such as a remote's URL or a refspec. It goes after `--` and, unlike
+`Call::path`, leaves Git's pathspec handling alone. `Rev::from(&id)` makes a
+revision from an `ObjectId` without a check that cannot fail.
+
 `Call::value` is for an option that must have a value. An option whose value
 is optional belongs in `flag`, written as one word.
 

@@ -130,3 +130,32 @@ fn an_option_value_stays_with_its_option() {
         Ok(())
     });
 }
+
+#[test]
+fn operands_go_after_the_marker_and_before_paths_as_given() {
+    check(
+        &(vec(path(), 1..4), vec(path(), 0..3)),
+        |(operands, paths)| {
+            let call = operands
+                .iter()
+                .fold(Call::new("fetch").flag("--quiet"), |call, value| {
+                    call.operand(value)
+                });
+            let alone = arguments(&call);
+            let mut expected = global_arguments();
+            expected.extend(["fetch".into(), "--quiet".into(), "--".into()]);
+            expected.extend(operands.iter().cloned());
+            // Without a path the operands turn no pathspec mode on.
+            prop_assert_eq!(&alone, &expected);
+
+            let with_paths = arguments(&paths.iter().fold(call, |call, path| call.path(path)));
+            let tail: Vec<_> = operands.iter().chain(&paths).cloned().collect();
+            prop_assert!(with_paths.ends_with(&tail));
+            prop_assert_eq!(
+                with_paths.len(),
+                expected.len() + paths.len() + usize::from(!paths.is_empty())
+            );
+            Ok(())
+        },
+    );
+}

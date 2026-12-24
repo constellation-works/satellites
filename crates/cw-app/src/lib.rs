@@ -56,6 +56,8 @@
 //!         if name.is_empty() { Err(Empty) } else { Ok(format!("hello, {name}")) }
 //!     }
 //!
+//!     // Optional. A command that creates a record returns its id; the default
+//!     // is `None`.
 //!     fn target(_: &String) -> Option<String> {
 //!         None
 //!     }

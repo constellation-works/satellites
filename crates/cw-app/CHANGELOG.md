@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `App::target` has a default, `None`. An implementation that only returned `None` can go.
+
 ## 0.1.1
 
 ### Changed

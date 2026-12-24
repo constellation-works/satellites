@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `completion::script` returns a shell's completion script as text.
+
 ## 0.1.2
 
 ### Changed

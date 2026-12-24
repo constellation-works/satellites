@@ -39,8 +39,11 @@ pub trait App {
     /// The id of the record `outcome` acted on, when it names one, for the
     /// audit line. On success it wins over [`App::subject`]: a command that
     /// creates a record names the new id here. Not called for an itemized
-    /// command: each item names its own subject.
-    fn target(outcome: &Self::Outcome) -> Option<String>;
+    /// command: each item names its own subject. The default is `None`.
+    fn target(outcome: &Self::Outcome) -> Option<String> {
+        let _ = outcome;
+        None
+    }
 
     /// The id of the record `command` is aimed at, resolved against the
     /// program's own state, or `None` when it names none or does not resolve.

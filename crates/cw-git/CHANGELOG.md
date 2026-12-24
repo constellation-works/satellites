@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Call::operand` places a value that is neither a revision nor a path, such as a URL or a
+  refspec, after `--`.
+- `Rev` can be made from an `&ObjectId`.
+
 ## 0.1.1
 
 ### Changed
