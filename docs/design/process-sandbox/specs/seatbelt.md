@@ -90,6 +90,7 @@ Each is ported from Orbit unless section 6 says otherwise, and each is a line in
 ## 5. What it does not promise
 
 - **`raw` is unread.** A caller's line can allow anything, and one placed after a deny outranks it. On macOS 27 one that names a single operation the crate's denies do not name (`file-read-data`, `file-write-data`) outranks a later deny too, a mask included, and a network grant with a filter outranks the network clause.
+- **A denied path's existence is not kept secret.** The read denies, the read boundary and the masks close a path's content, its listing and its size, owner and times. They do not promise to hide whether a path is there, or whether it is a file or a directory.
 - **A read-denied entry cannot be removed.** Seatbelt has one operation, `file-write-unlink`, for removing a name and renaming it. Guarantee 6 denies it, so a confined process can write a read-denied file but not delete it, nor replace it by renaming another file onto it. The same holds for everything beneath a tree the read boundary denies, a re-allowed file included, and not for a re-allowed tree.
 - **No pin for a later name.** A glob deny denies a name created after the profile was written; the directories above that name are not pinned. A match inside a directory that could not be listed is not pinned, and the directory is returned.
 - **No wildcard character in a rule's name.** `*` and `?` are always wildcards in a rule. The masks take paths and write such a name as itself.

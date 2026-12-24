@@ -187,7 +187,7 @@ The crate's server hands the handler bytes and takes bytes back. Two refusals ar
 
 No other target is supported. The renderers and `rule` compile wherever `std` does; nothing else is offered there.
 
-The backends are not equivalent and the crate does not pretend they are. Landlock restricts reads to what is granted. Bubblewrap over the host root restricts writes and hides what is masked, and leaves the rest of the host readable. Seatbelt does either, by the profile's starting clause. The network differs most: Landlock can refuse TCP bind and connect, or allow one connect port; Bubblewrap as Orbit runs it shares the host network; Seatbelt offers none, loopback or any.
+The backends are not equivalent and the crate does not pretend they are. Landlock restricts reads to what is granted. Bubblewrap over the host root restricts writes and hides what is masked, and leaves the rest of the host readable. Seatbelt does either, by the profile's starting clause; its masks close a path and do not hide that it is there. The network differs most: Landlock can refuse TCP bind and connect, or allow one connect port; Bubblewrap as Orbit runs it shares the host network; Seatbelt offers none, loopback or any.
 
 ## 6. The staged port
 

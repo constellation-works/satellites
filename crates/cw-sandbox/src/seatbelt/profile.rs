@@ -266,6 +266,10 @@ impl Profile {
     /// it names `file-read-metadata`. One placed after them has to name that
     /// operation ([`Self::raw`]).
     ///
+    /// A denied path cannot be read or listed, and its size, owner and times
+    /// stay closed. Whether it is there, and whether it is a file or a
+    /// directory, is not kept secret.
+    ///
     /// # Errors
     ///
     /// [`Error::Relative`](crate::Error::Relative) and
@@ -339,6 +343,10 @@ impl Profile {
     /// directory that exists above one gets a write deny on itself alone,
     /// so the tree stays where its mask is.
     ///
+    /// A masked path cannot be read or listed, and its size, owner and times
+    /// stay closed. Whether it is there, and whether it is a file or a
+    /// directory, is not kept secret.
+    ///
     /// # Errors
     ///
     /// [`Error::Relative`](crate::Error::Relative) and
@@ -363,8 +371,9 @@ impl Profile {
 
     /// Deny every read and write of exactly each of `files`. A file that
     /// does not exist yet is denied all the same, so one created during the
-    /// run stays hidden. Which earlier grants it outranks, and how the
-    /// directories above it are held, is as for [`Self::mask_subpaths`].
+    /// run cannot be read or written either. Which earlier grants it
+    /// outranks, how the directories above it are held and what can still be
+    /// learned of it are as for [`Self::mask_subpaths`].
     ///
     /// # Errors
     ///
@@ -392,6 +401,10 @@ impl Profile {
     /// directories that stay denied. Each of those gets a metadata read on
     /// itself alone, so resolution can pass through it without listing it
     /// or reading what else it holds.
+    ///
+    /// What stays denied cannot be read or listed, and its size, owner and
+    /// times stay closed, but for those directories' own. Whether a path is
+    /// there, and whether it is a file or a directory, is not kept secret.
     ///
     /// Each denied tree is also denied `file-write-unlink`, as a read deny
     /// of [`Self::read_denies`] is and for the same reason: where a write
