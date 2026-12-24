@@ -8,7 +8,8 @@
 )]
 
 use cw_app::{
-    App, AuditLog, AuditMeta, Ctx, Error as AuditError, Origin, Runtime, Status, Surface, exec,
+    App, AuditLog, AuditMeta, Ctx, Error as AuditError, Item, Origin, Runtime, Status, Surface,
+    exec,
 };
 use cw_base::{Clock, Error, Kind};
 use cw_fs::Cap;
@@ -92,6 +93,41 @@ impl App for WriteNote {
 
     fn target(_: &usize) -> Option<String> {
         None
+    }
+}
+
+/// Hands back the `Debug` output of its context, with an item admitted or an
+/// instruction noted.
+struct Shown;
+
+impl App for Shown {
+    type State = ();
+    type Command = bool;
+    type Outcome = String;
+    type Error = Error;
+
+    fn audit(itemized: &bool) -> Option<AuditMeta> {
+        Some(if *itemized {
+            AuditMeta::itemized("note batch")
+        } else {
+            AuditMeta::new("note show")
+        })
+    }
+
+    fn run(ctx: &Ctx<'_, ()>, itemized: bool) -> Result<String, Error> {
+        if itemized {
+            let batch = ctx
+                .audit()
+                .admit([Item::wrote(Some(SECRET_ARG.to_owned() + " "))])?;
+            return Ok(format!("{ctx:?} {batch:?}"));
+        }
+        ctx.audit().instruction_session(SECRET_ARG);
+        ctx.audit().instruction_message(SECRET_ARG);
+        Ok(format!("{ctx:?}"))
+    }
+
+    fn target(_: &String) -> Option<String> {
+        Some(format!("{SECRET_ARG} "))
     }
 }
 
@@ -387,6 +423,47 @@ fn the_clock_and_actor_come_from_the_context() -> TestResult {
         panic!("one readable line expected, got {lines:?}");
     };
     assert_eq!(record.at, "2026-11-24T09:30:00Z");
+    Ok(())
+}
+
+#[test]
+fn the_debug_output_of_an_origin_follows_the_audit_rule_for_the_actor() -> TestResult {
+    let (_scratch, root) = data_dir()?;
+    let runtime = Runtime::new(&root, ());
+
+    let claim = format!("client v1 token={SECRET_ARG}");
+    let origin = Origin::new(Surface::MCP, Some(claim.clone()));
+    for shown in [
+        format!("{origin:?}"),
+        format!("{origin:#?}"),
+        format!("{:?}", runtime.ctx(&origin)),
+    ] {
+        assert!(!shown.contains(SECRET_ARG), "{shown}");
+        assert!(shown.contains(cw_app::audit::ACTOR_PLACEHOLDER), "{shown}");
+    }
+    assert_eq!(origin.actor(), Some(claim.as_str()));
+
+    let named = Origin::new(Surface::CLI, Some("ada".to_owned()));
+    assert!(format!("{named:?}").contains("\"ada\""), "{named:?}");
+    let unnamed = Origin::new(Surface::CLI, None);
+    assert!(format!("{unnamed:?}").contains("None"), "{unnamed:?}");
+    Ok(())
+}
+
+#[test]
+fn the_debug_output_of_a_run_holds_no_text_the_audit_line_guards() -> TestResult {
+    let (_scratch, root) = data_dir()?;
+    let runtime = Runtime::new(&root, ());
+    let origin = Origin::new(Surface::MCP, Some(format!("client token={SECRET_ARG}")));
+    for (itemized, command) in [(false, "note show"), (true, "note batch")] {
+        let finished = exec::<Shown>(&runtime, &origin, itemized);
+        let shown = format!("{finished:?}");
+        assert!(finished.result().is_ok(), "{shown}");
+        assert!(shown.contains(command), "{shown}");
+        assert!(!shown.contains(SECRET_ARG), "{shown}");
+        let (_, warning) = finished.settle();
+        assert!(warning.is_none());
+    }
     Ok(())
 }
 

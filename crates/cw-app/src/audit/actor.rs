@@ -20,7 +20,7 @@ pub const ACTOR_PLACEHOLDER: &str = "<invalid>";
 /// [`ACTOR_MAX_LEN`] bytes of ASCII letters, digits and `.` `_` `-` `@` `+`
 /// `:` `/`; anything else is written as [`ACTOR_PLACEHOLDER`], never
 /// verbatim and never trimmed to a prefix.
-pub(super) fn recorded(actor: &str) -> &str {
+pub(crate) fn recorded(actor: &str) -> &str {
     if is_identifier(actor, ACTOR_MAX_LEN) {
         actor
     } else {

@@ -23,6 +23,8 @@ use crate::origin::Origin;
 ///
 /// An itemized command's record holds the outcomes of every item it
 /// admitted (none, when it admitted nothing).
+///
+/// Its `Debug` output names the command and nothing else of the record.
 #[must_use = "settle the record after rendering, so a failure to write it can be reported"]
 #[derive(Debug)]
 pub struct Pending {
@@ -178,7 +180,6 @@ enum Owed {
     Itemized(Box<Live>),
 }
 
-#[derive(Debug)]
 struct Entry {
     log: AuditLog,
     wait: Duration,
@@ -195,6 +196,15 @@ impl Entry {
         }
         self.log
             .append_phase(&self.record, &self.outcome, self.wait)
+    }
+}
+
+/// The command only: the record's texts are guarded when its line is encoded.
+impl fmt::Debug for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Entry")
+            .field("command", &self.command)
+            .finish_non_exhaustive()
     }
 }
 

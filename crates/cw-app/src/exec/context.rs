@@ -14,6 +14,8 @@ const AUDIT_WAIT: Duration = Duration::from_secs(5);
 
 /// What a program built at start, owned for the life of the process: its
 /// state, its data directory (where the audit log lives) and its clock.
+///
+/// Its `Debug` output holds the state's own.
 #[derive(Debug)]
 pub struct Runtime<S> {
     state: S,
@@ -98,6 +100,8 @@ impl<S> Runtime<S> {
 /// The borrowed view a command runs against: the program's state, the
 /// clock, the client and the audit handle. A command reads the time and the actor from here,
 /// never from the system, so a test that pins them pins every record.
+///
+/// Its `Debug` output holds the state's own.
 #[derive(Debug)]
 pub struct Ctx<'a, S> {
     state: &'a S,

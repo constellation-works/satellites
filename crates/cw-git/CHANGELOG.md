@@ -8,6 +8,10 @@
   refspec, after `--`.
 - `Rev` can be made from an `&ObjectId`.
 
+### Documentation
+
+- `Rev` and `Call::rev` say what is checked and how to name a commit for sure.
+
 ## 0.1.1
 
 ### Changed
