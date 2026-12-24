@@ -28,6 +28,7 @@ mod group;
 mod outcome;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod reader;
+mod stop;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod supervise;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -38,9 +39,12 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::Error;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use supervise::{Finished, Unstoppable};
 
 pub use cap::{Cap, Overflow};
 pub use outcome::{Captured, End, Outcome, StopSignal};
+pub use stop::{Finish, StopHandle, StoppableRun, Stopped};
 
 /// The grace after `SIGTERM` when the caller sets none.
 const DEFAULT_GRACE: Duration = Duration::from_secs(1);
@@ -64,11 +68,14 @@ const DEFAULT_STDERR: Cap = Cap::truncate(64 << 10);
 ///
 /// # Stopping a run from another thread
 ///
-/// Send this process `SIGTERM`. This works only while that signal has its
-/// default action. The signal is held for the whole process, so every live
-/// run in it stops its child, not only one. When the last live run ends, the
-/// signal is sent on to the process, before that run returns, and the default
-/// action ends the process: this cannot cancel one run and carry on.
+/// Make it with [`stoppable`](Self::stoppable): the handle stops this one run
+/// and the process carries on.
+///
+/// Sending this process `SIGTERM` is for ending all of it, and works only
+/// while that signal has its default action. The signal is held for the whole
+/// process, so every live run in it stops its child, not only one. When the
+/// last live run ends, the signal is sent on to the process, before that run
+/// returns, and the default action ends the process.
 #[must_use = "a Run does nothing until `run` is called"]
 pub struct Run {
     command: Command,
@@ -165,6 +172,31 @@ impl Run {
         self
     }
 
+    /// Split this run into one that can be stopped and the handle that stops
+    /// it. The two belong together: a handle cannot reach another run.
+    ///
+    /// ```no_run
+    /// use cw_supervise::{Finish, Run};
+    /// use std::process::Command;
+    /// use std::time::Duration;
+    ///
+    /// # fn main() -> Result<(), cw_supervise::Error> {
+    /// let (run, handle) = Run::new(Command::new("make"), Duration::from_secs(600)).stoppable();
+    /// std::thread::spawn(move || {
+    ///     std::thread::sleep(Duration::from_secs(5)); // whatever decides to stop it
+    ///     let _in_time = handle.stop();
+    /// });
+    /// match run.run()? {
+    ///     Finish::Ended(outcome) => println!("ended: {:?}", outcome.end),
+    ///     Finish::Stopped(stopped) => println!("stopped; started: {}", stopped.started),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn stoppable(self) -> (StoppableRun, StopHandle) {
+        StoppableRun::new(self)
+    }
+
     /// Start and supervise a child. For a spawned child, attempt a final sweep
     /// and bounded reap; on the normal path, also drain output. A shared
     /// collector retains late leaders (see [`Outcome::swept`]). If a stop
@@ -186,7 +218,10 @@ impl Run {
     pub fn run(self) -> Result<Outcome, Error> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            supervise::run(self)
+            supervise::run(self, &Unstoppable).map(|finished| match finished {
+                Finished::Ended(outcome) => outcome,
+                Finished::Stopped(never, _) => match never {},
+            })
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {

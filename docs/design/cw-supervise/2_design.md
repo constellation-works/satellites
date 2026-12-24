@@ -2,7 +2,7 @@
 title: cw-supervise — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-19
+updated_date: 2026-12-24
 status: Accepted
 feature: cw-supervise
 doc_role: design
@@ -37,6 +37,10 @@ An `Outcome` holds the `End` (`Exited`, `TimedOut`, `OutputLimit` or `Interrupte
 An `Err` is `Spawn` (the program and the `io::Error`) or `Unsupported`, and it carries no `Outcome`. `Spawn` is returned when a child cannot be started, its supervision cannot be set up (signal handling, pipes, threads, or collector capacity), or a required exit status cannot be collected. The status is needed when the child exited on its own with no deadline, held stop signal, or kill-cap overflow; collection may fail because another waiter reaped the leader, the wait failed, or the leader was not reaped within 2 s of the `SIGKILL` attempt, which may itself have been refused. A pre-spawn error or interruption has no group to sweep. After spawn the guard attempts a final sweep and bounded reap before returning an error; cleanup may remain unverified and a pending leader transfers to the collector. The error carries neither captures nor `swept`. On `TimedOut`, `OutputLimit` (including an exited leader with kill-cap overflow), or `Interrupted` the run does not need the status, so unverified or unreaped cleanup instead returns `Ok(Outcome)` with `swept: false` and the captures preserved.
 
 Only `End::Exited` carries an `ExitStatus`. It is produced only when the leader exits on its own, with no deadline, held stop signal or kill-cap overflow. A pipe still held after the sweep does not change `End`, so `Exited` keeps the real status and the held stream is returned with `complete: false`. `TimedOut`, `OutputLimit` and `Interrupted` never carry a status. A timeout, an output overflow and an interruption are outcomes that carry what was captured, not `Err`s, because the stderr of a hung child is the diagnosis. On kill-cap overflow, the outcome follows what the watcher selects, not when the cap is crossed. `End::OutputLimit` is reported when the watcher receives the overflow notice before it selects a deadline. When the watcher selects the leader's own exit instead, the run falls back to the captures and also reports `End::OutputLimit` if any kill-capped stream is marked `truncated`, including a cap crossed during cleanup. A cap crossed, or a notice queued but not yet received, when the watcher selects the deadline does not change that choice (the reader marks the capture truncated and sends the notice in separate steps, so the watcher can select the deadline between them): the run keeps `End::TimedOut` and the captured prefix is marked `truncated`. A held stop signal observed before the final outcome takes precedence as `End::Interrupted` in every case. `Outcome::swept` reports whether cleanup was verified.
+
+`Run::stoppable` splits a run into a `StoppableRun` and a `StopHandle`, made together so that a handle cannot reach another run. The two share one atomic state with three values: open, requested, closed. `StopHandle::stop` moves it from open to requested, and the run moves it from open to closed at the moment it has seen an end of its own, so exactly one of them wins: a request that was accepted makes the run return `Finish::Stopped` even if the watcher saw the child exit first, and any later request is told that it is too late. The watcher reads the state at each look, at most 20 ms apart, after the held stop signals: a real signal goes first. An accepted stop then takes the path of the deadline (polite stop, grace, sweep, reap, drain). Dropping the run closes the state, so a handle that outlives a failed or unused run is answered too.
+
+A run without a handle is the same code with a type that has no value for an accepted stop, so `Run::run` cannot return one.
 
 ## 3. Behaviour, where the two runners differed
 

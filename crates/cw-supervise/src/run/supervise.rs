@@ -6,6 +6,7 @@
         a deadline with capped capture, and no other module spawns"
 )]
 
+use std::convert::Infallible;
 use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Stdio};
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use super::group::{Group, POLL_MAX, POLL_MIN, Reservation};
 use super::reader::Reader;
-use super::{Captured, End, Outcome, Output, Overflow, Run};
+use super::stop::Switch;
+use super::{Captured, End, Outcome, Output, Overflow, Run, Stopped};
 use crate::signal::{self, Hold};
 use crate::{Error, StopSignal};
 
@@ -26,16 +28,65 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 /// How long the readers get after the sweep to reach end of file.
 const DRAIN_WAIT: Duration = Duration::from_secs(2);
 
+/// Whether another thread asked this run to stop.
+pub(super) trait Stop {
+    /// Proof that a request was accepted. A run without a handle has none.
+    type Accepted: Copy;
+
+    fn accepted(&self) -> Option<Self::Accepted>;
+
+    /// Refuse every later request, and return one that was accepted before.
+    fn close(&self) -> Option<Self::Accepted>;
+}
+
+/// Proof that a [`Switch`] accepted a request.
+#[derive(Clone, Copy)]
+pub(super) struct Accepted;
+
+impl Stop for Switch {
+    type Accepted = Accepted;
+
+    fn accepted(&self) -> Option<Accepted> {
+        self.requested().then_some(Accepted)
+    }
+
+    fn close(&self) -> Option<Accepted> {
+        Self::close(self).then_some(Accepted)
+    }
+}
+
+/// A run without a handle: nothing can ask it to stop.
+pub(super) struct Unstoppable;
+
+impl Stop for Unstoppable {
+    type Accepted = Infallible;
+
+    fn accepted(&self) -> Option<Infallible> {
+        None
+    }
+
+    fn close(&self) -> Option<Infallible> {
+        None
+    }
+}
+
+/// How a run finished, with the proof when it was stopped.
+pub(super) enum Finished<A> {
+    Ended(Outcome),
+    Stopped(A, Stopped),
+}
+
 /// Why watching the leader stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Watched {
+#[derive(Clone, Copy)]
+enum Watched<A> {
     Exited,
     TimedOut,
     OutputLimit,
     Interrupted(StopSignal),
+    Stopped(A),
 }
 
-pub(super) fn run(run: Run) -> Result<Outcome, Error> {
+pub(super) fn run<S: Stop>(run: Run, stop: &S) -> Result<Finished<S::Accepted>, Error> {
     let Run {
         mut command,
         deadline,
@@ -54,6 +105,9 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
     let hold = Hold::new().map_err(spawn_error)?;
     if let Some(signal) = signal::pending() {
         return Ok(interrupted_before_spawn(signal));
+    }
+    if let Some(accepted) = stop.accepted() {
+        return Ok(stopped_before_spawn(accepted, hold));
     }
 
     let reservation = Reservation::new().map_err(spawn_error)?;
@@ -79,6 +133,9 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
     if let Some(signal) = signal::pending() {
         return Ok(interrupted_before_spawn(signal));
     }
+    if let Some(accepted) = stop.accepted() {
+        return Ok(stopped_before_spawn(accepted, hold));
+    }
     let mut group = Group::new(command.spawn().map_err(spawn_error)?, reservation);
     // The command holds the parent's copy of a combined log's write end; the
     // log reaches end of file only once it is closed.
@@ -97,8 +154,20 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
 
     // A deadline or grace too far to represent (`Duration::MAX`) saturates
     // to a finite bound, so the run always reaches SIGKILL and never panics.
-    let watched = watch(&mut group, after(started, deadline), &overflow);
-    if matches!(watched, Watched::TimedOut | Watched::Interrupted(_)) {
+    let watched = watch(&mut group, after(started, deadline), &overflow, stop);
+    // From here on a request comes too late. One accepted before, even if the
+    // watcher saw another end first, makes this a stopped run: its caller was
+    // told so.
+    let watched = match (stop.close(), watched) {
+        (Some(accepted), Watched::Exited | Watched::TimedOut | Watched::OutputLimit) => {
+            Watched::Stopped(accepted)
+        }
+        (_, watched) => watched,
+    };
+    if matches!(
+        watched,
+        Watched::TimedOut | Watched::Interrupted(_) | Watched::Stopped(_)
+    ) {
         group.polite_stop();
         group.wait_for_leader(after(Instant::now(), grace));
     }
@@ -118,10 +187,12 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
     let late_signal = hold.finish();
     let watched = match watched {
         Watched::Interrupted(_) => watched,
-        Watched::Exited | Watched::TimedOut | Watched::OutputLimit => {
+        Watched::Exited | Watched::TimedOut | Watched::OutputLimit | Watched::Stopped(_) => {
             late_signal.map_or(watched, Watched::Interrupted)
         }
     };
+    let stdout = stdout.map_or_else(empty, |(_, captured)| captured);
+    let stderr = stderr.map_or_else(empty, |(_, captured)| captured);
     let end = match watched {
         Watched::Interrupted(signal) => End::Interrupted(signal),
         Watched::TimedOut => End::TimedOut,
@@ -136,13 +207,22 @@ pub(super) fn run(run: Run) -> Result<Outcome, Error> {
                 )));
             }
         },
+        Watched::Stopped(accepted) => {
+            let stopped = Stopped {
+                started: true,
+                stdout,
+                stderr,
+                swept,
+            };
+            return Ok(Finished::Stopped(accepted, stopped));
+        }
     };
-    Ok(Outcome {
+    Ok(Finished::Ended(Outcome {
         end,
-        stdout: stdout.map_or_else(empty, |(_, captured)| captured),
-        stderr: stderr.map_or_else(empty, |(_, captured)| captured),
+        stdout,
+        stderr,
         swept,
-    })
+    }))
 }
 
 /// Start the input writer and one reader per output pipe, stdout's first.
@@ -180,13 +260,21 @@ fn start_io(
     Ok(readers)
 }
 
-/// Watch for a held signal, the leader exiting, the deadline passing or a
-/// stream passing a kill cap.
-fn watch(group: &mut Group, deadline: Instant, overflow: &Receiver<()>) -> Watched {
+/// Watch for a held signal, an accepted stop, the leader exiting, the
+/// deadline passing or a stream passing a kill cap.
+fn watch<S: Stop>(
+    group: &mut Group,
+    deadline: Instant,
+    overflow: &Receiver<()>,
+    stop: &S,
+) -> Watched<S::Accepted> {
     let mut poll = POLL_MIN;
     loop {
         if let Some(signal) = signal::pending() {
             return Watched::Interrupted(signal);
+        }
+        if let Some(accepted) = stop.accepted() {
+            return Watched::Stopped(accepted);
         }
         if overflow.try_recv().is_ok() {
             return Watched::OutputLimit;
@@ -209,12 +297,29 @@ fn watch(group: &mut Group, deadline: Instant, overflow: &Receiver<()>) -> Watch
     }
 }
 
-fn interrupted_before_spawn(signal: StopSignal) -> Outcome {
-    Outcome {
+fn interrupted_before_spawn<A>(signal: StopSignal) -> Finished<A> {
+    Finished::Ended(Outcome {
         end: End::Interrupted(signal),
         stdout: empty(),
         stderr: empty(),
         swept: true,
+    })
+}
+
+/// A stop accepted before the child was started, unless a signal arrived
+/// while the run held it.
+fn stopped_before_spawn<A>(accepted: A, hold: Hold) -> Finished<A> {
+    match hold.finish() {
+        Some(signal) => interrupted_before_spawn(signal),
+        None => Finished::Stopped(
+            accepted,
+            Stopped {
+                started: false,
+                stdout: empty(),
+                stderr: empty(),
+                swept: true,
+            },
+        ),
     }
 }
 
