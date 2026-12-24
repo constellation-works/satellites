@@ -27,6 +27,9 @@ environment variable itself; the program passes the snapshot `cw_app::Env::captu
 | `Logging::from_env(&env, app).init()` | `tracing` to stderr at the level `<APP>_LOG` names, `warn` by default |
 | `help::grouped(cmd, groups, width)` | The root help with commands under headings, one-line summaries |
 | `help::check_summaries(&cmd, SUMMARY_LIMIT)` | The check a program's test calls: every summary is one line of at most 70 characters |
+| `help::option_faults(page)` | What is wrong with a printed page's options and arguments: over 100 columns, text on the next line, a default or the values twice |
+| `help::group_faults(&cmd, page)` | What is wrong with its lists of commands: flat up to seven, under headings above |
+| `help::setup_faults(page, tool, own)` | What is wrong with the setup commands every program shares: their order and words |
 
 ## The terminal decision
 
@@ -205,6 +208,11 @@ terminal's width when there is one. Build clap without its `color` and `wrap_hel
 features: both make clap ask the terminal on its own. `help::check_summaries` walks the
 whole command tree and fails on any command whose summary is empty or longer than the
 limit; a program's own test calls it on its assembled parser.
+
+`help::option_faults`, `help::group_faults` and `help::setup_faults` take a page as the built
+program prints it to a pipe and return the faults as text, so a test asserts an empty list
+for every page. They cannot judge the words: each line should say by itself what the option
+does, before its values.
 
 Left out: NDJSON streaming, log files and rotation, a pager, and a panic handler: a panic
 prints Rust's own message, neither escaped nor JSON, and exits 101.

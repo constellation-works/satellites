@@ -4,6 +4,8 @@
 
 ### Added
 
+- `help::option_faults`, `help::group_faults` and `help::setup_faults` check a help page as the
+  program prints it, with the limits `help::OPTION_WIDTH` and `help::GROUP_LIMIT`.
 - `completion::script` returns a shell's completion script as text.
 
 ## 0.1.2
