@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The example is named `note_store`, was `note`, and works under any umask, and the README says what
+  it needs in a project of your own.
+
 ## 0.2.0
 
 ### Breaking

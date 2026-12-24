@@ -6,7 +6,7 @@
 //! RFC 3339 UTC text timestamps, and JSON in a text column with a
 //! `json_valid` check.
 //!
-//! Run with `cargo run -p cw-sqlite --example note`. It works in a
+//! Run with `cargo run -p cw-sqlite --example note_store`. It works in a
 //! temporary directory and removes it on exit.
 
 use cw_sqlite::rusqlite::Transaction;
@@ -34,8 +34,18 @@ fn index_tags(tx: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> {
     tx.execute_batch("CREATE INDEX note_created ON note (created);")
 }
 
+/// A temporary directory only this user can use, whatever the umask: the kit
+/// refuses a data directory that others can write to, or one below such a
+/// directory.
+fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = tempfile::tempdir()?;
+    let scratch = scratch_dir()?;
     let db = Db::new(scratch.path().join("notes.db"), MIGRATIONS).lock_wait(Duration::from_secs(2));
 
     // Before its first write of any kind, a command that must refuse a newer

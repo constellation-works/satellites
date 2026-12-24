@@ -37,7 +37,7 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 `make ci-prose` runs the documentation and policy checks without Rust builds, test suites, or fixture compiles (`standards-check`, `architecture-map`, `readme-releases-test`, `advisor-gate-test`, `ci-scope-test`, `crate-keywords`, `crate-keywords-test`, `dependency-direction`, `mcp-private-runtime`, `source-style`).
 `make ci-fast` is the pre-handoff gate (`ci-prose`, `minimum-test`, `fmt-check`). It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
-`make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, and the hostile-environment run).
+`make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, `examples-test`, `fresh-project-test`, and the hostile-environment run).
 
 In [`.github/workflows/ci.yml`](.github/workflows/ci.yml), check selection follows the [`changes` job](.github/workflows/ci.yml):
 

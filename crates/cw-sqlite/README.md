@@ -132,7 +132,13 @@ its read-only attribute, which does not show what its access list allows.
 ## Example
 
 ```sh
-cargo run -p cw-sqlite --example note
+cargo run -p cw-sqlite --example note_store
+```
+
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-sqlite tempfile
 ```
 
 ## Moving from 0.1

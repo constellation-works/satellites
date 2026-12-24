@@ -104,8 +104,18 @@ fn run(runtime: &Runtime<State>, origin: &Origin, command: Command) -> Result<Va
     result.map(|tally| json!({ "tally": tally }))
 }
 
+/// A temporary directory only this user can use, whatever the umask: the kit
+/// refuses a data directory that others can write to, or one below such a
+/// directory.
+fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
+    let root = scratch_dir()?;
     let runtime = Runtime::new(
         root.path(),
         State {

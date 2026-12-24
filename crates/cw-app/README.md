@@ -229,6 +229,12 @@ cargo run -p cw-app --example command_pair
 cargo run -p cw-app --example itemized
 ```
 
+In a project of your own, add what the two use and copy the files to `examples/`:
+
+```sh
+cargo add cw-app cw-base cw-fs tempfile thiserror
+```
+
 ## License
 
 MIT.

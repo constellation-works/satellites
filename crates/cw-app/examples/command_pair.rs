@@ -103,6 +103,16 @@ fn start_from(env: &Env) -> Result<Option<u64>, String> {
         })
 }
 
+/// A temporary directory only this user can use, whatever the umask: the kit
+/// refuses a data directory that others can write to, or one below such a
+/// directory.
+fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // main reads the environment once, and refuses a value it cannot use
     // before it creates anything or prints anything.
@@ -111,7 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The data directory is a pure function of the captured value (here an
     // explicit root, as `--root` would be).
-    let scratch = tempfile::tempdir()?;
+    let scratch = scratch_dir()?;
     let root = env
         .app("tally")
         .data_dir(Some(&scratch.path().join("data")))?;

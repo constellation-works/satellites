@@ -1,0 +1,117 @@
+"""Run the crates' examples as a reader would, under the umasks in common use.
+
+Usage: examples.py <directory of built examples>
+
+Each example has to end well and print the text named here under umask 022 and
+under 002, the default on Debian and Ubuntu. An example this file does not name
+fails the check, so a new one is either run or left out with a reason.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+UMASKS = (0o022, 0o002)
+DEADLINE = 60
+ROOT = Path(__file__).resolve().parents[2]
+
+MCP_SESSION = "".join(
+    json.dumps({"jsonrpc": "2.0", **message}) + "\n"
+    for message in (
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "examples", "version": "1"},
+            },
+        },
+        {"method": "notifications/initialized"},
+        {
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "tally_add", "arguments": {"amount": 2}},
+        },
+    )
+)
+
+# (crate, example) -> (arguments, standard input, text its output holds)
+RUN = {
+    ("cw-app", "command_pair"): ([], "", "tally: 5"),
+    ("cw-app", "itemized"): ([], "", 'record tag Success target=Some("n-3")'),
+    ("cw-base", "unit_error"): ([], "", "[queue_full]"),
+    ("cw-cli", "note"): (["list"], "", "Groceries for the week"),
+    ("cw-fs", "private_store"): ([], "", "config.json: 16 bytes"),
+    ("cw-git", "read_commit"): ([str(ROOT)], "", "File Cargo.toml"),
+    ("cw-mcp", "tool_pair"): ([], MCP_SESSION, '{\\"tally\\":2}'),
+    ("cw-sqlite", "note_store"): ([], "", "quick_check: ok"),
+    ("cw-supervise", "run_with_deadline"): ([], "", "hung: timed out"),
+    ("cw-testkit", "isolated_child"): ([], "", "greeting=hello"),
+}
+
+# These start a sandbox, which a host can forbid. cw-sandbox's own tests cover
+# the same calls and say when the host cannot confine a child.
+LEFT_OUT = {
+    ("cw-sandbox", name) for name in ("broker", "bwrap", "read_only", "seatbelt")
+}
+
+
+def failure(program, arguments, stdin, expected, umask):
+    """Run one example; return what went wrong, or None."""
+    try:
+        done = subprocess.run(
+            [program, *arguments],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=DEADLINE,
+            umask=umask,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    if done.returncode == 0 and expected in done.stdout:
+        return None
+    return (
+        f"exit {done.returncode}, expected {expected!r}\n{done.stdout}{done.stderr}"
+    )
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    built = Path(sys.argv[1])
+    found = {
+        (path.parts[-3], path.stem) for path in ROOT.glob("crates/*/examples/*.rs")
+    }
+    problems = [
+        f"{crate}: {name} is not named in {Path(__file__).name}"
+        for crate, name in sorted(found - RUN.keys() - LEFT_OUT)
+    ]
+    problems += [
+        f"{crate}: no example {name}"
+        for crate, name in sorted((RUN.keys() | LEFT_OUT) - found)
+    ]
+    # Cargo builds every example into one directory, so the second of two with
+    # the same name replaces the first.
+    names = [name for _, name in found]
+    problems += [
+        f"two examples are named {name}"
+        for name in sorted(set(names))
+        if names.count(name) > 1
+    ]
+    if not problems:
+        for (crate, name), (arguments, stdin, expected) in RUN.items():
+            for umask in UMASKS:
+                wrong = failure(built / name, arguments, stdin, expected, umask)
+                if wrong:
+                    problems.append(f"{crate}: {name} under umask {umask:03o}: {wrong}")
+    if problems:
+        sys.exit("\n".join(problems))
+    print(f"examples: {len(RUN)} ran under {len(UMASKS)} umasks")
+
+
+if __name__ == "__main__":
+    main()
