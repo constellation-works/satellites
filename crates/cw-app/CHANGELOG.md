@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The examples work under any umask, and the README says what they need in a project of your own.
+
 ## 0.1.1
 
 ### Changed

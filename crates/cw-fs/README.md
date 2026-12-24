@@ -174,6 +174,12 @@ process of this user, so a zombie, or another such process that reused the pid, 
 cargo run -p cw-fs --example private_store
 ```
 
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-fs tempfile
+```
+
 ## License
 
 MIT.

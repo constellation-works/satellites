@@ -81,6 +81,12 @@ Deliberate limits, not gaps to be filled:
 cargo run -p cw-base --example unit_error
 ```
 
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-base thiserror
+```
+
 ## License
 
 MIT.

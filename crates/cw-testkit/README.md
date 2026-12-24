@@ -77,6 +77,12 @@ UPDATE_GOLDENS=1 cargo test
 `examples/isolated_child.rs` runs a child in an isolated environment and checks its output
 against a golden: `cargo run -p cw-testkit --example isolated_child`.
 
+In a project of your own, add what it uses and copy the file to `examples/`:
+
+```sh
+cargo add cw-testkit
+```
+
 ## The hostile-environment script
 
 `scripts/hostile-env-test.sh` in this repository runs a whole suite under a read-only decoy
