@@ -109,8 +109,10 @@
 //!   `Error::Locked`. Outside the deadline is SQLite's own retry for a WAL
 //!   read mark (`walTryBeginRead`), which never calls the busy handler: it
 //!   backs off on its own schedule and, when its retries run out, fails with
-//!   `SQLITE_PROTOCOL`, reported as `Error::Sqlite`, not
-//!   `Error::Locked`. A [`Reader`] keeps its call's deadline; inside its
+//!   `SQLITE_PROTOCOL`, reported as `Error::WalUnavailable` by
+//!   [`crate::Db::read_strict`] and by [`crate::Db::read_snapshot`] when both
+//!   sidecars are present, and as `Error::Sqlite` (not `Error::Locked`) by
+//!   other calls. A [`Reader`] keeps its call's deadline; inside its
 //!   snapshot it never waits. A [`Writer`] returned by
 //!   [`crate::Db::open_writer`] shares one deadline for opening and migrating,
 //!   and then keeps a clock-bounded busy handler that gives each subsequent
