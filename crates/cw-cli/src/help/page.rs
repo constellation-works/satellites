@@ -40,9 +40,7 @@ pub fn option_faults(page: &str) -> Vec<String> {
     for line in page.lines() {
         if !line.starts_with(' ') {
             if !line.is_empty() {
-                in_rows = line.strip_suffix(':').is_some_and(|heading| {
-                    heading == "Arguments" || heading.to_lowercase().ends_with("options")
-                });
+                in_rows = line.strip_suffix(':').is_some_and(is_option_heading);
             }
             continue;
         }
@@ -50,7 +48,7 @@ pub fn option_faults(page: &str) -> Vec<String> {
             continue;
         }
         let row = line.trim_start();
-        if !row.starts_with(['-', '<', '[']) || row.starts_with("[default") {
+        if !row.starts_with(['-', '<', '[']) || is_metadata(row) {
             // The rest of a row without text is that row's one fault.
             if has_text {
                 faults.push(format!("the text goes on below its line: {row}"));
@@ -69,6 +67,21 @@ pub fn option_faults(page: &str) -> Vec<String> {
         }
     }
     faults
+}
+
+/// Whether an indented line under options or arguments is clap bracketed
+/// metadata rather than a new row.
+fn is_metadata(row: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "[default",
+        "[possible values:",
+        "[env:",
+        "[alias:",
+        "[aliases:",
+        "[short alias:",
+        "[short aliases:",
+    ];
+    PREFIXES.iter().any(|prefix| row.starts_with(prefix))
 }
 
 /// The default or the values that a row's `text` gives twice.
@@ -216,22 +229,32 @@ pub fn setup_faults(page: &str, tool: &str, own: &[&str]) -> Vec<String> {
     faults
 }
 
-/// The page's lists of commands: what stands between the usage line and the
+/// The page's lists of commands: what stands between the usage block and the
 /// arguments or options.
 fn sections(page: &str) -> Vec<Section<'_>> {
     let mut sections: Vec<Section<'_>> = Vec::new();
-    for line in page.lines().skip_while(|line| !line.starts_with("Usage:")) {
+    for line in page
+        .lines()
+        .skip_while(|line| !line.starts_with("Usage:"))
+        .skip(1)
+    {
         if let Some(row) = line.strip_prefix("  ") {
             if let Some((_, rows)) = sections.last_mut() {
                 let (name, summary) = row.split_once("  ").unwrap_or((row, ""));
                 rows.push((name, summary.trim()));
             }
         } else if let Some(heading) = line.strip_suffix(':') {
-            if heading == "Options" || heading == "Arguments" {
+            if is_option_heading(heading) {
                 break;
             }
             sections.push((heading, Vec::new()));
         }
     }
     sections
+}
+
+/// Whether a section heading introduces arguments or options rather than
+/// commands.
+fn is_option_heading(heading: &str) -> bool {
+    heading == "Arguments" || heading.to_lowercase().ends_with("options")
 }
