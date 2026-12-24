@@ -2,11 +2,11 @@
 title: cw-supervise — Decisions
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-19
+updated_date: 2026-12-24
 status: Accepted
 feature: cw-supervise
 doc_role: decisions
-summary: The choices behind cw-supervise - a small crate rather than a port of Orbit's supervisor, the name, cw-sandbox left alone, refusing on Windows, adoption order, timeouts as outcomes, the crate setting the group, and no built-in allow-list.
+summary: The choices behind cw-supervise - a small crate rather than a port of Orbit's supervisor, the name, cw-sandbox left alone, refusing on Windows, adoption order, timeouts as outcomes, the crate setting the group, no built-in allow-list, and a separate way in for a run another thread can stop.
 ---
 
 # cw-supervise — Decisions
@@ -99,3 +99,22 @@ Waive only the before-return timing in STD-03@3 §R13 for cw-supervise leaders s
 ### Consequences
 
 STD-03@3 §R22 rules out waiting indefinitely for a delayed or refused kill. One shared worker retains and polls each late child until collection, `ECHILD` or supervisor process exit. It never signals. Reserving one of 64 slots before spawning bounds both outstanding ownership and scan work, even when no child exits. This ceiling suits command-line callers and avoids a new thread per timeout. A full pool refuses the run before spawn. Pending cleanup cannot yield a verified sweep or a clean exit.
+
+## A stoppable run is a separate way in
+
+**Recorded:** 2026-12-24 · approved by the g-27 colonel under the operator's grant of 2026-12-23
+
+### Context
+
+Scribe's worker has to stop one provider call when summaries are switched off, and carry on for another provider. The only way was `SIGTERM` to its own process, which ends the worker too.
+
+### Decision
+
+`Run::stoppable` returns the run with its handle, and that run returns `Finish`: `Ended(Outcome)` or `Stopped(Stopped)`. `End` gets no new case. `Finish` is exhaustive, because a run came to an end of its own or was stopped; `Stopped` is `#[non_exhaustive]`.
+
+### Consequences
+
+- No caller of `Run::run` changes. A new case in `End` would have broken every match on it, most of them in programs that never stop a run.
+- A caller that asks for a handle has to handle the stopped case; one that does not cannot meet it.
+- An accepted stop gives up the exit status, also when the child exited by itself at that moment. The caller was told that the stop was in time, and two answers that disagree would be worse.
+- Left out: a condition the run checks by itself, a reason text, and one handle for several runs.

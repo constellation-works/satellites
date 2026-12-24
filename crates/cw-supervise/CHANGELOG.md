@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Run::stoppable` returns a `StoppableRun` and a `StopHandle`, with which another thread stops
+  that one run while the process and its other runs carry on. The run returns `Finish::Ended` with
+  the `Outcome` as before, or `Finish::Stopped`. `Run::run`, `End` and `Outcome` are unchanged.
+
 ## 0.1.1
 
 ### Changed

@@ -15,7 +15,7 @@ slow-timeout = { period = "15s", terminate-after = 2 }
 # The cw-supervise run tests measure wall-clock time (a grace, a drain wait).
 # Each runs alone, with a tighter deadline of its own.
 [[profile.default.overrides]]
-filter = "package(cw-supervise) & (binary(group) | binary(output))"
+filter = "package(cw-supervise) & (binary(group) | binary(output) | binary(stop))"
 threads-required = "num-test-threads"
 slow-timeout = { period = "15s", terminate-after = 2 }
 

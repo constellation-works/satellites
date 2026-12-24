@@ -1,7 +1,7 @@
 //! Run a child process within bounds: in its own process group, with a
-//! required deadline, a polite stop at the deadline or when the watcher sees
-//! a held signal, a final group-sweep attempt and bounded leader reap for a
-//! spawned child, and capped output.
+//! required deadline, a polite stop at the deadline, on request or when the
+//! watcher sees a held signal, a final group-sweep attempt and bounded leader
+//! reap for a spawned child, and capped output.
 //!
 //! ```no_run
 //! use cw_supervise::{Cap, End, Run, env};
@@ -30,7 +30,8 @@
 //!
 //! - [`run`](mod@run): [`Run`], the builder, and what a run returns: an
 //!   [`Outcome`] with its [`End`] and each stream's [`Captured`] bytes, each
-//!   kept within a [`Cap`].
+//!   kept within a [`Cap`]. [`Run::stoppable`] adds a [`StopHandle`] with which
+//!   another thread stops that one run.
 //! - [`env`](mod@env): clear a command's environment and pass only named variables.
 //! - [`error`]: the [`Error`] a run fails with, which is only a failure to
 //!   start or supervise the child, or an unsupported platform. A timeout,
@@ -42,7 +43,8 @@
 //!   group and sets all three stdio handles itself, so a caller cannot forget
 //!   either. Program, arguments, environment, working directory and inherited
 //!   descriptors stay the caller's; the crate closes no descriptor.
-//! - **When the watcher sees a deadline or held stop signal** it attempts
+//! - **When the watcher sees a deadline, an accepted [`StopHandle::stop`] or a
+//!   held stop signal** it attempts
 //!   `SIGTERM` followed by `SIGCONT`, waits up to the grace (ending early once
 //!   the leader exits), then attempts a `SIGKILL` sweep followed by a bounded
 //!   leader wait and, unless `ECHILD` already showed the leader was reaped
@@ -176,4 +178,7 @@ pub mod run;
 mod signal;
 
 pub use error::Error;
-pub use run::{Cap, Captured, End, Outcome, Overflow, Run, StopSignal};
+pub use run::{
+    Cap, Captured, End, Finish, Outcome, Overflow, Run, StopHandle, StopSignal, StoppableRun,
+    Stopped,
+};

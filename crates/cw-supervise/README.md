@@ -1,8 +1,8 @@
 # cw-supervise
 
 Run a child process within bounds: in its own process group, with a required deadline,
-a polite stop at the deadline or when the watcher sees a held signal, a final group-sweep
-attempt and bounded leader reap for a spawned child, and capped output.
+a polite stop at the deadline, on request or when the watcher sees a held signal, a final
+group-sweep attempt and bounded leader reap for a spawned child, and capped output.
 Runs synchronously on standard-library threads. The crate uses `libc` for POSIX signal
 actions and masks in `src/signal/` and for macOS group membership in `src/run/group/darwin.rs`.
 
@@ -31,15 +31,44 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
 | `End` | `Exited(ExitStatus)`, `TimedOut`, `OutputLimit` or `Interrupted(StopSignal)` |
 | `StopSignal` | `Interrupt` (`SIGINT`), `Terminate` (`SIGTERM`) or `Hangup` (`SIGHUP`) |
 | `Captured` | `bytes`, `truncated` (more than the cap was written), `complete` (read to its end) |
+| `Finish` | What a stoppable run returns: `Ended(Outcome)` or `Stopped(Stopped)` |
+| `Stopped` | `started` (whether there was a child), both captures and `swept`; no exit status |
 | `Cap` | `truncate(n)`: keep `n` bytes, drain the rest; `kill(n)`: keep `n` bytes and request a final group sweep; check `Outcome::swept` to verify cleanup |
+
+## Stopping one run
+
+```rust
+let (run, handle) = Run::new(command, Duration::from_secs(600)).stoppable();
+std::thread::spawn(move || {
+    // when something decides that the run should stop
+    let in_time = handle.stop();
+});
+match run.run()? {
+    Finish::Ended(outcome) => { /* as from Run::run */ }
+    Finish::Stopped(stopped) => { /* stopped.started, .stdout, .stderr, .swept */ }
+}
+```
+
+- The group gets what it gets at the deadline: `SIGTERM` and `SIGCONT`, the grace, the final
+  sweep. The run returns after that. Other runs and the process carry on.
+- While the child runs, the run looks for a stop at least every 20 ms. `SIGTERM` follows within
+  that, plus the time the system takes to schedule the thread that waits in the run.
+- `stop()` takes no lock and returns at once. `true` says that the request came in time. The run
+  then returns `Stopped`, also when the child exits by itself before the signal reaches it; its
+  status is not reported. `false` says that the run had already ended or failed, or was dropped.
+- Two things go before a request in time: a real stop signal to the process, which makes the run
+  `Ended` with `End::Interrupted`, and an `Error`.
+- A stop before the start is in time: no child is started, and `Stopped::started` is `false`.
+- A second `stop()`, and one through a clone, answers as the first did. Dropping a handle stops
+  nothing. A handle belongs to the one run it was made with.
 
 ## Guarantees
 
 - **The crate isolates the child.** It sets the new process group and all three stdio handles
   on the caller's command, so a caller cannot forget them. Program, arguments, environment,
   working directory and inherited descriptors stay the caller's; nothing is closed.
-- **When the watcher sees a deadline or held stop signal**, it attempts `SIGTERM` followed by
-  `SIGCONT`, waits up to the grace (ending early once the leader exits), then attempts
+- **When the watcher sees a deadline, an accepted stop or a held stop signal**, it attempts
+  `SIGTERM` followed by `SIGCONT`, waits up to the grace (ending early once the leader exits), then attempts
   a `SIGKILL` sweep followed by a bounded leader wait and, unless `ECHILD`
   already showed the leader was reaped elsewhere, a nonblocking reap.
 - **The supervisor holds default stop signals.** During a run, `SIGINT`, `SIGTERM`
@@ -129,11 +158,11 @@ environment. The crate ships no list of names.
 - A deadline or grace longer than about ten years is treated as ten years.
 - The deadline and the grace are measured on a clock that does not count the time the machine
   sleeps, on macOS and Linux: a run that spans a sleep ends that much later by the wall clock.
-- Another thread stops a run by sending this process `SIGTERM`. This works only while that
-  signal has its default action. The signal is held for the whole process, so every live run
-  in it stops its child, not only one. When the last live run ends, the signal is sent on to
-  the process, before that run returns, and the default action ends the process: this cannot
-  cancel one run and carry on.
+- Sending this process `SIGTERM` ends all of it, not one run (see
+  [Stopping one run](#stopping-one-run) for that). It works only while that signal has its
+  default action. The signal is held for the whole process, so every live run in it stops its
+  child. When the last live run ends, the signal is sent on to the process, before that run
+  returns, and the default action ends the process.
 - Set the process actions for `SIGINT`, `SIGTERM` and `SIGHUP` before starting
   supervised runs. Change those actions only when no runs are live.
 - A host that takes those signals with `sigwait` or `signalfd` keeps them, and runs do
@@ -152,7 +181,7 @@ does not offer what these do:
 
 - `process-wrap`, `command-group`: wrappers and handles the caller drives, Windows job
   objects and async use.
-- `shared_child`: a handle another thread can use to stop one run.
+- `shared_child`: a handle several threads can wait on and kill through.
 - `duct`: pipelines and redirections.
 - `tokio::process`: asynchronous I/O and streaming readers.
 - systemd or cgroup kill: containment of the whole process tree. A process group is not

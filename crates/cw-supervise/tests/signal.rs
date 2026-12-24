@@ -16,7 +16,7 @@ mod signal {
     pub(super) mod fixture;
 }
 
-use cw_supervise::{End, Error, Outcome, Run, StopSignal};
+use cw_supervise::{End, Error, Finish, Outcome, Run, StopSignal};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, waitid};
 use std::env;
@@ -160,6 +160,11 @@ fn a_run_started_after_a_signal_was_recorded_does_not_spawn() -> TestResult {
 }
 
 #[test]
+fn a_real_signal_goes_before_a_stop_handle() -> TestResult {
+    send_term_to_slow_run("stop", &["child", "grandchild", "slow"])
+}
+
+#[test]
 fn a_child_stopped_at_the_deadline_handles_term_during_grace() -> TestResult {
     run_helper("stopped")
 }
@@ -187,6 +192,7 @@ fn signal_helper() -> TestResult {
         "restore" => restored_after_run(),
         "concurrent" => concurrent(),
         "pending" => already_pending(),
+        "stop" => stop_with_signal(),
         "stopped" => stopped_at_deadline(),
         "after_run" => after_run(),
         case => Err(format!("unknown signal fixture: {case}").into()),
@@ -333,6 +339,31 @@ fn already_pending() -> TestResult {
     assert_interrupted(&outcome);
     assert!(outcome.swept && outcome.stdout.complete && outcome.stderr.complete);
     assert!(outcome.stdout.bytes.is_empty() && outcome.stderr.bytes.is_empty());
+    assert!(!Path::new("unexpected-child").exists());
+    finish_slow_run(slow)
+}
+
+/// Two runs are asked to stop as SIGTERM reaches the process: one that is
+/// live and one that has not started. The signal goes first in both.
+fn stop_with_signal() -> TestResult {
+    fixture::set(Signal::TERM, libc::SIG_DFL)?;
+    let slow = start_run(waiting_child("slow", "1"), WAIT + WAIT);
+    let (live, stop) = Run::new(child_with_grandchild(), DEADLINE).stoppable();
+    let live = thread::spawn(move || live.run());
+    fixture::block_term()?;
+    wait_for_path(Path::new("stopping"))?;
+    // The process holds the signal now, and the live run may still be in its
+    // grace: whichever comes first there, it reports the signal.
+    let _in_time = stop.stop();
+    let live = live.join().map_err(|_panic| "the live run panicked")??;
+    let (late, stop) = Run::new(sh("printf spawned > unexpected-child", &[]), WAIT).stoppable();
+    assert!(stop.stop());
+    for finish in [live, late.run()?] {
+        match finish {
+            Finish::Ended(outcome) => assert_interrupted(&outcome),
+            Finish::Stopped(stopped) => return Err(format!("{stopped:?}").into()),
+        }
+    }
     assert!(!Path::new("unexpected-child").exists());
     finish_slow_run(slow)
 }
