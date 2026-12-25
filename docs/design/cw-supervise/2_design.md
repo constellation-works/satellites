@@ -2,7 +2,7 @@
 title: cw-supervise — Design
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-24
+updated_date: 2026-12-25
 status: Accepted
 feature: cw-supervise
 doc_role: design
@@ -74,12 +74,12 @@ Before spawn each run reserves one of 64 slots. The guard signals the group and 
 
 One process-lifetime thread starts with all blockable signals masked so it stays out of signal delivery, and scans every pending slot once per pass with nonblocking waits and parks for up to 20 ms between active passes. A transfer wakes it. A stalled child or recurring wait error retains one slot without delaying other children. The worker never signals. Collection frees capacity and cannot revise a returned outcome. The pool refuses excess runs before spawn with `Error::Spawn` and `WouldBlock`. Worker startup failure is cached and prevents spawning. The [timing decision](4_decisions.md#late-leader-collection) scopes the exception to STD-03@3 §R13 while preserving §R22.
 
-- A descendant that calls `setsid` or daemonizes is not swept. It can keep a reader or stdin-writer thread blocked, with its pipe, after the run returns, until it closes the pipe. Orbit's supervisor is the reference if a consumer needs this.
+- A descendant that calls `setsid`, `setpgid` or daemonizes is not swept and does not make `Outcome::swept` false; a leader that moved itself to another process group is reported with `swept: false`. Such a descendant can keep a reader or stdin-writer thread, with its pipe, after the run returns. Once the run takes the capture, a reader keeps none of what it reads: under `Cap::truncate` it drains and discards until EOF (the pipe closes), and under `Cap::kill` it stops and closes the pipe at the next bytes it reads. Orbit's supervisor is the reference if a consumer needs this.
 - A stopped member of the group is continued during the polite stop so it can act on the pending `SIGTERM`; a running member can observe `SIGCONT` if it handles that signal. This narrows the scope's non-goal for stopped descendants; it does not remove the `setsid` limit.
 - `SIGKILL`, a crash or the default action of `SIGQUIT` can end the supervising process before it cleans up.
 - The caller reaps its children only through this crate: no other waiter, and `SIGCHLD` neither ignored nor set with `SA_NOCLDWAIT`.
 - A deadline or grace longer than about ten years is treated as ten years.
-- On macOS the kernel can return `EPERM` from a group sweep when only zombies remain. The supervisor checks membership with `proc_listpgrppids` while the exited leader is still unreaped. The refusal counts as swept when the snapshot contains only that leader and the reap succeeds. A separate state check of an additional PID could miss a descendant forked after the snapshot, so additional members and inconclusive snapshots leave `swept` false.
+- On macOS a group signal does not reach a child whose fork has not finished, so `Outcome::swept` does not depend on what `SIGKILL` returned (such as `EPERM`). While the leader stays unreaped, the supervisor waits for it to exit and polls `proc_listpgrppids` (`only_exited_leader`), re-signalling `SIGKILL` to the group within the same 2 s reap wait until the snapshot contains only that exited leader. A separate state check of an additional PID could miss a descendant forked after the snapshot, so additional members (including one this process may not signal or a killed member whose parent outside the group has not reaped it), inconclusive snapshots, a timeout or a leader reaped elsewhere leave `swept` false. On both Linux and macOS, a leader that moved to another process group (`leader_left_the_group`) is always reported with `swept: false`, and `Outcome::swept` requires the leader reap to succeed. On Linux a `SIGKILL` that the group took is enough, and a successful signal can leave members alive that this process may not signal.
 - Linux and macOS only; there is no weaker fallback.
 
 ## 5. The environment helper
