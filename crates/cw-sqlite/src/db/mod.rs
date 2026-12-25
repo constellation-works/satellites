@@ -383,7 +383,10 @@ impl Db {
     /// deadline is SQLite's own retry for a WAL read mark (`walTryBeginRead`),
     /// which never calls the busy handler: it backs off on its own schedule
     /// and, when its retries run out, fails with `SQLITE_PROTOCOL`, reported as
-    /// [`Error::Sqlite`], not [`Error::Locked`]. A [`Writer`] returned by
+    /// [`Error::WalUnavailable`] by [`Db::read_strict`] and by
+    /// [`Db::read_snapshot`] when both sidecars are present, and as
+    /// [`Error::Sqlite`] (not [`Error::Locked`]) by other calls. A [`Writer`]
+    /// returned by
     /// [`Db::open_writer`] shares one deadline while opening and migrating,
     /// and then keeps a clock-bounded busy handler that gives each subsequent
     /// lock wait (and each [`Writer::checkpoint_truncate`] call) up to
