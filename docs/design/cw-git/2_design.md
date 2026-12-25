@@ -35,13 +35,13 @@ These hold for every call, in both profiles. A caller cannot turn one off.
 
 ### 2.1 The sealed profile
 
-For a read whose answer must depend on the repository's objects alone. It is canon's module as built, plus three config pins.
+For a read whose answer must depend on the repository's objects alone. It is canon's module as built, plus four config pins.
 
 - The environment is cleared. The child gets the search path the caller hands in, and nothing else of the caller's.
-- No system or global config: `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`.
+- No system or global config and no system attributes: `GIT_CONFIG_NOSYSTEM=1`, `GIT_ATTR_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`.
 - No replace objects and no fetch of a missing object: `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`.
 - `LC_ALL=C`.
-- New with the crate: `-c core.hooksPath=/dev/null`, `-c core.fsmonitor=false` and `-c protocol.allow=never`. The repository's own config file is still read, because git has no switch to ignore it. An empty `GIT_ALLOW_PROTOCOL` also blocks per-protocol config overrides. For custom calls, review the helper programs the subcommand can invoke (section 12).
+- New with the crate: `-c core.hooksPath=/dev/null`, `-c core.fsmonitor=false`, `-c protocol.allow=never` and `-c log.showSignature=false`. The repository's own config file is still read, because git has no switch to ignore it. An empty `GIT_ALLOW_PROTOCOL` also blocks per-protocol config overrides. For custom calls, review the helper programs the subcommand can invoke (section 12).
 
 ### 2.2 The operator profile
 
@@ -167,9 +167,9 @@ pub enum EntryKind { File, Executable, Link, Submodule }
 ```
 
 - `commit` is `rev-parse --verify --quiet <rev>^{commit}`. Exit 1 is `Error::RevUnknown`. The reply must be 40 or 64 hex digits.
-- `entries` is `ls-tree -r -z --long --full-tree`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`. An empty list means no entries matched. Ordinary commits omit empty directories, but plumbing commands can create an empty tree.
+- `entries` is `ls-tree -r -z --long --full-tree`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`, as is a directory with a `.` or `..` component, an empty component or a leading `/` (trailing slashes aside, and `""` for the root excepted): that path cannot name a tree directory and is refused before Git starts. An empty list means no entries matched. Ordinary commits omit empty directories, but plumbing commands can create an empty tree.
 - `entries_limited` sets the cap on `ls-tree` output; `entries` delegates to it with 1 MiB. A listing past the cap is `Error::TooLarge { limit }`, with `limit` the cap in bytes of output. The cap bounds the listing, not the sizes of the blobs it names.
-- `entry` is a non-recursive `ls-tree -z --long --full-tree`, with the path as a literal path, read by the same record parser as `entries`. A file, executable, link or submodule is `Some(Entry)`, with `Entry::path` from the tree root. An absent path is `None`. A directory, or the root (`""`), is `Error::NotFile`. A trailing slash names a directory only, so a file at `path/` is absent. `Entry` and `EntryKind` stay "one non-directory entry".
+- `entry` is a non-recursive `ls-tree -z --long --full-tree`, with the path as a literal path, read by the same record parser as `entries`. A file, executable, link or submodule is `Some(Entry)`, with `Entry::path` from the tree root. An absent path is `None`. A directory is `Error::NotFile`; the root (`""`) and any path with a `.` or `..` component, an empty component or a leading `/` are refused as `Error::NotFile` before Git starts. A trailing slash names a directory only, so a file at `path/` is absent. A reply that names a different path than the one asked for is `Error::Unreadable`, except on macOS, where Git may respell a non-ASCII path and the check is skipped. `Entry` and `EntryKind` stay "one non-directory entry".
 - In both reads an unknown mode or object type is `Error::Unreadable` (fail closed; the caller maps it), and a `BAD` size on a file or link means the object is missing: `Error::ObjectMissing`.
 - `blobs` is one `cat-file --batch`. Each header is checked against the id asked for; a missing object is `Error::ObjectMissing`; anything that is not a blob is `Error::Unreadable`.
 - `entries` reports sizes and reads no blob, so a caller checks its own size limits before it calls `blobs`. canon's order of work is kept: sizes are checked before bytes are read.
@@ -186,8 +186,8 @@ One enum, with a kind for each variant, as `cw-fs` and `cw-sqlite` do. The adopt
 | --- | --- | --- |
 | `RevInvalid { rev }` | `Rev::new` refused it | `Refused` |
 | `RevUnknown { rev }` | it names no commit | `NotFound` |
-| `NotDirectory { path }` | `entries` was given a file | `Refused` |
-| `NotFile { path }` | `entry` was given a directory | `Refused` |
+| `NotDirectory { path }` | `entries`/`entries_limited` was given a file, or a path that cannot name a tree directory (a `.` or `..` component, an empty component or a leading `/`; refused before Git starts) | `Refused` |
+| `NotFile { path }` | `entry` was given a directory or the root (`""`), or a path that cannot name a tree entry (a `.` or `..` component, an empty component or a leading `/`; refused before Git starts) | `Refused` |
 | `ObjectMissing { object }` | not in the repository: a shallow or partial clone, or a pruned object | `NotFound` |
 | `TooLarge { limit }` | `blobs` past its limit, or a listing past its cap | `Refused` |
 | `Unavailable(cw_supervise::Error)` | `git` could not be started | `Config` |
@@ -195,7 +195,7 @@ One enum, with a kind for each variant, as `cw-fs` and `cw-sqlite` do. The adopt
 | `TimedOut { call, deadline }` | the deadline passed | `Io` |
 | `Interrupted { call, signal }` | the supervisor returned `End::Interrupted` | `Io` |
 | `OutputLimit { call }` | standard output passed its cap | `Io` |
-| `Unreadable { call }` | git printed something the reader cannot read | `Internal` |
+| `Unreadable { call }` | git printed something the reader cannot read, including an `entry` reply naming a different path than asked for (except a respelled non-ASCII path on macOS) | `Internal` |
 
 `Failed` carries standard error capped at 64 KiB and marked when cut (STD-03 §R15). A failed commit hook's output is in it, which is what the operator needs to see. `call` is the subcommand, never the arguments, so no message or path from input lands in an error by accident.
 
@@ -220,7 +220,7 @@ An earlier answer kept canon's git code in canon until canon's first build step 
 
 Each tool takes the crate when it moves its kit pin. No tool is changed by the crate being built.
 
-**First, the kit.** `cw-git` is built from canon's module: `git()` becomes `Git::run`, the three reads become section 5, and the tests about git's behaviour move with the code (section 11). New code is the `Call` builder, the operator profile, the three pins and the test support.
+**First, the kit.** `cw-git` is built from canon's module: `git()` becomes `Git::run`, the three reads become section 5, and the tests about git's behaviour move with the code (section 11). New code is the `Call` builder, the operator profile, the four pins and the test support.
 
 **Second, canon.** Its `git/` module becomes an adapter over `Git::sealed`: about the size of the name and size rules it keeps. `canon-core` gains the `cw-git` edge and drops `cw-supervise`, which it names only for the git child. Its tests of its own rules stay. No command's behaviour changes.
 
@@ -265,7 +265,7 @@ New:
 
 ## 12. Limits
 
-- **The repository's own config is read in both profiles.** The sealed profile pins hooks, fsmonitor and Git transports. Custom calls may still use configured helpers such as filters, diff drivers, aliases or editors. Use external supervision for sandbox containment.
+- **The repository's own config is read in both profiles.** The sealed profile pins hooks, fsmonitor, signature display and Git transports. Custom calls may still use configured helpers such as filters, diff drivers, aliases or editors. Use external supervision for sandbox containment.
 - **An option that runs a program can still be written in source.** `--upload-pack` or `rebase -x` as a `flag` is a line a reviewer can see, not one the crate refuses. orbit refuses such options at run time; whether the crate should is left to orbit's design.
 - **Parent stop signals follow the supervisor's rules.** `cw-supervise` holds `SIGINT`, `SIGTERM` and `SIGHUP` with default actions, cleans up the child group, and sends the signal back to the parent. If the caller receives an outcome, `cw-git` reports `Interrupted` with kind `Io`. Crashes and unhandled signals such as `SIGKILL` can still end the parent before cleanup.
 - **Linux and macOS only**, as `cw-supervise` is.
