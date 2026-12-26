@@ -59,6 +59,9 @@ const NEWER: &[Step] = &[STEP_1, STEP_2, STEP_3];
 
 const SUPPORTED: u32 = 2;
 
+/// The size of a page of the databases the crate makes.
+const PAGE: usize = 4096;
+
 // --- The log, as the tests read and write it themselves --------------------
 
 const WAL_HEADER: usize = 32;
@@ -787,6 +790,123 @@ fn a_file_that_is_not_a_database_is_corrupt() -> TestResult {
     std::fs::write(&path, vec![0x5a; 8192])?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     check(&this(&path), &Outcome::Corrupt)
+}
+
+/// A store of several pages whose rows, and the steps past version 1 that
+/// `migrations` has, are in its log, and the bytes its main file has once a
+/// checkpoint has copied them.
+fn grown(migrations: &'static [Step]) -> Result<(Store, Vec<u8>), Boxed> {
+    let store = Store::empty()?;
+    let db = Db::new(&store.path, migrations);
+    let conn = db.open_writer()?.into_connection();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.execute(
+        "WITH RECURSIVE n (v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 5000)
+         INSERT INTO t SELECT v FROM n",
+        [],
+    )?;
+    drop(conn);
+    let twin = tempfile::tempdir()?;
+    let copy = twin.path().join("store.db");
+    std::fs::copy(&store.path, &copy)?;
+    std::fs::copy(store.wal(), sidecar(&copy, "-wal"))?;
+    Db::new(&copy, migrations).checkpoint_truncate()?;
+    let after = std::fs::read(&copy)?;
+    assert!(after.len() > std::fs::read(&store.path)?.len() + 4 * PAGE);
+    Ok((store, after))
+}
+
+/// The store's main file as a checkpoint leaves it that stops after `pages`.
+fn stop_the_checkpoint(store: &Store, after: &[u8], pages: usize) -> TestResult {
+    let before = std::fs::read(&store.path)?;
+    let mut main = after[..pages * PAGE].to_vec();
+    main.extend(before.get(pages * PAGE..).unwrap_or_default());
+    std::fs::write(&store.path, main)?;
+    Ok(())
+}
+
+#[test]
+fn a_checkpoint_stopped_after_any_page_leaves_a_compatible_store_ok() -> TestResult {
+    let pages = grown(THIS)?.1.len() / PAGE;
+    for copied in 0..=pages {
+        for shm in [true, false] {
+            let (store, after) = grown(THIS)?;
+            stop_the_checkpoint(&store, &after, copied)?;
+            if !shm {
+                std::fs::remove_file(sidecar(&store.path, "-shm"))?;
+            }
+            check(&store.db(), &Outcome::Ok)
+                .map_err(|error| format!("{copied} of {pages} pages, -shm {shm}: {error}"))?;
+            let rows: i64 = store
+                .db()
+                .read()?
+                .query_row("SELECT count(*) FROM t", [], |row| row.get(0))?;
+            assert_eq!(rows, 5000, "{copied} of {pages} pages");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_checkpoint_stopped_after_any_page_never_hides_a_newer_store() -> TestResult {
+    let pages = grown(NEWER)?.1.len() / PAGE;
+    for copied in 0..=pages {
+        let (store, after) = grown(NEWER)?;
+        stop_the_checkpoint(&store, &after, copied)?;
+        // The rows came after the step, so every reader sees version 3.
+        check(&store.db(), &Outcome::Incompatible(3))
+            .map_err(|error| format!("{copied} of {pages} pages: {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_checkpoint_stopped_after_a_newer_migration_as_the_last_commit_is_never_ok() -> TestResult {
+    let (store, _) = grown(THIS)?;
+    // The migration is the log's last transaction: nothing was committed after it.
+    let conn = Db::new(&store.path, NEWER).open_writer()?.into_connection();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    drop(conn);
+    let log = std::fs::read(store.wal())?;
+    let before = std::fs::read(&store.path)?;
+    let twin = tempfile::tempdir()?;
+    let copy = twin.path().join("store.db");
+    std::fs::write(&copy, &before)?;
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::write(sidecar(&copy, "-wal"), &log)?;
+    std::fs::set_permissions(
+        sidecar(&copy, "-wal"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
+    Db::new(&copy, NEWER).checkpoint_truncate()?;
+    let after = std::fs::read(&copy)?;
+    let pages = after.len() / PAGE;
+    for copied in 0..=pages {
+        std::fs::write(&store.path, &before)?;
+        stop_the_checkpoint(&store, &after, copied)?;
+        // Once the first page is copied and the file is whole, it names version 3 itself.
+        let expected = if copied == pages {
+            Outcome::Incompatible(3)
+        } else {
+            Outcome::Unsettled { low: 2, high: 3 }
+        };
+        check(&store.db(), &expected)
+            .map_err(|error| format!("{copied} of {pages} pages: {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_main_file_the_log_cannot_complete_is_corrupt() -> TestResult {
+    // Cut short with nothing in the log.
+    let (store, after) = grown(THIS)?;
+    std::fs::write(&store.path, &after[..2 * PAGE])?;
+    std::fs::write(store.wal(), b"")?;
+    check(&store.db(), &Outcome::Corrupt)?;
+    // No database, whatever the log holds.
+    let (store, _) = grown(THIS)?;
+    std::fs::write(&store.path, vec![b'x'; 2 * PAGE])?;
+    check(&store.db(), &Outcome::Corrupt)
 }
 
 #[test]
