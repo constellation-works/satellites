@@ -1,9 +1,9 @@
 //! The server the wire tests run: five tools over a call counter.
 
-use cw_app::{Origin, Runtime};
+use cw_app::Runtime;
 use cw_base::{Error, Kind};
 use cw_mcp::testing::Harness;
-use cw_mcp::{Access, Server, ServerInfo, Tool};
+use cw_mcp::{Access, Server, ServerInfo, Tool, ToolCall, ToolFailure, ToolReply};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,30 +37,40 @@ fn count(runtime: &Runtime<Calls>) {
     runtime.state().fetch_add(1, Ordering::SeqCst);
 }
 
-fn echo(runtime: &Runtime<Calls>, origin: &Origin, input: EchoInput) -> Result<Value, Error> {
+fn echo(
+    runtime: &Runtime<Calls>,
+    call: &ToolCall,
+    input: EchoInput,
+) -> Result<ToolReply, ToolFailure> {
     count(runtime);
     Ok(json!({
         "text": input.text,
-        "surface": origin.surface().as_str(),
-        "actor": origin.actor(),
-    }))
+        "surface": call.origin().surface().as_str(),
+        "actor": call.origin().actor(),
+    })
+    .into())
 }
 
-fn list(runtime: &Runtime<Calls>, _: &Origin, _: NoInput) -> Result<Value, Error> {
+fn list(runtime: &Runtime<Calls>, _: &ToolCall, _: NoInput) -> Result<ToolReply, ToolFailure> {
     count(runtime);
-    Ok(json!([1, 2, 3]))
+    Ok(json!([1, 2, 3]).into())
 }
 
-fn fail(runtime: &Runtime<Calls>, _: &Origin, input: FailInput) -> Result<Value, Error> {
+fn fail(
+    runtime: &Runtime<Calls>,
+    _: &ToolCall,
+    input: FailInput,
+) -> Result<ToolReply, ToolFailure> {
     count(runtime);
     Err(if input.busy {
         Error::new(Kind::Busy, "fixture_busy", Failed)
     } else {
         Error::new(Kind::Refused, "fixture_refused", Failed)
-    })
+    }
+    .into())
 }
 
-fn explode(runtime: &Runtime<Calls>, _: &Origin, _: NoInput) -> Result<Value, Error> {
+fn explode(runtime: &Runtime<Calls>, _: &ToolCall, _: NoInput) -> Result<ToolReply, ToolFailure> {
     count(runtime);
     panic!("the fixture panicked on purpose");
 }

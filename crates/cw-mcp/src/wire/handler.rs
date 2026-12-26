@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::payload;
 use crate::server::Shared;
+use crate::tool::ToolCall;
 
 /// The request methods this server answers beyond the handshake.
 const SERVED_METHODS: [&str; 2] = ["tools/list", "tools/call"];
@@ -119,12 +120,24 @@ impl<S: Send + Sync + 'static> ServerHandler for Handler<S> {
             .peer
             .peer_info()
             .map(|info| info.client_info.name.clone());
-        let origin = Origin::new(Surface::MCP, client);
+        let about = ToolCall::new(Origin::new(Surface::MCP, client));
         let shared = Arc::clone(&self.shared);
-        let joined = tokio::task::spawn_blocking(move || call(&shared.runtime, &origin)).await;
+        let joined = tokio::task::spawn_blocking(move || call(&shared.runtime, &about)).await;
         let result = match joined {
-            Ok(Ok(value)) => CallToolResult::structured(payload::structured(value)),
-            Ok(Err(error)) => CallToolResult::structured_error(payload::tool_error(&error)),
+            Ok(Ok(reply)) => {
+                let (value, warnings) = reply.into_parts();
+                CallToolResult::structured(payload::with_warnings(
+                    payload::structured(value),
+                    warnings,
+                ))
+            }
+            Ok(Err(failure)) => {
+                let (error, warnings) = failure.into_parts();
+                CallToolResult::structured_error(payload::with_warnings(
+                    payload::tool_error(&error),
+                    warnings,
+                ))
+            }
             Err(join) => {
                 let message = match join.try_into_panic() {
                     Ok(panic) => panic_message(panic.as_ref()),

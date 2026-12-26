@@ -10,6 +10,15 @@
   release can add a field. Match the fields with `..`. A program can no longer build one. A test
   can no longer build a rare variant to check the code a program gives it; it brings the situation
   about instead, or leaves the completeness of the match to the compiler.
+- A tool's function takes a `ToolCall` in place of `&Origin` and returns
+  `Result<ToolReply, ToolFailure>` in place of `Result<Value, cw_base::Error>`. All three have private
+  fields, so they can gain something later without another break. `ToolCall::origin` is the origin;
+  `From` makes a reply of a JSON value and a failure of a `cw_base::Error`.
+
+### Added
+
+- `ToolReply::warnings` and `ToolFailure::warnings`: what the client should read beside the answer, in
+  its field `warnings`. An answer without any is what it was, byte for byte.
 
 ### Documentation
 
