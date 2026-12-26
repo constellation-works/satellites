@@ -171,7 +171,8 @@ Tests named here are in `crates/cw-sandbox/tests/`: `bwrap.rs` holds the argumen
 **Differences from Orbit.**
 
 - **Anchors follow the mount order.** Orbit binds the writable directories above every deny in one pass, after the positive writable binds (`argv.rs:189`). The crate binds them before each deny's read-only bind, from the mounts in place then.
-- **A covered path gets no mount.** Orbit mounts every path listed to mask or hide, one beneath another listed directory included. The crate checks each and mounts only the topmost.
+- **A covered path gets no mount.** Orbit mounts every listed directory to mask and every hide target, one beneath another listed directory included, but not a mask file beneath a masked directory, which it skips. The crate checks each and mounts only the topmost.
+- **A shadowed re-allow is no writable root.** Orbit's `positive_mount_roots` counts every positive rule, a narrow re-allow that a later deny covers included. The crate leaves such a re-allow out of `writable_roots` and does not bind it, so under `Unmountable::Refuse` it accepts an absent or wildcard deny beneath such a re-allow that Orbit refuses, and `restore_scratch` chooses different scratch anchors.
 - **The program is not part of the plan.** Orbit's plan ends with the program and its arguments. The crate's plan is the options only, and `confine` writes `--` before the program, so a program whose name starts with `-` is not read as an option.
 - **A path that is not UTF-8 is refused.** Orbit writes it with the replacement character, which is an option that names another path. The crate returns `Error::NotText`.
 - **One list to hide.** Orbit's hide clause takes directories and files apart and skips a file named among the directories. The crate takes one list, hides each entry as what it is and returns what was not there.
