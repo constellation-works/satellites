@@ -861,6 +861,42 @@ fn a_checkpoint_stopped_after_any_page_never_hides_a_newer_store() -> TestResult
 }
 
 #[test]
+fn a_checkpoint_stopped_after_a_newer_migration_as_the_last_commit_is_never_ok() -> TestResult {
+    let (store, _) = grown(THIS)?;
+    // The migration is the log's last transaction: nothing was committed after it.
+    let conn = Db::new(&store.path, NEWER).open_writer()?.into_connection();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    drop(conn);
+    let log = std::fs::read(store.wal())?;
+    let before = std::fs::read(&store.path)?;
+    let twin = tempfile::tempdir()?;
+    let copy = twin.path().join("store.db");
+    std::fs::write(&copy, &before)?;
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::write(sidecar(&copy, "-wal"), &log)?;
+    std::fs::set_permissions(
+        sidecar(&copy, "-wal"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
+    Db::new(&copy, NEWER).checkpoint_truncate()?;
+    let after = std::fs::read(&copy)?;
+    let pages = after.len() / PAGE;
+    for copied in 0..=pages {
+        std::fs::write(&store.path, &before)?;
+        stop_the_checkpoint(&store, &after, copied)?;
+        // Once the first page is copied and the file is whole, it names version 3 itself.
+        let expected = if copied == pages {
+            Outcome::Incompatible(3)
+        } else {
+            Outcome::Unsettled { low: 2, high: 3 }
+        };
+        check(&store.db(), &expected)
+            .map_err(|error| format!("{copied} of {pages} pages: {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_main_file_the_log_cannot_complete_is_corrupt() -> TestResult {
     // Cut short with nothing in the log.
     let (store, after) = grown(THIS)?;

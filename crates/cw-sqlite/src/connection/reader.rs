@@ -6,11 +6,18 @@ use std::ops::Deref;
 use std::path::Path;
 
 use super::deadline::Deadline;
-use super::file::{directory_writable, holds_no_page, missing_sidecars, sidecar, wal_has_content};
+use super::file::{
+    directory_writable, holds_no_page, missing_sidecars, sidecar, stat, wal_has_content,
+};
+use super::stamp::Stamp;
 use super::{inspect, resolve, set_pragma, suspect_file, user_version};
-use crate::error::{Error, Result, is_protocol, is_wal_unreadable};
+use crate::error::{Error, Result, is_no_database, is_protocol, is_wal_unreadable};
 use crate::migration;
 use crate::migration::Step;
+
+/// How many times a strict read looks at files that change under it before it
+/// answers that the log is not there.
+const STRICT_LOOKS: u32 = 3;
 
 /// A read-only, `query_only` connection, from [`crate::Db::read`] or the
 /// strict [`crate::Db::read_strict`] or [`crate::Db::read_snapshot`].
@@ -83,6 +90,17 @@ enum Open {
     Immutable,
 }
 
+/// What a look at the main file alone showed.
+enum MainFile {
+    /// It is no database, or a damaged one, and nothing beside it could make
+    /// it whole: this error says so.
+    Damaged(Error),
+    /// Nothing that shows it to be damaged.
+    NoneSeen,
+    /// The files changed while it was read.
+    Changed,
+}
+
 /// Why one attempt to open a reader failed.
 enum Attempt {
     /// SQLite could not open or recover the WAL read-only.
@@ -122,28 +140,49 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 /// The `-shm` is opened read-only whatever the directory (`readonly_shm=1`),
 /// so SQLite creates and rebuilds nothing; a missing `-wal` it would create
 /// in a directory this process can write, so both files are looked for first,
-/// by name, and a missing one refuses the read before SQLite opens anything.
-/// A database whose files are gone cannot be trusted by its main file alone,
-/// as a writer may exist, so `immutable=1` is never used. If the last other
-/// connection closes and removes the files between that look and SQLite's
-/// open, SQLite may create them as an ordinary read does.
+/// by name, and with one missing no reader is opened. A database whose files
+/// are gone cannot be trusted by its main file alone, as a writer may exist;
+/// that file is only asked whether it is a sound database
+/// ([`main_file_damage`]), and [`Error::Corrupt`] is the answer when it is not.
+/// If the last other connection closes and removes the files between that look
+/// and SQLite's open, SQLite may create them as an ordinary read does.
 pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
     let real = resolve(path)?;
-    if !inspect(&real)? || holds_no_page(path, &real)? {
-        return Err(Error::Missing {
-            path: path.to_path_buf(),
-        });
+    let mut looks = 0;
+    loop {
+        if !inspect(&real)? || holds_no_page(path, &real)? {
+            return Err(Error::Missing {
+                path: path.to_path_buf(),
+            });
+        }
+        let missing = missing_sidecars(&real)?;
+        if missing.is_empty() {
+            return open_strict_resolved(path, &real, migrations, deadline);
+        }
+        looks += 1;
+        match main_file_damage(path, &real)? {
+            MainFile::Damaged(error) => return Err(error),
+            MainFile::Changed if looks < STRICT_LOOKS => {}
+            MainFile::Changed | MainFile::NoneSeen => {
+                return Err(Error::WalUnavailable {
+                    path: path.to_path_buf(),
+                    missing: missing.iter().map(|suffix| sidecar(path, suffix)).collect(),
+                    source: None,
+                });
+            }
+        }
     }
-    let missing = missing_sidecars(&real)?;
-    if !missing.is_empty() {
-        return Err(Error::WalUnavailable {
-            path: path.to_path_buf(),
-            missing: missing.iter().map(|suffix| sidecar(path, suffix)).collect(),
-            source: None,
-        });
-    }
+}
+
+/// [`open_strict`] on `real`, the resolved `path`, with both sidecars there.
+fn open_strict_resolved(
+    path: &Path,
+    real: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+) -> Result<Reader> {
     let reader =
-        open_as(path, &real, migrations, deadline, Open::ReadOnlyIndex).map_err(|attempt| {
+        open_as(path, real, migrations, deadline, Open::ReadOnlyIndex).map_err(|attempt| {
             match attempt {
                 Attempt::WalUnreadable(error) => Error::WalUnavailable {
                     path: path.to_path_buf(),
@@ -162,6 +201,44 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
             }
         })?;
     refuse_if_empty(path, reader)
+}
+
+/// Whether the main file at `real`, the resolved `path`, is damaged, seen
+/// through SQLite with `immutable=1`: that file alone is opened, read-only and
+/// with no lock, and nothing is created.
+///
+/// A crash can leave a main file that is whole only together with the file
+/// beside it, and that is no damage. With a `-journal` there the main file is
+/// not looked at, since the journal may put any page back. With content in
+/// the log, only a file that is no database at all counts: a checkpoint that
+/// stopped half way leaves fewer pages than the first page names, and never
+/// touches what makes the file a database.
+fn main_file_damage(path: &Path, real: &Path) -> Result<MainFile> {
+    let look = || -> Result<[Option<Stamp>; 3]> {
+        Ok([
+            Stamp::of(real)?,
+            Stamp::of(&sidecar(real, "-wal"))?,
+            Stamp::of(&sidecar(real, "-shm"))?,
+        ])
+    };
+    if stat(&sidecar(real, "-journal"))?.is_some() {
+        return Ok(MainFile::NoneSeen);
+    }
+    let first = look()?;
+    let logged = wal_has_content(real)?;
+    let seen = main_file_alone(path, real).and_then(|conn| {
+        holds_nothing(&conn).map_err(|error| Error::sqlite("read the schema of", path, error))
+    });
+    if look()? != first || stat(&sidecar(real, "-journal"))?.is_some() {
+        return Ok(MainFile::Changed);
+    }
+    Ok(match seen {
+        Err(Error::Corrupt { path, source }) if !logged || is_no_database(&source) => {
+            MainFile::Damaged(Error::Corrupt { path, source })
+        }
+        // A file this process may not read, say: the log is missing all the same.
+        Ok(_) | Err(_) => MainFile::NoneSeen,
+    })
 }
 
 /// `reader`, or [`Error::Missing`] when it is at version 0 and holds nothing,
@@ -328,6 +405,12 @@ fn begin(
 /// The file is never opened outside SQLite: closing such a descriptor would
 /// drop the POSIX locks of every SQLite connection to it in this process.
 pub(crate) fn main_file_version(path: &Path, real: &Path) -> Result<u32> {
+    user_version(&main_file_alone(path, real)?)
+        .map_err(|error| Error::sqlite("read the schema version of", path, error))
+}
+
+/// A connection on the main file at `real`, the resolved `path`, alone.
+fn main_file_alone(path: &Path, real: &Path) -> Result<Connection> {
     let sqlite = |action| move |error: rusqlite::Error| Error::sqlite(action, path, error);
     let conn = Connection::open_with_flags(
         format!("file:{}?immutable=1", uri_path(real)),
@@ -339,7 +422,7 @@ pub(crate) fn main_file_version(path: &Path, real: &Path) -> Result<u32> {
     .map_err(sqlite("open"))?;
     suspect_file(&conn).map_err(sqlite("configure"))?;
     set_pragma(&conn, "query_only", "ON").map_err(sqlite("configure"))?;
-    user_version(&conn).map_err(sqlite("read the schema version of"))
+    Ok(conn)
 }
 
 /// `path` for a `file:` URI: `%`, `?` and `#` escaped, as SQLite requires.

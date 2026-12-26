@@ -29,14 +29,14 @@
         its frames; SQLite holds no lock on that file, so closing the descriptor drops none"
 )]
 
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
-use std::time::SystemTime;
 
 use super::deadline::Deadline;
 use super::file::{holds_no_page, sidecar, stat};
 use super::reader::main_file_version;
+use super::stamp::{FileId, Stamp};
 use super::wal::{self, HEADER_LEN, Header, Versions};
 use super::{inspect, resolve};
 use crate::error::{Error, Result, is_no_database, preflight_busy, unknown_wal_version};
@@ -78,42 +78,9 @@ struct Look {
     unknown_version: Option<u32>,
 }
 
-/// A file's identity, size and modification time.
-#[derive(Debug, PartialEq, Eq)]
-struct Stamp {
-    id: FileId,
-    len: u64,
-    modified: Option<SystemTime>,
-}
-
 /// The open `-wal` of a look, positioned past its header, with the chain its
 /// header starts (`None` when it holds no frames).
 type OpenLog = (Option<wal::Chain>, File);
-
-/// What names one file: device and inode on Unix, its creation time where there is no inode.
-#[cfg(unix)]
-type FileKey = (u64, u64);
-
-/// What names one file: device and inode on Unix, its creation time where there is no inode.
-#[cfg(not(unix))]
-type FileKey = Option<SystemTime>;
-
-/// Which file a name led to.
-#[derive(Debug, PartialEq, Eq)]
-struct FileId(FileKey);
-
-impl FileId {
-    #[cfg(unix)]
-    fn of(meta: &Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-        Self((meta.dev(), meta.ino()))
-    }
-
-    #[cfg(not(unix))]
-    fn of(meta: &Metadata) -> Self {
-        Self(meta.created().ok())
-    }
-}
 
 /// [`crate::Db::preflight`] for the database at `path` with `migrations`.
 pub(crate) fn preflight(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<()> {
@@ -260,11 +227,7 @@ fn locked(path: &Path) -> Error {
 /// for the walk.
 fn look(real: &Path) -> Result<(Look, Option<OpenLog>)> {
     let journal = stat(&sidecar(real, "-journal"))?.is_some();
-    let main = stat(real)?.map(|meta| Stamp {
-        id: FileId::of(&meta),
-        len: meta.len(),
-        modified: meta.modified().ok(),
-    });
+    let main = Stamp::of(real)?;
     let wal_path = sidecar(real, "-wal");
     let Some((mut file, id)) = open_log(&wal_path)? else {
         return Ok((
