@@ -41,8 +41,9 @@ pub enum Error {
     /// empty when both exist but SQLite could not use them as they are, the
     /// `-shm` needing recovery or a file unreadable (`source` is then
     /// SQLite's error). Nothing was
-    /// created, and no page was read: the main file alone may lack committed
-    /// pages, so it is not read in place of the log. An ordinary
+    /// created, and no row was given: the main file alone may lack committed
+    /// pages, so it is not read in place of the log. A main file that is no
+    /// database, or a damaged one, is [`Error::Corrupt`] instead. An ordinary
     /// [`crate::Db::read`] or [`crate::Db::write`] of the same database
     /// creates or rebuilds the files, after which a strict read can succeed.
     ///
@@ -352,6 +353,11 @@ pub(crate) fn needs_rollback(error: &rusqlite::Error) -> bool {
     error
         .sqlite_error()
         .is_some_and(|error| error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+}
+
+/// The file is no database at all, rather than a damaged one.
+pub(crate) fn is_no_database(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::NotADatabase)
 }
 
 /// SQLite used up its own retries for a WAL read mark.
