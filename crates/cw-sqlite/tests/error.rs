@@ -7,6 +7,32 @@ const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STR
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// Every case by name, with no wildcard: this stops compiling when the enum gains a case or becomes
+/// `#[non_exhaustive]`, as a program's own code table is meant to.
+const fn code(error: &Error) -> &'static str {
+    match error {
+        Error::Missing { .. } => "missing",
+        Error::WalUnavailable { .. } => "wal_unavailable",
+        Error::Locked { .. } => "locked",
+        Error::Corrupt { .. } => "corrupt",
+        Error::CheckFailed { .. } => "check_failed",
+        Error::Incompatible { .. } => "incompatible",
+        Error::Unsettled { .. } => "unsettled",
+        Error::NotWal { .. } => "not_wal",
+        Error::Migration { .. } => "migration",
+        Error::Sqlite { .. } => "sqlite",
+        Error::File(_) => "file",
+    }
+}
+
+#[test]
+fn a_program_can_give_every_case_a_code_without_a_wildcard() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+    assert_eq!(db.read().err().as_ref().map(code), Some("missing"));
+    Ok(())
+}
+
 #[test]
 fn a_file_that_is_not_a_database_is_corrupt() -> TestResult {
     let root = tempfile::tempdir()?;

@@ -28,6 +28,23 @@ fn cli() -> Command {
         .subcommand(Command::new("doctor").about("Check the store"))
 }
 
+/// Every case by name, with no wildcard: this stops compiling when the enum gains a case or becomes
+/// `#[non_exhaustive]`, as a program's own code table is meant to.
+const fn code(error: &Error) -> &'static str {
+    match error {
+        Error::Output(_) => "output",
+        Error::Encode(_) => "encode",
+        Error::Summaries { .. } => "summaries",
+    }
+}
+
+#[test]
+fn a_program_can_give_every_case_a_code_without_a_wildcard() {
+    let unfinished = Command::new("notes").subcommand(Command::new("sync"));
+    let refused = check_summaries(&unfinished, SUMMARY_LIMIT);
+    assert_eq!(refused.as_ref().map_err(code), Err("summaries"));
+}
+
 #[test]
 fn the_root_help_lists_commands_under_headings() {
     let help = grouped(cli(), GROUPS, None).render_help().to_string();

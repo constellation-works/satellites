@@ -139,6 +139,18 @@ cargo add cw-app cw-base cw-mcp schemars serde_json tempfile thiserror
 cargo add serde --features derive
 ```
 
+## Moving from 0.2
+
+The variants of `Error` with named fields may gain a field in a compatible release, so they are
+`#[non_exhaustive]` now.
+
+- **You name the fields in a pattern.** Add `..`. The compiler points at each place.
+- **You build one yourself.** That no longer compiles. Give your own error a variant for a failure
+  that your program found.
+- **A test builds a rare one** to check the code your program gives it. It cannot any more. Bring
+  the situation about, for instance with two tools of one name, or move your code table into a
+  function that the compiler checks for completeness, and test the cases you can reach.
+
 ## Moving from 0.1
 
 This affects a program with a client that sends `"arguments": null` on `tools/call`. 0.2 answers

@@ -61,8 +61,10 @@ or file whose size Git reports as `BAD` is `Error::ObjectMissing`.
 
 API notes: `Error::NotFile { path }`, kind `Refused`, mirrors
 `Error::NotDirectory`. `Error` is exhaustive, so a caller that matches every
-variant must change when one is added. `Error::TooLarge` reports blobs past
-their limit and a listing past its cap.
+variant must change when one is added. Its variants with named fields, `Reply`
+and `Entry` are `#[non_exhaustive]`: match them with `..`, since a compatible
+release may add a field. `Error::TooLarge` reports blobs past their limit and a
+listing past its cap.
 
 Use `Call` to assemble a source-written subcommand and options with values,
 validated revisions and literal paths. `Git::run` uses `cw-supervise` for the
@@ -109,3 +111,17 @@ cargo add cw-git
 Enable `test-support` to use `TestRepo`, a temporary, isolated repository
 with a fixed identity and branch, plus helpers to run Git and commit
 fixture files.
+
+## Moving from 0.1
+
+The variants of `Error` with named fields, `Reply` and `Entry` may gain a field
+in a compatible release, so they are `#[non_exhaustive]` now.
+
+- **You name the fields in a pattern.** Add `..`. The compiler points at each
+  place.
+- **You build one yourself.** That no longer compiles. Give your own error a
+  variant for a failure that your program found.
+- **A test builds a rare one** to check the code your program gives it. It
+  cannot any more. Bring the situation about in a real repository, which
+  `TestRepo` makes, or move your code table into a function that the compiler
+  checks for completeness, and test the cases you can reach.

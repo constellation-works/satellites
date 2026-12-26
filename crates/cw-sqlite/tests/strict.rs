@@ -166,6 +166,7 @@ fn a_strict_read_with_a_missing_wal_or_shm_is_refused_and_creates_nothing() -> T
             path,
             missing: gone,
             source,
+            ..
         } = &err
         else {
             return Err(format!("{missing:?}: {err:?}").into());
