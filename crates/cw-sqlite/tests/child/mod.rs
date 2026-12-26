@@ -101,6 +101,10 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
+        // `Child::wait` closes the child's stdin first, and the kill is not
+        // instant: a child in `until_stdin_closes` could wake and go on, past
+        // the point it was to be killed at. So stdin stays open to the end.
+        let _stdin = self.child.stdin.take();
         if matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
         }
