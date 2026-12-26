@@ -7,7 +7,7 @@ use super::Step;
 use crate::connection::{
     CheckpointAttempt, Deadline, set_pragma, try_checkpoint_truncate_once, user_version,
 };
-use crate::error::{Error, Result, ended_transaction};
+use crate::error::{Error, Result};
 
 /// Outcome of a step's outside-transaction WAL `TRUNCATE` checkpoint barrier.
 enum Barrier {
@@ -144,17 +144,17 @@ fn apply_one(
         return Ok(());
     }
     let next = expected.saturating_add(1);
-    step.apply(&tx)
-        .and_then(|()| {
-            // A step that ran `COMMIT` or `ROLLBACK` left this connection in
-            // autocommit: what it did is not this step's to record.
-            if tx.is_autocommit() {
-                Err(ended_transaction())
-            } else {
-                set_pragma(&tx, "user_version", next)
-            }
-        })
-        .map_err(|error| Error::migration(path, next, error))?;
+    let failed = |error| Error::migration(path, next, error);
+    step.apply(&tx).map_err(failed)?;
+    // A step that ran `COMMIT` or `ROLLBACK` left this connection in
+    // autocommit: what it did is not this step's to record.
+    if tx.is_autocommit() {
+        return Err(Error::TransactionEnded {
+            path: path.to_path_buf(),
+            step: Some(next),
+        });
+    }
+    set_pragma(&tx, "user_version", next).map_err(failed)?;
     tx.commit()
         .map_err(|error| Error::sqlite("commit a migration of", path, error))
 }

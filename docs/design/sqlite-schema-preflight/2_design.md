@@ -128,7 +128,7 @@ Why that is enough:
 | Unsettled: a newer version is committed to the log and may not be visible yet | `Error::Unsettled`, naming both bounds and the version supported | Stops. Its kind is the same as a newer store's |
 | Corrupt: the main file is not a SQLite database, or damaged where the call reads | `Error::Corrupt` | Stops |
 | A file refused by `cw-fs`: a link, another user's, open to group or other | `Error::File` | Stops |
-| A `-journal` exists | `Error::NotWal` | Stops |
+| A `-journal` exists | `Error::RollbackJournal` | Stops |
 | The `-wal` is in a log format version the crate does not know, which SQLite also refuses | `Error::WalUnavailable` | Stops |
 | The files kept changing, or the walk was not finished, at the deadline | `Error::Locked` | Stops. A retry can succeed |
 
@@ -202,7 +202,7 @@ In `crates/cw-sqlite/tests/preflight.rs`, through the public API. "Nothing chang
 | `-wal` missing; `-shm` missing with an empty `-wal`; both missing | `Ok` for a compatible main file, no file created, nothing changed |
 | No file; a file with no bytes | `Ok`, and nothing created |
 | A file that is not a database | `Error::Corrupt`, and nothing changed |
-| A `-journal` beside the database | `Error::NotWal`, and nothing changed |
+| A `-journal` beside the database | `Error::RollbackJournal`, and nothing changed |
 
 **Writes and races.**
 

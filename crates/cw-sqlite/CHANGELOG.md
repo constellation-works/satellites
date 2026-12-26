@@ -11,6 +11,17 @@
   `Error::sqlite` still makes `Locked`, `Corrupt` and `Sqlite`. A test can no longer build a rare
   variant to check the code a program gives it; it brings the situation about instead, or leaves
   the completeness of the match to the compiler.
+- Three new cases, each for a condition that hid behind another one. A match that names every case
+  needs an arm for each.
+  - `Error::RollbackJournal`, of `Kind::Refused`: `Db::preflight` and `Db::read_snapshot` found
+    another tool's `-journal` beside the database. It was `Error::NotWal`, of `Kind::Io`, so the code
+    that a program shows its users for such a store changes. `Error::NotWal` now holds only a mode
+    that SQLite reported.
+  - `Error::ReadOnly`, of `Kind::Refused`: this process may not write the database file. A writer
+    reported it as `Error::Sqlite` with `SQLITE_READONLY`; `Db::read_snapshot` with a sidecar missing
+    reported whatever SQLite's lock failed with. It was of `Kind::Io`.
+  - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step ended
+    its own transaction. It was `Error::Sqlite` or `Error::Migration` with `SQLITE_MISUSE`.
 
 ### Documentation
 
