@@ -16,7 +16,6 @@ const fn code(error: &Error) -> &'static str {
     match error {
         Error::DuplicateTool { .. } => "duplicate_tool",
         Error::InputSchema { .. } => "input_schema",
-        Error::Panicked { .. } => "panicked",
         Error::Runtime(_) => "runtime",
         Error::Connection(_) => "connection",
     }

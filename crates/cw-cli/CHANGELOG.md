@@ -6,8 +6,9 @@
 
 [Moving from 0.1](README.md#moving-from-01) says what to edit.
 
-- `Error::Summaries` is `#[non_exhaustive]`, so that a later compatible release can add a field.
-  Match the fields with `..`. A program can no longer build one.
+- `help::check_summaries` is `help::summary_faults`, and returns the faults as a list, which is empty
+  when all is well, as the other checks of a help page do. `Error::Summaries` is gone with it: no
+  command could meet it.
 
 ### Added
 

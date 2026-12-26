@@ -164,6 +164,9 @@ The variants of `Error` with named fields may gain a field in a compatible relea
   the situation about, for instance with two tools of one name, or move your code table into a
   function that the compiler checks for completeness, and test the cases you can reach.
 
+`Error::Panicked` is gone: no call returned it, and the client learns of a panicked tool as before.
+Delete its arm. The code you gave it stays the one you hand to `ServerInfo::new`.
+
 A tool's function gets a `ToolCall` in place of the `Origin`, and returns a `ToolReply` or a
 `ToolFailure` in place of the JSON and the error.
 
