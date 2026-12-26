@@ -108,6 +108,7 @@ Why that is enough:
 - **`Ok` never rests on a torn read.** When the log holds a first-page frame, the high bound comes from the log, whose frames are checksummed. When it holds none, no checkpoint of this run writes the first page, so the main-file read saw a whole page.
 - **A writer that arrives mid-call is seen.** It creates or restarts the log, which changes the header or the identity, and a checkpoint changes the main file. A commit that only appends after the walk happened after the observation.
 - **A log with no frames.** SQLite empties or removes the `-wal` only after a checkpoint has copied every frame into the main file. So with no frames at the first look, every transaction committed before it is in the main file.
+- **A half-copied main file is not damage.** A process that stops inside a checkpoint can leave a first page that names more pages than the file has, and SQLite calls that file damaged when it is asked about it alone. The log is only emptied after the last page is copied, so it still holds them all. When SQLite says so and the log has a committed first page, the bounds come from the log alone. A file that is no database is refused whatever the log holds.
 - **Versions only rise.** A migration never lowers `user_version`, which is what makes the bounds an order.
 
 **The rollback journal.** All of this holds for a WAL database. A `-journal` beside the database means a transaction in rollback-journal mode may be unfinished, and the main file may hold its pages. The crate's writers switch to WAL before any migration, so a `-journal` is another tool's work, and the call refuses it.
@@ -126,7 +127,7 @@ Why that is enough:
 | Compatible: no reader sees a version past this build's last step, now or after recovery | `Ok` | Goes on |
 | Newer: every reader sees a version past it | `Error::Incompatible`, naming the version found and the one supported | Stops, having written nothing |
 | Unsettled: a newer version is committed to the log and may not be visible yet | `Error::Unsettled`, naming both bounds and the version supported | Stops. Its kind is the same as a newer store's |
-| Corrupt: the main file is not a SQLite database, or damaged where the call reads | `Error::Corrupt` | Stops |
+| Corrupt: the main file is not a SQLite database, or damaged where the call reads and not completed by the log | `Error::Corrupt` | Stops |
 | A file refused by `cw-fs`: a link, another user's, open to group or other | `Error::File` | Stops |
 | A `-journal` exists | `Error::NotWal` | Stops |
 | The `-wal` is in a log format version the crate does not know, which SQLite also refuses | `Error::WalUnavailable` | Stops |
