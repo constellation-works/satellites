@@ -1,6 +1,6 @@
 //! A tool's definition.
 
-use cw_app::{Origin, Runtime};
+use cw_app::Runtime;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -8,11 +8,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::access_mode::Access;
+use super::call::ToolCall;
+use super::reply::{ToolFailure, ToolReply};
 use super::schema::input_schema;
 
 /// A parsed call, ready to run on a blocking thread.
 pub(crate) type Call<S> =
-    Box<dyn FnOnce(&Runtime<S>, &Origin) -> Result<Value, cw_base::Error> + Send>;
+    Box<dyn FnOnce(&Runtime<S>, &ToolCall) -> Result<ToolReply, ToolFailure> + Send>;
 
 /// Parses a call's arguments into the tool's input type, or says why not.
 type Parse<S> = dyn Fn(Value) -> Result<Call<S>, serde_json::Error> + Send + Sync;
@@ -21,11 +23,11 @@ type Parse<S> = dyn Fn(Value) -> Result<Call<S>, serde_json::Error> + Send + Syn
 /// it changes data, and a synchronous function over the program's
 /// [`Runtime`].
 ///
-/// The function gets the runtime, the [`Origin`] of the call (the MCP
-/// surface and the client's name from its handshake) and the parsed input,
-/// and returns the JSON the client receives, which is the same payload the
-/// program's `--json` prints. Its failure is the program's own
-/// [`cw_base::Error`], with the program's own code.
+/// The function gets the runtime, the [`ToolCall`], which knows the call's
+/// origin, and the parsed input. It returns a [`ToolReply`] made of the JSON
+/// the client receives, which is the same payload the program's `--json`
+/// prints, or a [`ToolFailure`] made of the program's own [`cw_base::Error`],
+/// with the program's own code. Either can carry warnings.
 ///
 /// The function runs on a blocking thread and must not write to standard
 /// output, which carries the protocol.
@@ -69,7 +71,7 @@ impl<S: 'static> Tool<S> {
     ///     "greet",
     ///     "Greet someone.",
     ///     Access::ReadOnly,
-    ///     |_, _, input| Ok(json!({ "greeting": format!("hello, {}", input.name) })),
+    ///     |_, _, input| Ok(json!({ "greeting": format!("hello, {}", input.name) }).into()),
     /// );
     /// assert_eq!(tool.name(), "greet");
     /// ```
@@ -77,7 +79,7 @@ impl<S: 'static> Tool<S> {
         name: impl Into<String>,
         description: impl Into<String>,
         access: Access,
-        function: impl Fn(&Runtime<S>, &Origin, I) -> Result<Value, cw_base::Error>
+        function: impl Fn(&Runtime<S>, &ToolCall, I) -> Result<ToolReply, ToolFailure>
         + Send
         + Sync
         + 'static,
@@ -89,8 +91,8 @@ impl<S: 'static> Tool<S> {
         let parse = move |arguments: Value| -> Result<Call<S>, serde_json::Error> {
             let input: I = serde_json::from_value(arguments)?;
             let function = Arc::clone(&function);
-            Ok(Box::new(move |runtime: &Runtime<S>, origin: &Origin| {
-                function(runtime, origin, input)
+            Ok(Box::new(move |runtime: &Runtime<S>, call: &ToolCall| {
+                function(runtime, call, input)
             }))
         };
         Self {

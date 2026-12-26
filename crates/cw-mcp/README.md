@@ -8,7 +8,9 @@ error code of any project.
 
 | Item | What it does |
 |---|---|
-| `Tool::new::<I>(name, description, access, f)` | A tool: its input type `I` (its schema derived with `schemars`), a read-only or mutating mark, and `f(&Runtime<S>, &Origin, I) -> Result<Value, cw_base::Error>` |
+| `Tool::new::<I>(name, description, access, f)` | A tool: its input type `I` (its schema derived with `schemars`), a read-only or mutating mark, and `f(&Runtime<S>, &ToolCall, I) -> Result<ToolReply, ToolFailure>` |
+| `ToolCall` | What the function knows about the call: `origin()` |
+| `ToolReply::from(json)`, `ToolFailure::from(error)` | What the function answers; `.warnings(list)` adds warnings to either |
 | `Access` | `ReadOnly` or `Mutating`, advertised as the tool's read-only hint |
 | `ServerInfo::new(name, version, panic_code)` | What the server calls itself, and the program's code for a tool that panicked |
 | `Server::new(info, runtime, tools)` | Checks the tool list once: two tools with one name, or an input with no object schema, are refused |
@@ -20,9 +22,14 @@ error code of any project.
 
 ```rust,ignore
 let tools = vec![
-    Tool::new::<AddInput>("note_add", "Add a note.", Access::Mutating, |rt, origin, input| {
-        let (result, _warning) = cw_app::exec::<Notes>(rt, origin, input.into()).settle();
-        result.map(payload::note)                  // the same JSON `--json` prints
+    Tool::new::<AddInput>("note_add", "Add a note.", Access::Mutating, |rt, call, input| {
+        let (result, warning) = cw_app::exec::<Notes>(rt, call.origin(), input.into()).settle();
+        let warning = warning.map(|warning| warning.to_string());
+        match result {
+            // the same JSON `--json` prints
+            Ok(note) => Ok(ToolReply::from(payload::note(note)).warnings(warning)),
+            Err(error) => Err(ToolFailure::from(error).warnings(warning)),
+        }
     }),
 ];
 cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime, tools)?;
@@ -39,7 +46,10 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
   bounds its own waits.
 - **Error and panic text reaches the client as it is.** Neither a tool's error nor a panic
   message may hold a secret.
-- **The origin.** Each call's `Origin` names the `mcp` surface and the client's name from
+- **Warnings reach the client.** A command that worked may still have something to say, and a
+  command that failed may have left no audit line. Standard output is the protocol and a log is
+  not read by the client, so the function adds such text or records to its answer.
+- **The origin.** Each call's `ToolCall::origin` names the `mcp` surface and the client's name from
   its `initialize` handshake, exactly as sent; `cw_app`'s actor rule decides what an audit
   line records of it.
 - **Standard output is the protocol.** A tool's function must not print to it.
@@ -62,6 +72,9 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
 
   `code` is the program's own; `kind` is the `cw_base::Kind` in `snake_case`; `retryable`
   is true only for `busy`.
+- **Warnings** are a list in the field `warnings` of either record: `{"items": [...],
+  "warnings": [...]}` for a list, and beside `code` and `message` for a failure. A payload's own
+  `warnings` come first. The field is not there when the tool added none and the payload has none.
 - **A tool that panicked** answers the same way, with kind `internal` and the code given to
   `ServerInfo::new`. The server goes on serving.
 - **A request the server cannot route** (an unknown tool, or arguments that do not match the
@@ -150,6 +163,15 @@ The variants of `Error` with named fields may gain a field in a compatible relea
 - **A test builds a rare one** to check the code your program gives it. It cannot any more. Bring
   the situation about, for instance with two tools of one name, or move your code table into a
   function that the compiler checks for completeness, and test the cases you can reach.
+
+A tool's function gets a `ToolCall` in place of the `Origin`, and returns a `ToolReply` or a
+`ToolFailure` in place of the JSON and the error.
+
+- **The function takes `&Origin`.** Take `&ToolCall`, and pass `call.origin()` on.
+- **It returns `Ok(json)`.** Write `Ok(json.into())`. `?` on a `cw_base::Error` works as before;
+  an error you return as a value needs `.into()` too.
+- **Your program puts warnings into the JSON itself.** Give them to `.warnings(...)` and drop your
+  own code. They then also reach the client beside a list, a single value and a failure.
 
 ## Moving from 0.1
 

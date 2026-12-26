@@ -5,8 +5,12 @@
 //! apart.
 
 mod access_mode;
+mod call;
 mod definition;
+mod reply;
 mod schema;
 
 pub use access_mode::Access;
+pub use call::ToolCall;
 pub use definition::Tool;
+pub use reply::{ToolFailure, ToolReply};
