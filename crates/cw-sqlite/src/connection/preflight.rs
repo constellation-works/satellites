@@ -15,7 +15,9 @@
 //! reader can see now (the higher of the main file's version and the last
 //! committed first-page copy before the final transaction), and the highest
 //! it can see now or after a recovery (the last committed first-page copy in
-//! the log, or the low bound when there is none).
+//! the log, or the low bound when there is none). When the main file is
+//! half-copied and completed by the log, it contributes nothing to the low
+//! bound, and the bounds come from the log alone.
 //!
 //! Two looks bracket the reads: the `-journal` by name, the main file's
 //! identity, size and modification time, and the `-wal`'s identity and header
