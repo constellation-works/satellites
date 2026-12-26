@@ -12,6 +12,12 @@
   variant to check the code a program gives it; it brings the situation about instead, or leaves
   the completeness of the match to the compiler.
 
+### Fixed
+
+- `Db::preflight` answered `Error::Corrupt` for a sound store whose process stopped in the middle of a
+  checkpoint that made the file grow. The log still holds every page then, and the versions in it
+  decide now.
+
 ### Documentation
 
 - The example is named `note_store`, was `note`, and works under any umask, and the README says what

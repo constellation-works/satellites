@@ -272,6 +272,11 @@ fn is_corrupt(error: &rusqlite::Error) -> bool {
     )
 }
 
+/// The file is no database at all, rather than a damaged one.
+pub(crate) fn is_no_database(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::NotADatabase)
+}
+
 /// SQLite could not open or recover the WAL read-only: the `-wal` or `-shm`
 /// file is missing or unreadable and the directory is not writable. A
 /// rollback journal to play back is not the WAL's.
