@@ -39,7 +39,7 @@ use super::file::{holds_no_page, sidecar, stat};
 use super::reader::main_file_version;
 use super::wal::{self, HEADER_LEN, Header, Versions};
 use super::{inspect, resolve};
-use crate::error::{Error, Result, preflight_busy, unknown_wal_version};
+use crate::error::{Error, Result, is_no_database, preflight_busy, unknown_wal_version};
 use crate::migration::Step;
 
 /// How many bytes the walk reads from the log at a time: its fixed buffer.
@@ -174,6 +174,7 @@ fn once(path: &Path, real: &Path, supported: u32, deadline: Deadline) -> Result<
     };
     let main = match main {
         Ok(version) => version,
+        Err(error) if completed_by_the_log(&error, &walked) => 0,
         Err(error) => return Ok(Seen::Settled(Err(error))),
     };
     let versions = match walked {
@@ -194,6 +195,17 @@ fn once(path: &Path, real: &Path, supported: u32, deadline: Deadline) -> Result<
         return Ok(Seen::Changed);
     }
     Ok(Seen::Settled(decide(path, main, versions, supported)))
+}
+
+/// Whether the main file is only half copied: a process that stopped inside a
+/// checkpoint leaves a first page that names pages the file does not have yet,
+/// and SQLite, asked about that file alone, calls it damaged. The log still
+/// holds every page, the first one included, so the versions in it decide, and
+/// the main file adds nothing to the low bound. No checkpoint makes a file
+/// that is no database.
+fn completed_by_the_log(error: &Error, walked: &Walked) -> bool {
+    matches!(error, Error::Corrupt { source, .. } if !is_no_database(source))
+        && matches!(walked, Walked::Frames(versions) if versions.last.is_some())
 }
 
 /// The answer from the main file's version and the log's versions.

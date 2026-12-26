@@ -23,6 +23,12 @@
   - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step ended
     its own transaction. It was `Error::Sqlite` or `Error::Migration` with `SQLITE_MISUSE`.
 
+### Fixed
+
+- `Db::preflight` answered `Error::Corrupt` for a sound store whose process stopped in the middle of a
+  checkpoint that made the file grow. The log still holds every page then, and the versions in it
+  decide now.
+
 ### Documentation
 
 - The example is named `note_store`, was `note`, and works under any umask, and the README says what
