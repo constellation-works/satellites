@@ -11,10 +11,14 @@ use std::error::Error as StdError;
 ///
 /// Not `#[non_exhaustive]`: a program that wraps it gives every variant a
 /// code, so adding a variant is meant to break its match.
+///
+/// Each variant with named fields is `#[non_exhaustive]`: match them with
+/// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Two tools in the list share a name, so a call could not say which it
     /// means.
+    #[non_exhaustive]
     #[error("two tools are named `{name}`; give each tool its own name")]
     DuplicateTool {
         /// The name both tools have.
@@ -22,6 +26,7 @@ pub enum Error {
     },
     /// A tool's input type has no schema a client can use: the protocol
     /// requires an object schema.
+    #[non_exhaustive]
     #[error("tool `{name}` has no usable input schema: {reason}; make its input type a struct")]
     InputSchema {
         /// The tool.
@@ -31,6 +36,7 @@ pub enum Error {
     },
     /// A tool's function panicked. The call is answered as a failed tool and
     /// the server goes on serving.
+    #[non_exhaustive]
     #[error("tool `{name}` panicked: {message}")]
     Panicked {
         /// The tool.

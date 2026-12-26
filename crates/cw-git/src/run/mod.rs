@@ -202,6 +202,7 @@ impl Git {
 
 /// An accepted exit code and its complete standard output.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Reply {
     /// The exit code, among the call's accepted codes.
     pub code: i32,

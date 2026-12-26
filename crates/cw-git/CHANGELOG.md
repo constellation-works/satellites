@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Breaking
+
+[Moving from 0.1](README.md#moving-from-01) says what to edit.
+
+- The variants of `Error` with named fields, `Reply` and `Entry` are `#[non_exhaustive]`, so that
+  a later compatible release can add a field. Match the fields with `..`. A program can no longer
+  build one. A test can no longer build a rare variant to check the code a program gives it; it
+  brings the situation about instead, or leaves the completeness of the match to the compiler.
+
 ### Added
 
 - `Call::operand` places a value that is neither a revision nor a path, such as a URL or a

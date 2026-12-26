@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Breaking
+
+[Moving from 0.1](README.md#moving-from-01) says what to edit.
+
+- `Error::Summaries` is `#[non_exhaustive]`, so that a later compatible release can add a field.
+  Match the fields with `..`. A program can no longer build one.
+
 ### Added
 
 - `help::option_faults`, `help::group_faults` and `help::setup_faults` check a help page as the

@@ -22,6 +22,9 @@ pub use exit::{Exit, exit_code};
 ///
 /// Not `#[non_exhaustive]`: a program that wraps it gives every variant a
 /// code, so adding a variant is meant to break its match.
+///
+/// Each variant with named fields is `#[non_exhaustive]`: match them with
+/// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A write to stdout failed for a reason other than a closed reader.
@@ -32,6 +35,7 @@ pub enum Error {
     Encode(#[source] serde_json::Error),
     /// A command's one-line summary is empty or over the limit: the check
     /// a program's test runs ([`crate::help::check_summaries`]).
+    #[non_exhaustive]
     #[error(
         "{} command summaries are empty or over {limit} characters: {}",
         .violations.len(),

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Breaking
+
+[Moving from 0.2](README.md#moving-from-02) says what to edit.
+
+- The variants of `Error` with named fields are `#[non_exhaustive]`, so that a later compatible
+  release can add a field. Match the fields with `..`. A program can no longer build one;
+  `Error::sqlite` still makes `Locked`, `Corrupt` and `Sqlite`. A test can no longer build a rare
+  variant to check the code a program gives it; it brings the situation about instead, or leaves
+  the completeness of the match to the compiler.
+
 ### Fixed
 
 - `Db::preflight` answered `Error::Corrupt` for a sound store whose process stopped in the middle of a
