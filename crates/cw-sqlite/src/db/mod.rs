@@ -8,7 +8,7 @@ use crate::connection::{
     Deadline, Reader, Writer, checkpoint_truncate, open_existing_writer, open_reader,
     open_snapshot, open_strict_reader, open_writer, open_writer_handle, preflight,
 };
-use crate::error::{Error, Result, ended_transaction};
+use crate::error::{Error, Result};
 use crate::migration;
 use crate::migration::Step;
 
@@ -69,8 +69,9 @@ impl Db {
     ///
     /// `work` must not run transaction control (`COMMIT`, `ROLLBACK`, `BEGIN`,
     /// `SAVEPOINT` release): the transaction is this call's. When `work` returns
-    /// with the transaction ended, the call fails; what `work` committed itself
-    /// stays committed.
+    /// with the transaction ended, the call fails with
+    /// [`Error::TransactionEnded`]; what `work` committed itself stays
+    /// committed.
     ///
     /// # Errors
     ///
@@ -99,7 +100,11 @@ impl Db {
         // On `Err` the transaction is dropped, which rolls it back.
         let value = work(&tx)?;
         if tx.is_autocommit() {
-            return Err(Error::sqlite("commit to", &self.path, ended_transaction()).into());
+            return Err(Error::TransactionEnded {
+                path: self.path.clone(),
+                step: None,
+            }
+            .into());
         }
         tx.commit()
             .map_err(|error| Error::sqlite("commit to", &self.path, error))?;
@@ -265,10 +270,11 @@ impl Db {
     /// # Errors
     ///
     /// As for [`Db::read_strict`], plus [`Error::Locked`] on contention,
-    /// [`Error::NotWal`] for a rollback journal and [`Error::Sqlite`] if
-    /// the image cannot be allocated, or this process may not write the main
-    /// file while a sidecar is missing. A nonempty WAL without an index
-    /// returns [`Error::WalUnavailable`] rather than serving stale data.
+    /// [`Error::RollbackJournal`] for a rollback journal,
+    /// [`Error::ReadOnly`] when a sidecar is missing and this process may not
+    /// write the main file, and [`Error::Sqlite`] if the image cannot be
+    /// allocated. A nonempty WAL without an index returns
+    /// [`Error::WalUnavailable`] rather than serving stale data.
     pub fn read_snapshot(&self) -> Result<Reader> {
         open_snapshot(&self.path, self.migrations, Deadline::after(self.lock_wait))
     }
@@ -322,7 +328,7 @@ impl Db {
     /// not a SQLite database or is damaged where the call reads;
     /// [`Error::File`] when `cw-fs` refuses the database, its `-wal` or its
     /// `-shm` (a link, another user's, open to group or other) or a file
-    /// cannot be read; [`Error::NotWal`] when a `-journal` is beside the
+    /// cannot be read; [`Error::RollbackJournal`] when a `-journal` is beside the
     /// database; [`Error::WalUnavailable`] when the `-wal` is in a log format
     /// version the crate does not know, which SQLite refuses too;
     /// [`Error::Locked`] when the files kept changing, or the walk was not

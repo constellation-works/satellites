@@ -10,9 +10,7 @@ use std::time::Duration;
 use super::deadline::{Deadline, WaitSwitch};
 use super::reader::open_resolved;
 use super::{create_if_missing, get_pragma, inspect, resolve, set_pragma, suspect_file};
-use crate::error::{
-    Error, Result, checkpoint_busy, inside_transaction, is_busy, needs_rollback, read_only,
-};
+use crate::error::{Error, Result, checkpoint_busy, inside_transaction, is_busy, needs_rollback};
 use crate::migration;
 use crate::migration::Step;
 
@@ -238,7 +236,9 @@ fn open_with(
         .is_readonly(MAIN_DB)
         .map_err(|error| Error::sqlite("open", path, error))?
     {
-        return Err(Error::sqlite("open for writing", path, read_only()));
+        return Err(Error::ReadOnly {
+            path: path.to_path_buf(),
+        });
     }
     let configure = |error| Error::sqlite("configure", path, error);
     suspect_file(&conn).map_err(configure)?;

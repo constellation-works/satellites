@@ -147,11 +147,9 @@ pub enum Error {
         /// How many migration steps this build has.
         supported: u32,
     },
-    /// The database could not be put in WAL mode: the filesystem does not
-    /// support it (some network filesystems), or something else holds the
-    /// database in another mode. [`crate::Db::preflight`] returns it when a
-    /// `-journal` is beside the database: a rollback-journal transaction of
-    /// another tool may be unfinished there.
+    /// The database could not be put in WAL mode, or left it: the filesystem
+    /// does not support it (some network filesystems), or something else
+    /// holds the database in another mode.
     #[non_exhaustive]
     #[error("{} stayed in journal mode {mode}, not WAL", path.display())]
     NotWal {
@@ -159,6 +157,61 @@ pub enum Error {
         path: PathBuf,
         /// The journal mode SQLite reported.
         mode: String,
+    },
+    /// A `-journal` is beside the database: a transaction of another tool, in
+    /// SQLite's rollback mode, may be unfinished there, and the main file may
+    /// hold its pages. [`crate::Db::preflight`] and
+    /// [`crate::Db::read_snapshot`] return it and change nothing.
+    ///
+    /// An ordinary [`crate::Db::write`] makes SQLite play an unfinished
+    /// journal back to the last commit.
+    #[non_exhaustive]
+    #[error(
+        "{} has a rollback journal beside it: a transaction of another tool may be unfinished; finish it with that tool, or open the database for writing once",
+        path.display()
+    )]
+    RollbackJournal {
+        /// The database file.
+        path: PathBuf,
+    },
+    /// This process may not write the database file, and the call needs to:
+    /// a writer, or [`crate::Db::read_snapshot`] with the `-wal` or `-shm`
+    /// missing, which then takes SQLite's exclusive lock.
+    ///
+    /// Read it with [`crate::Db::read`], which may create the `-wal` and
+    /// `-shm`, or make the file writable. [`crate::Db::read_strict`] is no
+    /// way out: it refuses a database with one of the two missing.
+    ///
+    /// The crate asked before it tried, so there is no SQLite error behind
+    /// it. A failure SQLite reports itself, such as a file that cannot be
+    /// opened at all, stays [`Error::Sqlite`].
+    #[non_exhaustive]
+    #[error(
+        "{} may not be written by this process; make the file writable, or open the database for an ordinary read",
+        path.display()
+    )]
+    ReadOnly {
+        /// The database file.
+        path: PathBuf,
+    },
+    /// The callback of [`crate::Db::write`], or a migration step, ended the
+    /// transaction it was given with a `COMMIT` or `ROLLBACK` of its own.
+    ///
+    /// This is a bug in the program: the transaction is the crate's to end.
+    /// What the callback committed itself stays committed. A step's version
+    /// was not recorded.
+    #[non_exhaustive]
+    #[error(
+        "{} on {} ended its own transaction with COMMIT or ROLLBACK; what it did may already be committed",
+        whose_transaction(*step),
+        path.display()
+    )]
+    TransactionEnded {
+        /// The database file.
+        path: PathBuf,
+        /// The migration step's version, its 1-based position in the list;
+        /// `None` for a write.
+        step: Option<u32>,
     },
     /// A migration step failed. Its transaction was rolled back, so the
     /// schema and the version are as they were before it.
@@ -231,7 +284,10 @@ impl Error {
         match self {
             Self::File(error) => error.kind(),
             Self::Missing { .. } => Kind::NotFound,
-            Self::WalUnavailable { .. } => Kind::Refused,
+            Self::WalUnavailable { .. } | Self::RollbackJournal { .. } | Self::ReadOnly { .. } => {
+                Kind::Refused
+            }
+            Self::TransactionEnded { .. } => Kind::Internal,
             Self::Locked { .. } => Kind::Busy,
             Self::Corrupt { .. } | Self::CheckFailed { .. } => Kind::Corrupt,
             Self::Incompatible { .. } | Self::Unsettled { .. } => Kind::Incompatible,
@@ -242,6 +298,14 @@ impl Error {
 
 /// `Result` with this crate's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Who ended the transaction, to begin a sentence with.
+fn whose_transaction(step: Option<u32>) -> String {
+    step.map_or_else(
+        || String::from("a write"),
+        |step| format!("migration step {step}"),
+    )
+}
 
 /// The names of the missing files, or what a reader says when both exist.
 fn wal_files(missing: &[PathBuf]) -> String {
@@ -307,25 +371,6 @@ pub(crate) fn lost_pages() -> rusqlite::Error {
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
         Some(String::from(
             "the database file is empty, but its write-ahead log holds data",
-        )),
-    )
-}
-
-/// The error for a file a writer could only open read-only.
-pub(crate) fn read_only() -> rusqlite::Error {
-    rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
-        Some(String::from("this process may not write the database file")),
-    )
-}
-
-/// The error for a step or a write callback that ended its own transaction.
-pub(crate) fn ended_transaction() -> rusqlite::Error {
-    rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
-        Some(String::from(
-            "the transaction was ended by the caller's own COMMIT or ROLLBACK; \
-             transaction control is not allowed inside it",
         )),
     )
 }

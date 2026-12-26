@@ -141,9 +141,8 @@ fn once(path: &Path, real: &Path, supported: u32, deadline: Deadline) -> Result<
     holds_no_page(path, real)?;
     let (first, log) = look(real)?;
     if first.journal {
-        return Ok(Seen::Settled(Err(Error::NotWal {
+        return Ok(Seen::Settled(Err(Error::RollbackJournal {
             path: path.to_path_buf(),
-            mode: String::from("rollback, with a -journal beside it"),
         })));
     }
     let empty = first.main.as_ref().is_none_or(|main| main.len == 0);
