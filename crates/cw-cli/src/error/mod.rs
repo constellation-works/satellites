@@ -22,9 +22,6 @@ pub use exit::{Exit, exit_code};
 ///
 /// Not `#[non_exhaustive]`: a program that wraps it gives every variant a
 /// code, so adding a variant is meant to break its match.
-///
-/// Each variant with named fields is `#[non_exhaustive]`: match them with
-/// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A write to stdout failed for a reason other than a closed reader.
@@ -33,21 +30,6 @@ pub enum Error {
     /// The payload cannot be written as JSON.
     #[error("cannot encode the output as JSON")]
     Encode(#[source] serde_json::Error),
-    /// A command's one-line summary is empty or over the limit: the check
-    /// a program's test runs ([`crate::help::check_summaries`]).
-    #[non_exhaustive]
-    #[error(
-        "{} command summaries are empty or over {limit} characters: {}",
-        .violations.len(),
-        .violations.join("; ")
-    )]
-    Summaries {
-        /// The limit the summaries were held to.
-        limit: usize,
-        /// One line per command that broke it: its path, its length and its
-        /// summary.
-        violations: Vec<String>,
-    },
 }
 
 impl Error {
@@ -56,7 +38,7 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Output(_) => Kind::Io,
-            Self::Encode(_) | Self::Summaries { .. } => Kind::Internal,
+            Self::Encode(_) => Kind::Internal,
         }
     }
 }

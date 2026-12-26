@@ -26,7 +26,7 @@ environment variable itself; the program passes the snapshot `cw_app::Env::captu
 | `exit_code(kind)` | 2 for `Kind::Usage`, 1 for every other kind |
 | `Logging::from_env(&env, app).init()` | `tracing` to stderr at the level `<APP>_LOG` names, `warn` by default |
 | `help::grouped(cmd, groups, width)` | The root help with commands under headings, one-line summaries |
-| `help::check_summaries(&cmd, SUMMARY_LIMIT)` | The check a program's test calls: every summary is one line of at most 70 characters |
+| `help::summary_faults(&cmd, SUMMARY_LIMIT)` | The check a program's test calls: every summary is one line of at most 70 characters |
 | `help::option_faults(page)` | What is wrong with a printed page's options and arguments: over 100 columns, text on the next line, a default or the values twice |
 | `help::group_faults(&cmd, page)` | What is wrong with its lists of commands: flat up to seven, under headings above |
 | `help::setup_faults(page, tool, own)` | What is wrong with the setup commands every program shares: their order and words |
@@ -177,7 +177,7 @@ ExitCode::from(exit)
   stream.
 - The exit code is 2 for `Kind::Usage` and 1 for every other kind, in one exhaustive match.
 - The crate's own `Error` has a `kind()` and no code: the program wraps it and names one. A new
-  variant breaks a match that names them all; a new field does not, so match `Summaries` with `..`.
+  variant breaks a match that names them all.
 - An error clap prints itself does not pass the sink, so what it repeats of the command line
   is not escaped. To have it escaped, render it and give its lines to `notice_lines`, as the
   example does.
@@ -206,9 +206,9 @@ to carry it, and the sink is built later, from flags parsed after logging starts
 `help::grouped` keeps clap's usage, options and footer and replaces its flat command list
 with the program's groups, each command on one line with its summary, wrapped to the
 terminal's width when there is one. Build clap without its `color` and `wrap_help`
-features: both make clap ask the terminal on its own. `help::check_summaries` walks the
-whole command tree and fails on any command whose summary is empty or longer than the
-limit; a program's own test calls it on its assembled parser.
+features: both make clap ask the terminal on its own. `help::summary_faults` walks the
+whole command tree and returns a line for each command whose summary is empty or longer than
+the limit; a program's own test calls it on its assembled parser and asserts an empty list.
 
 `help::option_faults`, `help::group_faults` and `help::setup_faults` take a page as the built
 program prints it to a pipe and return the faults as text, so a test asserts an empty list
@@ -232,11 +232,13 @@ cargo add clap serde --features clap/derive,serde/derive
 
 ## Moving from 0.1
 
-`Error::Summaries` may gain a field in a compatible release, so it is `#[non_exhaustive]` now.
+The check of the summaries belongs in a test and no command can meet its failure, so it left
+`Error`.
 
-- **You name the fields in a pattern.** Add `..`. The compiler points at each place.
-- **You build one yourself.** That no longer compiles. `help::check_summaries` returns it for a
-  command without a usable summary, in a test too.
+- **You match every case of `Error`.** Delete the arm for `Summaries`. A code you gave it was never
+  shown to a user and can go too.
+- **Your test calls `help::check_summaries(&cmd, limit)?`.** Write
+  `assert_eq!(help::summary_faults(&cmd, limit), Vec::<String>::new())`. The lines are the same.
 
 ## Shell completions
 

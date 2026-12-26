@@ -118,10 +118,8 @@ fn a_panicking_tool_gives_an_error_result_and_the_server_answers_the_next_reques
     assert_eq!(content["code"], fixture::PANIC_CODE, "{reply}");
     assert_eq!(content["kind"], "internal", "{reply}");
     assert_eq!(content["retryable"], false, "{reply}");
-    assert!(
-        content["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("panicked on purpose")),
+    assert_eq!(
+        content["message"], "tool `explode` panicked: the fixture panicked on purpose",
         "{reply}"
     );
 

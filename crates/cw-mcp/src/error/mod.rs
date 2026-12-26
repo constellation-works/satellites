@@ -7,7 +7,7 @@
 use cw_base::Kind;
 use std::error::Error as StdError;
 
-/// Why building or serving a server failed, or why one tool call did.
+/// Why building or serving a server failed.
 ///
 /// Not `#[non_exhaustive]`: a program that wraps it gives every variant a
 /// code, so adding a variant is meant to break its match.
@@ -34,16 +34,6 @@ pub enum Error {
         /// Why the derived schema was refused.
         reason: String,
     },
-    /// A tool's function panicked. The call is answered as a failed tool and
-    /// the server goes on serving.
-    #[non_exhaustive]
-    #[error("tool `{name}` panicked: {message}")]
-    Panicked {
-        /// The tool.
-        name: String,
-        /// The panic's message, when it carried one.
-        message: String,
-    },
     /// The server's private runtime could not be started.
     #[error("cannot start the MCP server's runtime")]
     Runtime(#[source] std::io::Error),
@@ -63,12 +53,21 @@ impl Error {
     #[must_use]
     pub fn kind(&self) -> Kind {
         match self {
-            Self::DuplicateTool { .. } | Self::InputSchema { .. } | Self::Panicked { .. } => {
-                Kind::Internal
-            }
+            Self::DuplicateTool { .. } | Self::InputSchema { .. } => Kind::Internal,
             Self::Runtime(_) | Self::Connection(_) => Kind::Io,
         }
     }
+}
+
+/// A tool's function panicked. Only the client learns of it, as a failed tool
+/// under the program's own code; the server goes on serving.
+#[derive(Debug, thiserror::Error)]
+#[error("tool `{name}` panicked: {message}")]
+pub(crate) struct Panicked {
+    /// The tool.
+    pub(crate) name: String,
+    /// The panic's message.
+    pub(crate) message: String,
 }
 
 /// `Result` with this crate's [`Error`].

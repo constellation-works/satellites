@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::error::Error;
+use crate::error::Panicked;
 use crate::payload;
 use crate::server::Shared;
 use crate::tool::ToolCall;
@@ -146,7 +146,7 @@ impl<S: Send + Sync + 'static> ServerHandler for Handler<S> {
                 let error = cw_base::Error::new(
                     Kind::Internal,
                     self.shared.info.panic_code(),
-                    Error::Panicked { name, message },
+                    Panicked { name, message },
                 );
                 CallToolResult::structured_error(payload::tool_error(&error))
             }

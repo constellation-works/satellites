@@ -3,8 +3,8 @@
 use clap::Command;
 use cw_cli::Error;
 use cw_cli::help::{
-    GROUP_LIMIT, Group, OPTION_WIDTH, SUMMARY_LIMIT, check_summaries, group_faults, grouped,
-    option_faults, setup_faults,
+    GROUP_LIMIT, Group, OPTION_WIDTH, SUMMARY_LIMIT, group_faults, grouped, option_faults,
+    setup_faults, summary_faults,
 };
 
 const GROUPS: &[Group<'_>] = &[
@@ -17,8 +17,6 @@ const GROUPS: &[Group<'_>] = &[
         commands: &["doctor"],
     },
 ];
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn cli() -> Command {
     Command::new("notes")
@@ -34,15 +32,13 @@ const fn code(error: &Error) -> &'static str {
     match error {
         Error::Output(_) => "output",
         Error::Encode(_) => "encode",
-        Error::Summaries { .. } => "summaries",
     }
 }
 
 #[test]
 fn a_program_can_give_every_case_a_code_without_a_wildcard() {
-    let unfinished = Command::new("notes").subcommand(Command::new("sync"));
-    let refused = check_summaries(&unfinished, SUMMARY_LIMIT);
-    assert_eq!(refused.as_ref().map_err(code), Err("summaries"));
+    let refused = Error::Output(std::io::Error::other("the disk is full"));
+    assert_eq!(code(&refused), "output");
 }
 
 #[test]
@@ -61,26 +57,18 @@ fn the_root_help_lists_commands_under_headings() {
 }
 
 #[test]
-fn the_check_fails_a_summary_over_the_limit() -> TestResult {
-    check_summaries(&cli(), SUMMARY_LIMIT)?;
+fn the_check_names_a_summary_that_is_empty_or_over_the_limit() {
+    assert_eq!(summary_faults(&cli(), SUMMARY_LIMIT), Vec::<String>::new());
     let long = "x".repeat(SUMMARY_LIMIT + 1);
     let cli = cli().subcommand(Command::new("sync").subcommand(Command::new("push").about(long)));
-    match check_summaries(&cli, SUMMARY_LIMIT) {
-        Err(Error::Summaries { violations, .. }) => {
-            // `sync` has no summary; `sync push` has one over the limit.
-            assert_eq!(violations.len(), 2, "{violations:?}");
-            assert!(
-                violations[0].starts_with("`notes sync` (0)"),
-                "{violations:?}"
-            );
-            assert!(
-                violations[1].starts_with("`notes sync push` (71)"),
-                "{violations:?}"
-            );
-        }
-        other => panic!("expected the summaries to fail: {other:?}"),
-    }
-    Ok(())
+    let faults = summary_faults(&cli, SUMMARY_LIMIT);
+    // `sync` has no summary; `sync push` has one over the limit.
+    assert_eq!(faults.len(), 2, "{faults:?}");
+    assert!(faults[0].starts_with("`notes sync` (0)"), "{faults:?}");
+    assert!(
+        faults[1].starts_with("`notes sync push` (71)"),
+        "{faults:?}"
+    );
 }
 
 /// How many faults the check finds in `rows` under `heading`.
