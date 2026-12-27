@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1
+## 0.3.0
 
 ### Breaking
 
@@ -11,6 +11,8 @@
   `Error::sqlite` still makes `Locked`, `Corrupt` and `Sqlite`. A test can no longer build a rare
   variant to check the code a program gives it; it brings the situation about instead, or leaves
   the completeness of the match to the compiler.
+
+## 0.2.1
 
 ### Fixed
 

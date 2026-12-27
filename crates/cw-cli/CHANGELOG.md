@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.3
+## 0.2.0
 
 ### Breaking
 
@@ -8,6 +8,12 @@
 
 - `Error::Summaries` is `#[non_exhaustive]`, so that a later compatible release can add a field.
   Match the fields with `..`. A program can no longer build one.
+
+### Changed
+
+- Raised minimum version: `cw-app` 0.2.0.
+
+## 0.1.3
 
 ### Added
 
