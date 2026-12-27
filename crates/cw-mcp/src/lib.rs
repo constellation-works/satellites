@@ -4,7 +4,8 @@
 //!
 //! - [`tool`]: a [`Tool`] is a name, a description, an input type whose
 //!   schema is derived from it, a read-only or mutating mark ([`Access`]),
-//!   and a synchronous function.
+//!   and a synchronous function from a [`ToolCall`] and the input to a
+//!   [`ToolReply`] or a [`ToolFailure`].
 //! - [`server`]: [`Server`] checks the tool list once when it is built, and
 //!   [`serve_stdio`] serves it until standard input closes.
 //! - [`payload`]: what a client receives: a tool's JSON as structured
@@ -21,9 +22,9 @@
 //! crate names no command, record or error code of any project.
 //!
 //! ```no_run
-//! use cw_app::{Origin, Runtime};
-//! use cw_mcp::{Access, ServerInfo, Tool, serve_stdio};
-//! use serde_json::{Value, json};
+//! use cw_app::Runtime;
+//! use cw_mcp::{Access, ServerInfo, Tool, ToolCall, ToolFailure, ToolReply, serve_stdio};
+//! use serde_json::json;
 //!
 //! #[derive(serde::Deserialize, schemars::JsonSchema)]
 //! #[serde(deny_unknown_fields)]
@@ -32,8 +33,8 @@
 //!     text: String,
 //! }
 //!
-//! fn echo(_: &Runtime<()>, _: &Origin, input: EchoInput) -> Result<Value, cw_base::Error> {
-//!     Ok(json!({ "text": input.text }))
+//! fn echo(_: &Runtime<()>, _: &ToolCall, input: EchoInput) -> Result<ToolReply, ToolFailure> {
+//!     Ok(json!({ "text": input.text }).into())
 //! }
 //!
 //! let tools = vec![Tool::new::<EchoInput>("echo", "Say it back.", Access::ReadOnly, echo)];
@@ -56,4 +57,4 @@ pub use error::{Error, Result};
 /// derives `JsonSchema` from the same version.
 pub use schemars;
 pub use server::{Server, ServerInfo, serve_stdio};
-pub use tool::{Access, Tool};
+pub use tool::{Access, Tool, ToolCall, ToolFailure, ToolReply};

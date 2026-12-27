@@ -7,10 +7,10 @@
 //! audits to a temporary directory, removed on exit, and returns when its
 //! input closes.
 
-use cw_app::{App, AuditMeta, Ctx, Origin, Runtime, exec};
+use cw_app::{App, AuditMeta, Ctx, Runtime, exec};
 use cw_base::{Error, Kind};
-use cw_mcp::{Access, ServerInfo, Tool, serve_stdio};
-use serde_json::{Value, json};
+use cw_mcp::{Access, ServerInfo, Tool, ToolCall, ToolFailure, ToolReply, serve_stdio};
+use serde_json::json;
 use std::sync::Mutex;
 
 /// What the program built at start: the tally.
@@ -87,21 +87,20 @@ struct AddInput {
 #[serde(deny_unknown_fields)]
 struct ShowInput {}
 
-/// Run one command and render it as the JSON the client receives. The
-/// audit line is written after the result is rendered.
-fn run(runtime: &Runtime<State>, origin: &Origin, command: Command) -> Result<Value, Error> {
-    let (result, warning) = exec::<Tally>(runtime, origin, command).settle();
-    if let Some(warning) = warning {
-        // Standard output carries the protocol; a warning goes to stderr.
-        #[expect(
-            clippy::print_stderr,
-            reason = "the surface prints the audit warning; stdout carries the protocol"
-        )]
-        {
-            eprintln!("warning: {warning}");
-        }
+/// Run one command and render it as the JSON the client receives. An audit
+/// line that was not written is a warning the client reads beside the result,
+/// also when the command failed.
+fn run(
+    runtime: &Runtime<State>,
+    call: &ToolCall,
+    command: Command,
+) -> Result<ToolReply, ToolFailure> {
+    let (result, warning) = exec::<Tally>(runtime, call.origin(), command).settle();
+    let warning = warning.map(|warning| warning.to_string());
+    match result {
+        Ok(tally) => Ok(ToolReply::from(json!({ "tally": tally })).warnings(warning)),
+        Err(error) => Err(ToolFailure::from(error).warnings(warning)),
     }
-    result.map(|tally| json!({ "tally": tally }))
 }
 
 /// A temporary directory only this user can use, whatever the umask: the kit
@@ -127,13 +126,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "tally_add",
             "Add a number to the tally.",
             Access::Mutating,
-            |runtime, origin, input| run(runtime, origin, Command::Add(input.amount)),
+            |runtime, call, input| run(runtime, call, Command::Add(input.amount)),
         ),
         Tool::new::<ShowInput>(
             "tally_show",
             "Show the tally.",
             Access::ReadOnly,
-            |runtime, origin, _| run(runtime, origin, Command::Show),
+            |runtime, call, _| run(runtime, call, Command::Show),
         ),
     ];
     let info = ServerInfo::new("tally", env!("CARGO_PKG_VERSION"), "tally_internal")

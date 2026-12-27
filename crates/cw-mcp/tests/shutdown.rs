@@ -38,7 +38,7 @@ fn serve_returns_within_the_bound_when_the_input_closes_during_a_running_tool() 
             let gate = runtime.state();
             let _ = gate.started.lock().unwrap().send(());
             let _ = gate.release.lock().unwrap().recv();
-            Ok(json!({}))
+            Ok(json!({}).into())
         },
     )];
     let root = tempfile::tempdir().unwrap();

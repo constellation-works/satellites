@@ -16,7 +16,7 @@
 //! struct Input {}
 //!
 //! let tools = vec![Tool::new::<Input>("ping", "Answer.", Access::ReadOnly, |_, _, _| {
-//!     Ok(json!({ "pong": true }))
+//!     Ok(json!({ "pong": true }).into())
 //! })];
 //! let root = tempfile::tempdir()?;
 //! let info = ServerInfo::new("demo", "0.1.0", "demo_internal");

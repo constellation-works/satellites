@@ -4,10 +4,10 @@
 //! `\uXXXX` instead. The frames still parse and the values read back as they
 //! were.
 
-use cw_app::{Origin, Runtime};
+use cw_app::Runtime;
 use cw_base::{Error, Kind};
 use cw_mcp::testing::Harness;
-use cw_mcp::{Access, Server, ServerInfo, Tool};
+use cw_mcp::{Access, Server, ServerInfo, Tool, ToolCall, ToolFailure, ToolReply};
 use serde_json::{Value, json};
 
 /// DEL and the C1 controls around ordinary text, a character just outside
@@ -34,12 +34,12 @@ struct Input {
 #[error("{0}")]
 struct Said(String);
 
-fn echo(_: &Runtime<()>, _: &Origin, input: Input) -> Result<Value, Error> {
-    Ok(json!({ "text": input.text }))
+fn echo(_: &Runtime<()>, _: &ToolCall, input: Input) -> Result<ToolReply, ToolFailure> {
+    Ok(json!({ "text": input.text }).into())
 }
 
-fn reject(_: &Runtime<()>, _: &Origin, input: Input) -> Result<Value, Error> {
-    Err(Error::new(Kind::Refused, "rejected", Said(input.text)))
+fn reject(_: &Runtime<()>, _: &ToolCall, input: Input) -> Result<ToolReply, ToolFailure> {
+    Err(Error::new(Kind::Refused, "rejected", Said(input.text)).into())
 }
 
 fn started(root: &std::path::Path) -> TestResult<Harness> {

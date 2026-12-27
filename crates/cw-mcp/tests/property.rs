@@ -69,7 +69,7 @@ fn fail(error: impl std::fmt::Display) -> TestCaseError {
 fn harness(root: &std::path::Path) -> Result<Harness, TestCaseError> {
     let tool = Tool::new::<FailInput>("fail", "Fail.", Access::ReadOnly, |_, _, input| {
         let (kind, _) = KINDS[input.kind % KINDS.len()];
-        Err(Error::new(kind, "made_to_fail", Failed(input.message)))
+        Err(Error::new(kind, "made_to_fail", Failed(input.message)).into())
     });
     let info = ServerInfo::new("property", "0.1.0", "property_panicked");
     let server = Server::new(info, Runtime::new(root, ()), vec![tool]).map_err(fail)?;

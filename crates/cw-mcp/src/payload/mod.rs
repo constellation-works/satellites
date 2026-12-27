@@ -9,9 +9,13 @@
 //!   whose structured content is [`tool_error`]'s record. A JSON-RPC error
 //!   is kept for a request the server cannot route: an unknown tool, or
 //!   arguments that do not match the tool's input schema.
+//! - The warnings a tool adds to either are a list in the field `warnings`
+//!   of that record, which is not there without any.
 
 mod error;
 mod structured;
+mod warning;
 
 pub use error::{is_retryable, kind_name, tool_error};
 pub use structured::structured;
+pub(crate) use warning::with_warnings;

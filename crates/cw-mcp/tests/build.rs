@@ -30,7 +30,7 @@ fn two_tools_under_one_name_are_refused() {
         "echo",
         "A second echo.",
         Access::ReadOnly,
-        |_, _, _| Ok(json!({})),
+        |_, _, _| Ok(json!({}).into()),
     ));
     let info = ServerInfo::new("fixture", "1.2.3", fixture::PANIC_CODE);
     let refused = Server::new(
