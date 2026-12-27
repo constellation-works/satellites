@@ -9,6 +9,12 @@
 - `help::check_summaries` is `help::summary_faults`, and returns the faults as a list, which is empty
   when all is well, as the other checks of a help page do. `Error::Summaries` is gone with it: no
   command could meet it.
+- `Probe` is `#[non_exhaustive]` and gains `stdin`. Build one from `Probe::terminal` or
+  `Probe::piped` and set its fields.
+
+### Added
+
+- `Probe::can_ask`: whether a question on stderr reaches a person who can answer on stdin.
 
 ### Changed
 

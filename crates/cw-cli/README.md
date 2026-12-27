@@ -11,6 +11,7 @@ environment variable itself; the program passes the snapshot `cw_app::Env::captu
 | `Terminal::detect(&env, app, format)` | The one decision, made once: colour for stdout and stderr, the width a table fits, the output mode |
 | `Terminal::decide(&env, app, probe, format)` | The same decision as a pure function of the snapshot and a `Probe` of the streams, for tests |
 | `Format` | `auto`, `table` or `json`: a `clap::ValueEnum` for the program's `--format` flag |
+| `Probe::can_ask()` | Whether a question on stderr reaches a person who can answer on stdin |
 | `Sink::stdio(terminal)` / `Sink::new(terminal, out, err)` | The only path to stdout and stderr |
 | `sink.pretty_json()` | Opt-in: writes the JSON form indented, as `serde_json::to_string_pretty` does. Compact is the default |
 | `sink.emit(&payload, to_table)` | One payload, rendered as a borderless table, tab-separated lines or one JSON document |
@@ -231,6 +232,14 @@ cargo add clap serde --features clap/derive,serde/derive
 ```
 
 ## Moving from 0.1
+
+`Probe` may gain a field in a compatible release, so it is `#[non_exhaustive]` now, and it says
+whether stdin is a terminal.
+
+- **A test builds a `Probe` by hand.** Start from `Probe::terminal(columns)` or `Probe::piped()` and
+  set the field that differs.
+- **Your program asks the system whether it may put a question.** `Probe::detect().can_ask()` is that
+  test: stdin and stderr are both terminals.
 
 The check of the summaries belongs in a test and no command can meet its failure, so it left
 `Error`.

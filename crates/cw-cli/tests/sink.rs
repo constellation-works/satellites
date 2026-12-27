@@ -115,17 +115,11 @@ fn render(table: &Table, probe: Probe) -> Result<String, Box<dyn std::error::Err
 
 #[test]
 fn stdout_carries_only_the_payload_in_every_mode() -> TestResult {
+    // stdout on a terminal, stderr redirected, so the stderr is plain.
+    let mut redirected = Probe::terminal(None);
+    redirected.stderr = false;
     let cases = [
-        // stdout on a terminal, stderr redirected, so the stderr is plain.
-        (
-            Probe {
-                stdout: true,
-                stderr: false,
-                columns: None,
-            },
-            None,
-            "ID  TITLE\nn1  draft\nn2  -\n",
-        ),
+        (redirected, None, "ID  TITLE\nn1  draft\nn2  -\n"),
         (Probe::piped(), None, "n1\tdraft\nn2\t-\n"),
         (
             Probe::piped(),

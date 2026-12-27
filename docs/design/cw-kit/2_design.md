@@ -134,7 +134,7 @@ Depends on `cw-base`, `cw-app`, `clap`, `serde`, `serde_json`, `thiserror`, `tra
 
 | Folder | Holds | Choice between copies |
 | --- | --- | --- |
-| `terminal/` | One decision, made once from the captured environment and `isatty`: colour, width, format | nebula's single decision. `CLICOLOR_FORCE` is honoured (STD-01 §R17); nebula did not |
+| `terminal/` | One decision, made once from the captured environment and `isatty`: colour, width, format. The probe behind it also says whether a person can answer a question | nebula's single decision. `CLICOLOR_FORCE` is honoured (STD-01 §R17); nebula did not |
 | `output/` | The sink: stdout is payload only; table, plain and JSON modes; tables measured in display columns and fitted to the terminal; control characters escaped | scribe and the template. A closed stdout latches shut and exits 0 after the command finishes its commit, as nebula does |
 | `error/` | `error: <message>` or one JSON object `{error, code, hint}` on stderr; the exit code from `Kind` | nebula's envelope: `hint` is a field, `null` when absent. scribe and the template appended the hint to the message |
 | `logging/` | `tracing` to stderr, level from `<APP>_LOG`, default `warn`, never fatal | scribe and the template |
