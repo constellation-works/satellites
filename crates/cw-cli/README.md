@@ -208,8 +208,10 @@ to carry it, and the sink is built later, from flags parsed after logging starts
 with the program's groups, each command on one line with its summary, wrapped to the
 terminal's width when there is one. Build clap without its `color` and `wrap_help`
 features: both make clap ask the terminal on its own. `help::summary_faults` walks the
-whole command tree and returns a line for each command whose summary is empty or longer than
-the limit; a program's own test calls it on its assembled parser and asserts an empty list.
+subcommands at every depth and returns a line for each command whose summary (the first
+line of its `about`) is empty or longer than the limit; it skips a subcommand named
+`help`, whoever declared it, but still checks that command's children; a program's own
+test calls it on its assembled parser and asserts an empty list.
 
 `help::option_faults`, `help::group_faults` and `help::setup_faults` take a page as the built
 program prints it to a pipe and return the faults as text, so a test asserts an empty list
