@@ -15,7 +15,7 @@
 //! - [`logging`]: [`Logging`], `tracing` to stderr at the level `<APP>_LOG`
 //!   names, `warn` by default, never fatal.
 //! - [`help`]: [`help::grouped`] root help and the
-//!   [`help::check_summaries`] check a program's test calls, with three more
+//!   [`help::summary_faults`] check a program's test calls, with three more
 //!   for its printed pages.
 //! - [`completion`]: [`completion::command`], the shared `completions`
 //!   subcommand printing static shell completions for bash, zsh and fish.

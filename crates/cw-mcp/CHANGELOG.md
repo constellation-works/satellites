@@ -14,6 +14,8 @@
   `Result<ToolReply, ToolFailure>` in place of `Result<Value, cw_base::Error>`. All three have private
   fields, so they can gain something later without another break. `ToolCall::origin` is the origin;
   `From` makes a reply of a JSON value and a failure of a `cw_base::Error`.
+- `Error::Panicked` is gone: no call returned it. A client reads a panicked tool's answer as before,
+  with the code given to `ServerInfo::new`.
 
 ### Added
 
