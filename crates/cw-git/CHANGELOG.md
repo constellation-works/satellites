@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 ### Added
 
 - `Call::operand` places a value that is neither a revision nor a path, such as a URL or a
   refspec, after `--`.
 - `Rev` can be made from an `&ObjectId`.
+
+### Changed
+
+- Raised minimum version: `cw-supervise` 0.1.2.
 
 ### Documentation
 
