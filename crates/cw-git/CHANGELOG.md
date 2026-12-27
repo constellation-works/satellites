@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 ### Breaking
 
@@ -11,11 +11,17 @@
   build one. A test can no longer build a rare variant to check the code a program gives it; it
   brings the situation about instead, or leaves the completeness of the match to the compiler.
 
+## 0.1.2
+
 ### Added
 
 - `Call::operand` places a value that is neither a revision nor a path, such as a URL or a
   refspec, after `--`.
 - `Rev` can be made from an `&ObjectId`.
+
+### Changed
+
+- Raised minimum version: `cw-supervise` 0.1.2.
 
 ### Documentation
 

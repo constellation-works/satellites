@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 ### Breaking
 
@@ -19,6 +19,10 @@
 
 - `ToolReply::warnings` and `ToolFailure::warnings`: what the client should read beside the answer, in
   its field `warnings`. An answer without any is what it was, byte for byte.
+
+### Changed
+
+- Raised minimum version: `cw-app` 0.2.0.
 
 ### Documentation
 
