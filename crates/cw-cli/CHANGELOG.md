@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 ### Breaking
 
@@ -10,11 +10,21 @@
   when all is well, as the other checks of a help page do. `Error::Summaries` is gone with it: no
   command could meet it.
 
+### Changed
+
+- Raised minimum version: `cw-app` 0.2.0.
+
+## 0.1.3
+
 ### Added
 
 - `help::option_faults`, `help::group_faults` and `help::setup_faults` check a help page as the
   program prints it, with the limits `help::OPTION_WIDTH` and `help::GROUP_LIMIT`.
 - `completion::script` returns a shell's completion script as text.
+
+### Changed
+
+- Raised minimum version: `cw-app` 0.1.2.
 
 ## 0.1.2
 
