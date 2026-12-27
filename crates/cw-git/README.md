@@ -59,7 +59,7 @@ In listings and in `entry`, an unknown mode or object type is
 `Error::Unreadable` (the read fails closed; map it as you need), and a link
 or file whose size Git reports as `BAD` is `Error::ObjectMissing`.
 
-API notes: `Error::NotFile { path }`, kind `Refused`, mirrors
+API notes: `Error::NotFile { path, .. }`, kind `Refused`, mirrors
 `Error::NotDirectory`. `Error` is exhaustive, so a caller that matches every
 variant must change when one is added. Its variants with named fields, `Reply`
 and `Entry` are `#[non_exhaustive]`: match them with `..`, since a compatible

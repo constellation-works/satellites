@@ -2,7 +2,7 @@
 title: cw-git — Design
 owner: claude
 created_date: 2026-11-30
-updated_date: 2026-12-03
+updated_date: 2026-12-27
 status: Accepted
 feature: cw-git
 doc_role: design
@@ -124,6 +124,7 @@ impl Git {
     pub fn command(&self, call: &Call) -> Command;
 }
 
+#[non_exhaustive]
 pub struct Reply {
     /// The exit code, one of the call's `exits`.
     pub code: i32,
@@ -135,6 +136,7 @@ pub struct Reply {
 - **`ceiling`** is for a root that is a directory inside a larger repository, which nebula allows. Give a physically resolved absolute root and a physically resolved ancestor as the ceiling. Git parses the ceiling as a colon-separated list, so a ceiling containing a colon is refused.
 - **`run`** returns a reply only for an exit code the call listed. A probe such as `diff --cached --quiet` lists `&[0, 1]` and reads the code. Any other code, a signal, a timeout or output past the cap is an error (section 6). Standard output is never returned cut: past its cap the child is stopped.
 - **`command`** is for a program with a supervisor of its own. It gets the arguments and environment the crate would use and stdin set to EOF. The caller supplies any input bytes and applies its own deadline, caps, process group and exit-code policy. orbit's supervisor runs children inside a sandbox and can cancel them, which `cw-supervise` does not do. Without `command`, orbit could not take the crate's rules at all.
+- **`Reply` is `#[non_exhaustive]`.** A caller cannot build one with a struct literal, since only a call makes it. It reads the fields as usual (`reply.code`, `reply.stdout`). A pattern that destructures it names the fields it uses and ends with `..`, as in `let Reply { code, .. } = reply;`. A compatible release may add a field, which is not a breaking change.
 
 ## 5. Object reads
 
@@ -154,6 +156,7 @@ impl Git {
     pub fn blobs(&self, objects: &[ObjectId], limit: u64) -> Result<Vec<Vec<u8>>, Error>;
 }
 
+#[non_exhaustive]
 pub struct Entry {
     /// The path beneath `dir`, as git stores it: bytes, not always UTF-8.
     pub path: Vec<u8>,
@@ -166,9 +169,10 @@ pub struct Entry {
 pub enum EntryKind { File, Executable, Link, Submodule }
 ```
 
+- `Entry` is `#[non_exhaustive]`, as `Reply` is (section 4). A caller reads its fields, and a pattern that destructures it ends with `..`. Only a read makes one, so a caller cannot build one.
 - `commit` is `rev-parse --verify --quiet <rev>^{commit}`. Exit 1 is `Error::RevUnknown`. The reply must be 40 or 64 hex digits.
 - `entries` is `ls-tree -r -z --long --full-tree`, with the directory as a literal path. A name with a tab or a newline is read whole. A directory that names a file is `Error::NotDirectory`, as is a directory with a `.` or `..` component, an empty component or a leading `/` (trailing slashes aside, and `""` for the root excepted): that path cannot name a tree directory and is refused before Git starts. An empty list means no entries matched. Ordinary commits omit empty directories, but plumbing commands can create an empty tree.
-- `entries_limited` sets the cap on `ls-tree` output; `entries` delegates to it with 1 MiB. A listing past the cap is `Error::TooLarge { limit }`, with `limit` the cap in bytes of output. The cap bounds the listing, not the sizes of the blobs it names.
+- `entries_limited` sets the cap on `ls-tree` output; `entries` delegates to it with 1 MiB. A listing past the cap is `Error::TooLarge { limit, .. }`, with `limit` the cap in bytes of output. The cap bounds the listing, not the sizes of the blobs it names.
 - `entry` is a non-recursive `ls-tree -z --long --full-tree`, with the path as a literal path, read by the same record parser as `entries`. A file, executable, link or submodule is `Some(Entry)`, with `Entry::path` from the tree root. An absent path is `None`. A directory is `Error::NotFile`; the root (`""`) and any path with a `.` or `..` component, an empty component or a leading `/` are refused as `Error::NotFile` before Git starts. A trailing slash names a directory only, so a file at `path/` is absent. A reply that names a different path than the one asked for is `Error::Unreadable`, except on macOS, where Git may respell a non-ASCII path and the check is skipped. `Entry` and `EntryKind` stay "one non-directory entry".
 - In both reads an unknown mode or object type is `Error::Unreadable` (fail closed; the caller maps it), and a `BAD` size on a file or link means the object is missing: `Error::ObjectMissing`.
 - `blobs` is one `cat-file --batch`. Each header is checked against the id asked for; a missing object is `Error::ObjectMissing`; anything that is not a blob is `Error::Unreadable`.
@@ -184,18 +188,20 @@ One enum, with a kind for each variant, as `cw-fs` and `cw-sqlite` do. The adopt
 
 | Variant | When | Kind |
 | --- | --- | --- |
-| `RevInvalid { rev }` | `Rev::new` refused it | `Refused` |
-| `RevUnknown { rev }` | it names no commit | `NotFound` |
-| `NotDirectory { path }` | `entries`/`entries_limited` was given a file, or a path that cannot name a tree directory (a `.` or `..` component, an empty component or a leading `/`; refused before Git starts) | `Refused` |
-| `NotFile { path }` | `entry` was given a directory or the root (`""`), or a path that cannot name a tree entry (a `.` or `..` component, an empty component or a leading `/`; refused before Git starts) | `Refused` |
-| `ObjectMissing { object }` | not in the repository: a shallow or partial clone, or a pruned object | `NotFound` |
-| `TooLarge { limit }` | `blobs` past its limit, or a listing past its cap | `Refused` |
+| `RevInvalid { rev, .. }` | `Rev::new` refused it | `Refused` |
+| `RevUnknown { rev, .. }` | it names no commit | `NotFound` |
+| `NotDirectory { path, .. }` | `entries`/`entries_limited` was given a file, or a path that cannot name a tree directory (a `.` or `..` component, an empty component or a leading `/`; refused before Git starts) | `Refused` |
+| `NotFile { path, .. }` | `entry` was given a directory or the root (`""`), or a path that cannot name a tree entry (a `.` or `..` component, an empty component or a leading `/`; refused before Git starts) | `Refused` |
+| `ObjectMissing { object, .. }` | not in the repository: a shallow or partial clone, or a pruned object | `NotFound` |
+| `TooLarge { limit, .. }` | `blobs` past its limit, or a listing past its cap | `Refused` |
 | `Unavailable(cw_supervise::Error)` | `git` could not be started | `Config` |
-| `Failed { call, code, stderr }` | an exit code the call did not list, or a signal | `Io` |
-| `TimedOut { call, deadline }` | the deadline passed | `Io` |
-| `Interrupted { call, signal }` | the supervisor returned `End::Interrupted` | `Io` |
-| `OutputLimit { call }` | standard output passed its cap | `Io` |
-| `Unreadable { call }` | git printed something the reader cannot read, including an `entry` reply naming a different path than asked for (except a respelled non-ASCII path on macOS) | `Internal` |
+| `Failed { call, code, stderr, .. }` | an exit code the call did not list, or a signal | `Io` |
+| `TimedOut { call, deadline, .. }` | the deadline passed | `Io` |
+| `Interrupted { call, signal, .. }` | the supervisor returned `End::Interrupted` | `Io` |
+| `OutputLimit { call, .. }` | standard output passed its cap | `Io` |
+| `Unreadable { call, .. }` | git printed something the reader cannot read, including an `entry` reply naming a different path than asked for (except a respelled non-ASCII path on macOS) | `Internal` |
+
+`Error` itself is exhaustive. A program that matches every variant gets a compile error when one is added, and that is meant to happen. Each variant with named fields is `#[non_exhaustive]`, so a caller names the fields it uses and ends the pattern with `..`, as in `Error::NotDirectory { path, .. }`. A compatible release may add a field to such a variant. A caller cannot build one with a struct literal, so a test that needs a rare one brings the situation about in a real repository. `Unavailable` is a tuple variant with no named field and is not marked; a caller matches it as `Error::Unavailable(_)`.
 
 `Failed` carries standard error capped at 64 KiB and marked when cut (STD-03 §R15). A failed commit hook's output is in it, which is what the operator needs to see. `call` is the subcommand, never the arguments, so no message or path from input lands in an error by accident.
 
