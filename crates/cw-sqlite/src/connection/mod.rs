@@ -68,10 +68,12 @@
 //!   first, since SQLite would create a missing one. A database with either
 //!   missing, or whose index needs recovery, is refused with
 //!   `Error::WalUnavailable` (`Kind::Refused`), naming the database and the
-//!   missing files, and creating nothing: the main file alone is never read
-//!   in its place, because in a writable directory a writer may exist, and
-//!   `immutable=1` is never used. An ordinary read or write of the database
-//!   creates the files, as always. Because SQLite maps the `-shm` once per
+//!   missing files, and creating nothing: no row is given from the main file
+//!   alone in its place, because in a writable directory a writer may exist, and
+//!   so no reader is ever opened `immutable=1` this way. Only whether that
+//!   file is a sound database is looked at, through SQLite with
+//!   `immutable=1`, so a damaged one is `Error::Corrupt`. An ordinary read or
+//!   write of the database creates the files, as always. Because SQLite maps the `-shm` once per
 //!   process, a strict reader that mapped it read-only first makes it
 //!   read-only for this process's writers while any connection of the
 //!   process to the database lives: [`crate::Db::write`] fails with
@@ -130,6 +132,7 @@ mod pragma;
 mod preflight;
 mod reader;
 mod snapshot;
+mod stamp;
 mod wal;
 mod writer;
 

@@ -168,7 +168,7 @@ The [decisions](4_decisions.md) hold the reasons.
 
 ## 8. What does not change
 
-- `Db::read_strict` still refuses a missing `-wal` or `-shm` and never reads the main file alone.
+- `Db::read_strict` still refuses a missing `-wal` or `-shm` and never gives a row from the main file alone. Since ORB-41834 it asks that file whether it is a sound database, so that a damaged one is `Error::Corrupt`; see the [decision](4_decisions.md#a-strict-read-may-say-that-the-main-file-is-damaged).
 - `Db::read`, `Db::write` and `Db::open_writer` are untouched, the writer's read of the version before its read-write open included.
 - The on-disk format is untouched.
 - The crate's version is the operator's to bump.
@@ -212,7 +212,7 @@ In `crates/cw-sqlite/tests/preflight.rs`, through the public API. "Nothing chang
 | The directory and every file made read-only to the process, for each state above | The same results. The call needs no write access anywhere |
 | A child process opens, commits and closes with a plain connection, so that it removes both sidecars, a bounded number of times, while the parent calls | Every result is `Ok`, and after the child's last close no `-wal` and no `-shm` exists |
 | A writer of this process holds the database open, with the `-shm` mapped writable, during the call | The `-shm`'s bytes are unchanged by the call, and the writer's next write succeeds |
-| `Db::read_strict` with a file missing | Still `Error::WalUnavailable`: the existing strict tests pass unchanged |
+| `Db::read_strict` with a file missing | Still `Error::WalUnavailable` for a sound database: the existing strict tests pass unchanged |
 
 In the adopting program, at its command surface:
 

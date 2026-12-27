@@ -2,16 +2,16 @@
 title: SQLite schema preflight — Decisions
 owner: claude
 created_date: 2026-11-29
-updated_date: 2026-11-30
+updated_date: 2026-12-26
 status: Accepted
 feature: sqlite-schema-preflight
 doc_role: decisions
-summary: Why the check gets its own call, why the crate reads the log's frames itself, why the call decides from two bounds and returns no version, why the main file is read through SQLite, and the choice between a narrower promise and coordination through audit admission.
+summary: Why the check gets its own call, why the crate reads the log's frames itself, why the call decides from two bounds and returns no version, why the main file is read through SQLite, and the choice between a narrower promise and coordination through audit admission, and when a strict read may say that the main file is damaged.
 ---
 
 # SQLite schema preflight — Decisions
 
-The operator approved every entry with the [design](2_design.md) on 2026-11-30, choosing between the options in the fourth and the last. All of it is built, and the last entry records how the build made three of the test states. A first review changed the second entry and reframed the last. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
+The operator approved every entry but the last with the [design](2_design.md) on 2026-11-30, choosing between the options in the fourth and the sixth; the last, on `Db::read_strict`, is a proposal of December. All of it is built, and the seventh entry records how the build made three of the test states. A first review changed the second entry and reframed the sixth. A second review added the third, and a third review its rule for repeated commit frames and the fourth entry.
 
 ## The check gets its own call
 
@@ -164,3 +164,25 @@ No SQLite behaviour the design relies on turned out different: a commit through 
 
 - Every case of the three tables is a test through the public API, and none rests on the crate's own frame walk agreeing with itself: SQLite judges the frames the test wrote.
 - Cost: the test file carries a short writer of the log's frame format beside the crate's reader of it.
+
+## A strict read may say that the main file is damaged
+
+**Recorded:** 2026-12 · proposed with ORB-41834, not released
+**Code anchors:** `crates/cw-sqlite/src/connection/reader.rs::main_file_damage`
+
+### Context
+
+With the `-wal` or `-shm` missing, `Db::read_strict` answered `Error::WalUnavailable` whatever the main file held. For a file that is no database that sends the user to an ordinary read, which cannot help. Four programs look at the file themselves in that case, each with its own copy of the code.
+
+### Decision
+
+The strict read asks the main file alone whether it is a sound database, as the preflight does: through SQLite, read-only, with `immutable=1`. No reader comes out of it, so the first decision on this page stands. Three rules keep the answer true:
+
+- With a `-journal` beside the file it is not asked, since the journal may put any page back.
+- With content in the log, only a file that is no database at all counts. A checkpoint that stopped half way leaves a first page that names more pages than the file has, and the log still holds them.
+- The files must be the same before and after the look. When they are not, the call looks again, three times at most, and then answers `Error::WalUnavailable`.
+
+### Consequences
+
+- The programs can drop their own look.
+- A damaged file whose log has content is still `Error::WalUnavailable`. An ordinary read tells the rest.

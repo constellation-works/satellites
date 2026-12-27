@@ -24,10 +24,13 @@ use cw_sqlite::rusqlite::config::DbConfig;
 use cw_sqlite::{Db, Error, Reader, Step};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;")];
+
+/// The size of a page of the databases the crate makes.
+const PAGE: usize = 4096;
 
 /// Set on a child this file starts: the database it opens.
 const DB_ENV: &str = "CW_SQLITE_STRICT_DB";
@@ -195,7 +198,7 @@ fn a_strict_read_with_a_missing_wal_or_shm_is_refused_and_creates_nothing() -> T
         );
         assert!(message.contains("missing or need recovery"), "{message}");
 
-        // Nothing was created or changed, and no page was read.
+        // Nothing was created or changed.
         assert_eq!(snapshot(root.path())?, before, "{missing:?}");
 
         // An ordinary read creates the files, after which the strict read works.
@@ -247,6 +250,155 @@ fn a_strict_read_of_a_database_that_does_not_exist_or_holds_nothing_is_missing()
     let err = db.read_strict().err().ok_or("an empty database was read")?;
     assert!(matches!(err, Error::Missing { .. }), "{err:?}");
     assert_eq!(names(root.path())?, ["store.db"]);
+    Ok(())
+}
+
+/// A store of several pages: the bytes of its main file with the rows still
+/// in the log, those of its log, and those of its main file once a checkpoint
+/// has copied every page.
+fn grown_store() -> Result<[Vec<u8>; 3], Boxed> {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+    insert(&db, 0)?;
+    db.checkpoint_truncate()?;
+    let conn = db.open_writer()?.into_connection();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.execute(
+        "WITH RECURSIVE n (v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 5000)
+         INSERT INTO t SELECT v FROM n",
+        [],
+    )?;
+    drop(conn);
+    let before = std::fs::read(db.path())?;
+    let log = std::fs::read(sidecar(&db, "-wal"))?;
+    db.checkpoint_truncate()?;
+    let after = std::fs::read(db.path())?;
+    assert!(after.len() > before.len() + 4 * PAGE, "{}", after.len());
+    Ok([before, log, after])
+}
+
+/// A store in `dir` made of these files, by suffix.
+fn store_of(dir: &Path, files: &[(&str, &[u8])]) -> std::io::Result<Db> {
+    let db = Db::new(dir.join("store.db"), MIGRATIONS);
+    for (suffix, bytes) in files {
+        let path = sidecar(&db, suffix);
+        std::fs::write(&path, bytes)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(db)
+}
+
+/// What a strict read of these files answers, checked to leave them as they are.
+fn strict_answer(files: &[(&str, &[u8])]) -> Result<Option<Error>, Boxed> {
+    let root = tempfile::tempdir()?;
+    let db = store_of(root.path(), files)?;
+    let before = snapshot(root.path())?;
+    let answer = db.read_strict().err();
+    assert_eq!(snapshot(root.path())?, before);
+    Ok(answer)
+}
+
+#[test]
+fn a_strict_read_says_that_a_damaged_file_is_damaged_when_its_log_is_gone() -> TestResult {
+    let [_, _, whole] = grown_store()?;
+    let mut renamed = whole.clone();
+    renamed[0] = b'X';
+    let mut damaged: Vec<(String, Vec<u8>)> = vec![
+        ("two bytes".into(), b"no".to_vec()),
+        ("text".into(), b"not a database\n".repeat(400)),
+        ("zeros".into(), vec![0; PAGE]),
+        ("another first byte".into(), renamed),
+    ];
+    for cut in [2, 50, 100, 512, PAGE, PAGE + 1000, whole.len() - PAGE] {
+        damaged.push((format!("cut at {cut}"), whole[..cut].to_vec()));
+    }
+    let shm: (&str, &[u8]) = ("-shm", &[]);
+    let wal: (&str, &[u8]) = ("-wal", &[]);
+    for (what, bytes) in &damaged {
+        for beside in [&[][..], &[wal], &[shm]] {
+            let files = [&[("", bytes.as_slice())], beside].concat();
+            let answer = strict_answer(&files)?;
+            let Some(err @ Error::Corrupt { .. }) = &answer else {
+                return Err(format!("{what}, beside {beside:?}: {answer:?}").into());
+            };
+            assert_eq!(err.kind(), Kind::Corrupt);
+        }
+    }
+
+    // A sound file is still one whose log is gone.
+    let answer = strict_answer(&[("", &whole)])?;
+    assert!(
+        matches!(answer, Some(Error::WalUnavailable { .. })),
+        "{answer:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_strict_read_never_calls_a_store_corrupt_that_the_files_beside_it_complete() -> TestResult {
+    let [before, log, after] = grown_store()?;
+    // A process that died while a checkpoint copied the pages, one by one.
+    for pages in 0..=after.len() / PAGE {
+        let copied = pages * PAGE;
+        let mut main = after[..copied].to_vec();
+        main.extend(before.get(copied..).unwrap_or_default());
+        let answer = strict_answer(&[("", &main), ("-wal", &log)])?;
+        assert!(
+            matches!(answer, Some(Error::WalUnavailable { .. })),
+            "{pages} pages copied: {answer:?}"
+        );
+        // It is sound: an ordinary read sees every row.
+        let root = tempfile::tempdir()?;
+        let db = store_of(root.path(), &[("", &main), ("-wal", &log)])?;
+        assert_eq!(count(&db.read()?)?, 5001, "{pages} pages copied");
+    }
+    // A journal may put back any page of the main file.
+    let answer = strict_answer(&[("", &after[..PAGE]), ("-journal", b"journal")])?;
+    assert!(
+        matches!(answer, Some(Error::WalUnavailable { .. })),
+        "{answer:?}"
+    );
+    // No log makes a database of a file that is none.
+    let answer = strict_answer(&[("", &[b'x'; PAGE]), ("-wal", &log)])?;
+    assert!(matches!(answer, Some(Error::Corrupt { .. })), "{answer:?}");
+    Ok(())
+}
+
+#[test]
+fn a_strict_read_of_files_that_keep_changing_gives_up_soon() -> TestResult {
+    let [_, _, whole] = grown_store()?;
+    let root = tempfile::tempdir()?;
+    // Damaged, but never the same for two looks: no answer about the file.
+    let db = store_of(root.path(), &[("", &whole[..PAGE])])?;
+    let file = std::fs::File::options().write(true).open(db.path())?;
+    let done = AtomicBool::new(false);
+    let answers = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut second = 0;
+            while !done.load(Ordering::Relaxed) {
+                second += 1;
+                let _ = file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(second));
+            }
+        });
+        let answers: Vec<_> = (0..20)
+            .map(|_| {
+                let began = Instant::now();
+                (db.read_strict().err(), began.elapsed())
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        answers
+    });
+    for (answer, took) in answers {
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert!(
+            matches!(
+                answer,
+                Some(Error::WalUnavailable { .. } | Error::Corrupt { .. })
+            ),
+            "{answer:?}"
+        );
+    }
     Ok(())
 }
 
