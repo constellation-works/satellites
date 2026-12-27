@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 ### Breaking
 
@@ -14,6 +14,10 @@
 - `help::option_faults`, `help::group_faults` and `help::setup_faults` check a help page as the
   program prints it, with the limits `help::OPTION_WIDTH` and `help::GROUP_LIMIT`.
 - `completion::script` returns a shell's completion script as text.
+
+### Changed
+
+- Raised minimum version: `cw-app` 0.1.2.
 
 ## 0.1.2
 

@@ -319,7 +319,8 @@ impl Db {
     /// build's last step, naming the lowest; [`Error::Unsettled`]
     /// (`Kind::Incompatible` too) when a newer version is committed to the log
     /// and may not be visible yet; [`Error::Corrupt`] when the main file is
-    /// not a SQLite database or is damaged where the call reads;
+    /// not a SQLite database or is damaged where the call reads and not
+    /// completed by the log;
     /// [`Error::File`] when `cw-fs` refuses the database, its `-wal` or its
     /// `-shm` (a link, another user's, open to group or other) or a file
     /// cannot be read; [`Error::NotWal`] when a `-journal` is beside the
