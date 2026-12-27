@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 ### Breaking
 
@@ -26,6 +26,8 @@
   `-wal` or `-shm` is missing and the main file is no database or a damaged one, as every other read
   does. A main file that only the log or a `-journal` beside it could complete stays
   `Error::WalUnavailable`. It still creates and changes no file.
+
+## 0.2.1
 
 ### Fixed
 
