@@ -146,8 +146,8 @@ fn apply_one(
     let next = expected.saturating_add(1);
     let failed = |error| Error::migration(path, next, error);
     step.apply(&tx).map_err(failed)?;
-    // A step that ran `COMMIT` or `ROLLBACK` left this connection in
-    // autocommit: what it did is not this step's to record.
+    // The step left the connection in autocommit, so there is no transaction
+    // for the runner to commit or record.
     if tx.is_autocommit() {
         return Err(Error::TransactionEnded {
             path: path.to_path_buf(),

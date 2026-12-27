@@ -69,9 +69,8 @@ impl Db {
     ///
     /// `work` must not run transaction control (`COMMIT`, `ROLLBACK`, `BEGIN`,
     /// `SAVEPOINT` release): the transaction is this call's. When `work` returns
-    /// with the transaction ended, the call fails with
-    /// [`Error::TransactionEnded`]; what `work` committed itself stays
-    /// committed.
+    /// successfully after the transaction has ended, the call fails with
+    /// [`Error::TransactionEnded`].
     ///
     /// # Errors
     ///
