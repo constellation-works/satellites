@@ -4,6 +4,7 @@
 //! returns what is wrong in words, for a test to print.
 
 use clap::Command;
+use unicode_width::UnicodeWidthStr;
 
 /// The widest a line of an option or an argument may be, in columns.
 pub const OPTION_WIDTH: usize = 100;
@@ -55,7 +56,7 @@ pub fn option_faults(page: &str) -> Vec<String> {
             }
             continue;
         }
-        let width = line.chars().count();
+        let width = line.width();
         if width > OPTION_WIDTH {
             faults.push(format!("{width} columns: {row}"));
         }

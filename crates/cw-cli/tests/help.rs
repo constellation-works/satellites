@@ -155,6 +155,39 @@ fn the_option_check_finds_each_fault() {
     }
 }
 
+#[test]
+fn the_option_check_measures_rows_in_display_columns() {
+    // The prefix `  <N>  ` is 7 columns. A wide ideograph takes two columns
+    // per scalar; an `e` with a combining acute takes one column for two
+    // scalars, so both rows below sit on either side of the scalar count.
+    let prefix = "  <N>  ";
+    let wide_at_limit = format!("{prefix}{}x", "世".repeat(46));
+    let wide_over_limit = format!("{prefix}{}", "世".repeat(47));
+    let combining_at_limit = format!("{prefix}{}", "e\u{301}".repeat(93));
+    let combining_over_limit = format!("{prefix}{}", "e\u{301}".repeat(94));
+    assert!(wide_over_limit.chars().count() <= OPTION_WIDTH);
+    assert!(combining_at_limit.chars().count() > OPTION_WIDTH);
+
+    assert_eq!(
+        faults_under("Options", &wide_at_limit),
+        0,
+        "{wide_at_limit}"
+    );
+    assert_eq!(
+        faults_under("Options", &combining_at_limit),
+        0,
+        "{combining_at_limit}"
+    );
+    for row in [&wide_over_limit, &combining_over_limit] {
+        let faults = option_faults(&format!("Usage: x\n\nOptions:\n{row}\n"));
+        assert_eq!(faults.len(), 1, "{row}");
+        assert!(
+            faults[0].starts_with(&format!("{} columns: ", OPTION_WIDTH + 1)),
+            "{faults:?}"
+        );
+    }
+}
+
 /// A command with `names` as subcommands, a hidden one and `help`.
 fn command(names: &[String]) -> Command {
     Command::new("x")
