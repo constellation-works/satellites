@@ -14,7 +14,7 @@ use crate::{Error, Result, Step};
 /// An otherwise idle SQLite connection owns the file. No SQL runs on it:
 /// the pager must neither touch the sidecars nor change our lock level.
 struct Main {
-    _owner: Connection,
+    owner: Connection,
     file: *mut ffi::sqlite3_file,
     methods: ffi::sqlite3_io_methods,
     offset: i64,
@@ -46,11 +46,17 @@ impl Main {
             .copied()
             .ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(Self {
-            _owner: owner,
+            owner,
             file,
             methods,
             offset: 0,
         })
+    }
+
+    /// Whether SQLite could only open the file read-only, which it does
+    /// without a word. It answers from its own state and touches no file.
+    fn is_read_only(&self) -> rusqlite::Result<bool> {
+        self.owner.is_readonly(MAIN_DB)
     }
 
     fn lock(&self, level: i32) -> rusqlite::Result<()> {
@@ -148,6 +154,12 @@ fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Re
     if missing_sidecars(real)?.is_empty() {
         return reader::open_strict(path, migrations, deadline);
     }
+    // An exclusive lock needs a descriptor open for writing.
+    if main.is_read_only().map_err(sqlite)? {
+        return Err(Error::ReadOnly {
+            path: path.to_owned(),
+        });
+    }
     // Every active WAL connection holds SHARED. Exclude even a racing first
     // writer, then recheck all companions under the exclusive lock.
     main.lock(ffi::SQLITE_LOCK_EXCLUSIVE).map_err(sqlite)?;
@@ -172,9 +184,8 @@ fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Re
 
 fn refuse_journal(path: &Path, real: &Path) -> Result<()> {
     if cw_fs::inspect_file(&sidecar(real, "-journal"))? {
-        return Err(Error::NotWal {
+        return Err(Error::RollbackJournal {
             path: path.to_owned(),
-            mode: "rollback journal".into(),
         });
     }
     Ok(())

@@ -74,6 +74,24 @@ fn write_rolls_back_on_err() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_write_that_ends_its_own_transaction_is_named_and_what_it_committed_stays() -> TestResult {
+    for (end, kept) in [("COMMIT", vec![1]), ("ROLLBACK", vec![])] {
+        let root = tempfile::tempdir()?;
+        let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+        let ended = db.write(|tx| {
+            tx.execute_batch(&format!("INSERT INTO t VALUES (1); {end};"))
+                .map_err(|error| Error::sqlite("insert into", db.path(), error))
+        });
+        let Err(error @ Error::TransactionEnded { step: None, .. }) = ended else {
+            return Err(format!("{end}: {ended:?}").into());
+        };
+        assert_eq!(error.kind(), Kind::Internal, "{end}");
+        assert_eq!(values(&db)?, kept, "{end}");
+    }
+    Ok(())
+}
+
 /// Not a test: the body of the child process [`hold_in_child`] starts. It
 /// inserts a row in a write transaction, says so on stdout, and holds the
 /// transaction open until stdin closes; then it rolls back.

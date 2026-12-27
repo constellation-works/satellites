@@ -35,6 +35,15 @@ const DB_ENV: &str = "CW_SQLITE_STRICT_DB";
 /// What the child prints once its writer has committed a row.
 const READY: &str = "cw-sqlite-strict-child-ready";
 
+/// Makes a directory writable again, so that its temporary root can go.
+struct Restore<'a>(&'a Path);
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 type Boxed = Box<dyn std::error::Error>;
@@ -271,13 +280,6 @@ fn a_strict_read_that_sqlite_cannot_open_without_recovery_is_refused() -> TestRe
 
 #[test]
 fn a_strict_read_does_not_fall_back_to_the_main_file_in_a_read_only_directory() -> TestResult {
-    struct Restore<'a>(&'a Path);
-    impl Drop for Restore<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-
     let root = tempfile::tempdir()?;
     let db = Db::new(root.path().join("store.db"), MIGRATIONS);
     insert(&db, 1)?;
@@ -438,7 +440,9 @@ fn snapshots_refuse_missing_files_rollback_journals_and_unsafe_paths() -> TestRe
     let journal = sidecar(&db, "-journal");
     cw_fs::create_new(&journal, b"recovery")?;
     let before = snapshot(root.path())?;
-    assert!(matches!(db.read_snapshot(), Err(Error::NotWal { .. })));
+    let refused = db.read_snapshot();
+    assert!(matches!(refused, Err(Error::RollbackJournal { .. })));
+    assert_eq!(refused.err().map(|error| error.kind()), Some(Kind::Refused));
     assert_eq!(snapshot(root.path())?, before);
     std::fs::remove_file(journal)?;
     for suffix in ["-wal", "-shm"] {
@@ -449,6 +453,48 @@ fn snapshots_refuse_missing_files_rollback_journals_and_unsafe_paths() -> TestRe
     }
     std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o644))?;
     assert!(matches!(db.read_snapshot(), Err(Error::File(_))));
+    Ok(())
+}
+
+/// The file's mode, the directory's, and whether a snapshot can be taken with
+/// both sidecars missing: it needs a lock that a read-only file cannot give.
+#[test]
+fn a_snapshot_without_sidecars_needs_a_file_this_process_may_write() -> TestResult {
+    for (file, directory, taken) in [
+        (0o600, 0o700, true),
+        (0o600, 0o500, true),
+        (0o400, 0o700, false),
+        (0o400, 0o500, false),
+    ] {
+        let case = format!("file {file:o} in a directory {directory:o}");
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("store");
+        std::fs::create_dir(&dir)?;
+        let db = Db::new(dir.join("store.db"), MIGRATIONS);
+        insert(&db, 1)?;
+        db.checkpoint_truncate()?;
+        for suffix in ["-wal", "-shm"] {
+            std::fs::remove_file(sidecar(&db, suffix))?;
+        }
+        std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(file))?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(directory))?;
+        let _restore = Restore(&dir);
+        let before = snapshot(&dir)?;
+        match db.read_snapshot() {
+            Ok(reader) => {
+                assert!(taken, "{case}");
+                assert_eq!(count(&reader)?, 1, "{case}");
+            }
+            Err(error) => {
+                assert!(!taken, "{case}: {error:?}");
+                assert!(matches!(error, Error::ReadOnly { .. }), "{case}: {error:?}");
+                assert_eq!(error.kind(), Kind::Refused, "{case}");
+            }
+        }
+        assert_eq!(snapshot(&dir)?, before, "{case}");
+        // What the error's text advises.
+        assert_eq!(count(&db.read()?)?, 1, "{case}");
+    }
     Ok(())
 }
 

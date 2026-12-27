@@ -91,7 +91,7 @@ enum Outcome {
     Incompatible(u32),
     Unsettled { low: u32, high: u32 },
     Corrupt,
-    NotWal,
+    RollbackJournal,
     WalUnavailable,
     File,
     Locked,
@@ -203,7 +203,7 @@ fn outcome(result: Result<(), Error>) -> Outcome {
             Outcome::Unsettled { low, high }
         }
         Err(Error::Corrupt { .. }) => Outcome::Corrupt,
-        Err(Error::NotWal { .. }) => Outcome::NotWal,
+        Err(Error::RollbackJournal { .. }) => Outcome::RollbackJournal,
         Err(Error::WalUnavailable { .. }) => Outcome::WalUnavailable,
         Err(Error::File(_)) => Outcome::File,
         Err(Error::Locked { .. }) => Outcome::Locked,
@@ -874,12 +874,12 @@ fn a_main_file_the_log_cannot_complete_is_corrupt() -> TestResult {
 }
 
 #[test]
-fn a_rollback_journal_beside_the_database_is_not_wal() -> TestResult {
+fn a_rollback_journal_beside_the_database_is_named() -> TestResult {
     let store = Store::empty()?;
     let journal = sidecar(&store.path, "-journal");
     std::fs::write(&journal, vec![0; 512])?;
     std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600))?;
-    check(&store.db(), &Outcome::NotWal)
+    check(&store.db(), &Outcome::RollbackJournal)
 }
 
 #[test]

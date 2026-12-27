@@ -172,14 +172,11 @@ fn a_database_this_process_may_not_write_opens_no_writer() -> TestResult {
         ("write", touch(&db)),
         ("checkpoint_truncate", db.checkpoint_truncate()),
     ] {
-        let Err(Error::Sqlite { source, .. }) = result else {
+        let Err(error @ Error::ReadOnly { .. }) = result else {
             return Err(format!("{name}: {result:?}").into());
         };
-        assert_eq!(
-            source.sqlite_error_code(),
-            Some(ErrorCode::ReadOnly),
-            "{name}"
-        );
+        assert_eq!(error.kind(), Kind::Refused, "{name}");
+        assert!(error.to_string().contains("make the file writable"));
     }
     db.read()?;
     Ok(())

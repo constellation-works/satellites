@@ -298,7 +298,12 @@ fn a_step_that_ends_its_transaction_fails_and_the_version_stays() -> TestResult 
     let err = touch(&db)
         .err()
         .ok_or("a step that committed itself was accepted")?;
-    assert!(matches!(err, Error::Migration { step: 2, .. }), "{err:?}");
+    assert!(
+        matches!(err, Error::TransactionEnded { step: Some(2), .. }),
+        "{err:?}"
+    );
+    assert_eq!(err.kind(), Kind::Internal);
+    assert!(err.to_string().starts_with("migration step 2 on "), "{err}");
     assert_eq!(db.read()?.version(), 1);
     Ok(())
 }
