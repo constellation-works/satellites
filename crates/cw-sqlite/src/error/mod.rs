@@ -195,15 +195,14 @@ pub enum Error {
         /// The database file.
         path: PathBuf,
     },
-    /// The callback of [`crate::Db::write`], or a migration step, ended the
-    /// transaction it was given with a `COMMIT` or `ROLLBACK` of its own.
+    /// The callback of [`crate::Db::write`], or a migration step, returned
+    /// successfully after the transaction it was given had ended.
     ///
-    /// This is a bug in the program: the transaction is the crate's to end.
-    /// What the callback committed itself stays committed. A step's version
-    /// was not recorded.
+    /// The transaction is the crate's to manage. The crate could not commit
+    /// the write or migration step, and a step's version was not recorded.
     #[non_exhaustive]
     #[error(
-        "{} on {} ended its own transaction with COMMIT or ROLLBACK; what it did may already be committed",
+        "{} on {} returned successfully after its transaction ended",
         whose_transaction(*step),
         path.display()
     )]

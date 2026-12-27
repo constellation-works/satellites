@@ -20,8 +20,9 @@
   - `Error::ReadOnly`, of `Kind::Refused`: this process may not write the database file. A writer
     reported it as `Error::Sqlite` with `SQLITE_READONLY`; `Db::read_snapshot` with a sidecar missing
     reported whatever SQLite's lock failed with. It was of `Kind::Io`.
-  - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step ended
-    its own transaction. It was `Error::Sqlite` or `Error::Migration` with `SQLITE_MISUSE`.
+  - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step
+    returned successfully after its transaction ended. It was `Error::Sqlite` or `Error::Migration`
+    with `SQLITE_MISUSE`.
 - `Db::read_strict` answers `Error::Corrupt` where it answered `Error::WalUnavailable` when the
   `-wal` or `-shm` is missing and the main file is no database or a damaged one, as every other read
   does. A main file that only the log or a `-journal` beside it could complete stays

@@ -87,8 +87,47 @@ fn a_write_that_ends_its_own_transaction_is_named_and_what_it_committed_stays() 
             return Err(format!("{end}: {ended:?}").into());
         };
         assert_eq!(error.kind(), Kind::Internal, "{end}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "a write on {} returned successfully after its transaction ended",
+                db.path().display()
+            ),
+            "{end}"
+        );
         assert_eq!(values(&db)?, kept, "{end}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_handled_statement_error_that_implicitly_ends_the_transaction_is_rejected() -> TestResult {
+    const ROLLBACK_MIGRATIONS: &[Step] = &[Step::sql(
+        "CREATE TABLE t (v INTEGER NOT NULL UNIQUE) STRICT;",
+    )];
+
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), ROLLBACK_MIGRATIONS);
+    let ended = db.write(|tx| {
+        tx.execute("INSERT INTO t VALUES (1)", [])
+            .map_err(|error| Error::sqlite("insert into", db.path(), error))?;
+        let statement = tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)", []);
+        assert!(statement.is_err(), "the duplicate insert must fail");
+        Ok::<_, Error>(())
+    });
+    let Err(error @ Error::TransactionEnded { step: None, .. }) = ended else {
+        return Err(format!("implicit rollback: {ended:?}").into());
+    };
+
+    assert_eq!(error.kind(), Kind::Internal);
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "a write on {} returned successfully after its transaction ended",
+            db.path().display()
+        )
+    );
+    assert_eq!(values(&db)?, vec![]);
     Ok(())
 }
 
