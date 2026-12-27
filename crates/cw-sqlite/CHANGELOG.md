@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 ### Breaking
 
@@ -22,6 +22,8 @@
     reported whatever SQLite's lock failed with. It was of `Kind::Io`.
   - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step ended
     its own transaction. It was `Error::Sqlite` or `Error::Migration` with `SQLITE_MISUSE`.
+
+## 0.2.1
 
 ### Fixed
 
