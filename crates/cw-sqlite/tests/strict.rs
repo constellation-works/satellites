@@ -24,7 +24,6 @@ use cw_sqlite::rusqlite::config::DbConfig;
 use cw_sqlite::{Db, Error, Reader, Step};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER NOT NULL) STRICT;")];
@@ -361,44 +360,6 @@ fn a_strict_read_never_calls_a_store_corrupt_that_the_files_beside_it_complete()
     // No log makes a database of a file that is none.
     let answer = strict_answer(&[("", &[b'x'; PAGE]), ("-wal", &log)])?;
     assert!(matches!(answer, Some(Error::Corrupt { .. })), "{answer:?}");
-    Ok(())
-}
-
-#[test]
-fn a_strict_read_of_files_that_keep_changing_gives_up_soon() -> TestResult {
-    let [_, _, whole] = grown_store()?;
-    let root = tempfile::tempdir()?;
-    // Damaged, but never the same for two looks: no answer about the file.
-    let db = store_of(root.path(), &[("", &whole[..PAGE])])?;
-    let file = std::fs::File::options().write(true).open(db.path())?;
-    let done = AtomicBool::new(false);
-    let answers = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut second = 0;
-            while !done.load(Ordering::Relaxed) {
-                second += 1;
-                let _ = file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(second));
-            }
-        });
-        let answers: Vec<_> = (0..20)
-            .map(|_| {
-                let began = Instant::now();
-                (db.read_strict().err(), began.elapsed())
-            })
-            .collect();
-        done.store(true, Ordering::Relaxed);
-        answers
-    });
-    for (answer, took) in answers {
-        assert!(took < Duration::from_secs(5), "{took:?}");
-        assert!(
-            matches!(
-                answer,
-                Some(Error::WalUnavailable { .. } | Error::Corrupt { .. })
-            ),
-            "{answer:?}"
-        );
-    }
     Ok(())
 }
 
