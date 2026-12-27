@@ -67,6 +67,8 @@ impl Call {
     pub fn value(self, flag: &'static str, value: impl Into<OsString>) -> Self;
     /// A revision or ref name from input.
     pub fn rev(self, rev: &Rev) -> Self;
+    /// An operand that is neither a revision nor a path in the tree.
+    pub fn operand(self, value: impl Into<OsString>) -> Self;
     /// A path from input, matched literally.
     pub fn path(self, path: impl Into<OsString>) -> Self;
     /// A pathspec with magic, written in source: `":(exclude).pending"`.
@@ -94,10 +96,11 @@ The builder exists so that the kind of each argument is fixed where it is writte
 - **An option is written in source.** `flag`, `pathspec` and the name in `value` take `&'static str`, so no string read at run time can become an option.
 - **A value stays a value.** `value` writes a long option as one argument, `--format=<value>`, and a short one as two, `-m` then the value. Either way git cannot read the value as another option.
 - **A revision cannot be an option.** `Rev::new` refuses a leading `-`. That is canon's rule, kept. `--end-of-options` is not relied on, because not every subcommand accepts it.
+- **A non-path operand stays a non-path operand.** `operand` is for a value the subcommand interprets by its own rules, such as a remote URL or refspec. It is passed unchanged after `--`; it is not made into a literal path or a source-written pathspec.
 - **A path from input matches itself only.** Paths are written after `--`. A call with paths and no source-written pathspec runs under `--literal-pathspecs`; with one, each input path is written as `:(literal)<path>`. So a path with `*` or a leading `:` names one file.
 - **No global option.** A call has no way to pass `-c`, `--git-dir`, `--exec-path` or `-C`. The pins of section 2.1 belong to the profile.
 
-`Git::command` starts its arguments with `--no-pager -C <root>`, then appends the profile's options. When the call has input paths but no source-written pathspec, it adds `--literal-pathspecs` before the subcommand; without input paths, or when any source-written pathspec is present, it omits that option. It then writes the subcommand, flags and values in the order given, and revisions. It adds `--` only when there are path operands, followed by pathspecs and paths in their original insertion order. In a mixed call, each input path is written as `:(literal)<path>` and each source-written pathspec is passed through unchanged.
+`Git::command` starts its arguments with `--no-pager -C <root>`, then appends the profile's options. When the call has input paths but no source-written pathspec, it adds `--literal-pathspecs` before the subcommand; without input paths, or when any source-written pathspec is present, it omits that option. It then writes the subcommand, flags and values in the order given, and revisions. It adds `--` when the call has any non-path operands or paths, and omits it when it has neither. After `--`, it writes non-path operands in their insertion order, then pathspecs and paths in their original insertion order. A non-path operand is passed unchanged for the subcommand to interpret. For paths, a call with no source-written pathspec runs under `--literal-pathspecs`; in a mixed call, each input path is written as `:(literal)<path>` and each source-written pathspec is passed through unchanged.
 
 ## 4. Running
 
