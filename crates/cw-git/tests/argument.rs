@@ -75,7 +75,7 @@ fn a_revision_is_refused_or_stays_an_operand() {
             }
             Err(error) => {
                 prop_assert!(!usable);
-                let named = matches!(&error, Error::RevInvalid { rev } if *rev == input);
+                let named = matches!(&error, Error::RevInvalid { rev, .. } if *rev == input);
                 prop_assert!(named, "{error:?}");
             }
         }

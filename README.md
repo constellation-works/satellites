@@ -22,11 +22,11 @@ Add the crate you need to your Rust project. For example, to use the file and lo
 | [cw-fs](crates/cw-fs) | Durable, owner-only file access and one advisory lock with a deadline | [0.1.1](https://crates.io/crates/cw-fs/0.1.1) |
 | [cw-testkit](crates/cw-testkit) | Test isolation for command-line tools: private temp roots, a child command with a cleared environment, and a golden-file harness | [0.1.1](https://crates.io/crates/cw-testkit/0.1.1) |
 | [cw-supervise](crates/cw-supervise) | Run a child process in its own group with a required deadline, polite and forced stop attempts, a final sweep attempt if a child is spawned, and capped output | [0.1.2](https://crates.io/crates/cw-supervise/0.1.2) |
-| [cw-git](crates/cw-git) | Bounded Git calls for one repository, with sealed and operator profiles and typed object reads | [0.1.2](https://crates.io/crates/cw-git/0.1.2) |
-| [cw-sqlite](crates/cw-sqlite) | One private SQLite database: a writer or a reader per call, fixed pragmas, one write transaction, append-only migrations | [0.2.1](https://crates.io/crates/cw-sqlite/0.2.1) |
-| [cw-app](crates/cw-app) | The one path from a CLI or MCP surface to a program's commands: the command context, the environment captured once, and an append-only audit log | [0.1.2](https://crates.io/crates/cw-app/0.1.2) |
-| [cw-cli](crates/cw-cli) | What every command line repeats: one terminal decision, a payload-only stdout with borderless tables, errors with exit codes, logging to stderr, grouped root help | [0.1.3](https://crates.io/crates/cw-cli/0.1.3) |
-| [cw-mcp](crates/cw-mcp) | A stdio MCP server over a list of typed, synchronous tools: input schemas derived from the input types, structured results, one mapping from an error to a tool error | [0.2.0](https://crates.io/crates/cw-mcp/0.2.0) |
+| [cw-git](crates/cw-git) | Bounded Git calls for one repository, with sealed and operator profiles and typed object reads | [0.2.0](https://crates.io/crates/cw-git/0.2.0) |
+| [cw-sqlite](crates/cw-sqlite) | One private SQLite database: a writer or a reader per call, fixed pragmas, one write transaction, append-only migrations | [0.3.0](https://crates.io/crates/cw-sqlite/0.3.0) |
+| [cw-app](crates/cw-app) | The one path from a CLI or MCP surface to a program's commands: the command context, the environment captured once, and an append-only audit log | [0.2.0](https://crates.io/crates/cw-app/0.2.0) |
+| [cw-cli](crates/cw-cli) | What every command line repeats: one terminal decision, a payload-only stdout with borderless tables, errors with exit codes, logging to stderr, grouped root help | [0.2.0](https://crates.io/crates/cw-cli/0.2.0) |
+| [cw-mcp](crates/cw-mcp) | A stdio MCP server over a list of typed, synchronous tools: input schemas derived from the input types, structured results, one mapping from an error to a tool error | [0.3.0](https://crates.io/crates/cw-mcp/0.3.0) |
 | [cw-sandbox](crates/cw-sandbox) | Confine a child process: path rules, inherited descriptors, Linux Landlock and Bubblewrap, macOS Seatbelt and a call broker, by the [design](docs/design/process-sandbox/1_overview.md) | [0.2.0](https://crates.io/crates/cw-sandbox/0.2.0) |
 
 ## Design

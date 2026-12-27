@@ -1054,7 +1054,10 @@ fn accepted_exit_codes_and_stdout_limits() -> TestResult {
     );
     assert!(matches!(
         git.run(&Call::new("version").stdout_cap(version.len() - 1)),
-        Err(Error::OutputLimit { call: "version" })
+        Err(Error::OutputLimit {
+            call: "version",
+            ..
+        })
     ));
     Ok(())
 }
@@ -1082,7 +1085,7 @@ fn timeout_applies_per_call_and_the_child_is_reaped() -> TestResult {
     let error = git.run(&Call::new("status").deadline(deadline));
     assert!(matches!(
         error,
-        Err(Error::TimedOut { call: "status", deadline: actual }) if actual == deadline
+        Err(Error::TimedOut { call: "status", deadline: actual, .. }) if actual == deadline
     ));
 
     let pid = fs::read_to_string(pid)?;
@@ -1106,6 +1109,7 @@ fn stderr_is_bounded() -> TestResult {
         call: "status",
         code: Some(23),
         stderr,
+        ..
     }) = result
     else {
         return Err(format!("expected a Git exit failure, got {result:?}").into());

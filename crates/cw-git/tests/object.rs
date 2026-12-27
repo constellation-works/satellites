@@ -57,14 +57,14 @@ fn invalid_and_unknown_revisions() -> TestResult {
     let repo = fixture()?;
     for rev in ["", "-h", "--all", "HEAD\nHEAD", "HEAD\0"] {
         assert!(
-            matches!(Rev::new(rev), Err(Error::RevInvalid { rev: input })
+            matches!(Rev::new(rev), Err(Error::RevInvalid { rev: input, .. })
             if input == rev)
         );
     }
     let blob = git_text(&repo, ["rev-parse", "HEAD:docs/a.md"])?;
     for rev in ["no-such-branch", &blob] {
         let result = repo.sealed().commit(&Rev::new(rev)?);
-        assert!(matches!(result, Err(Error::RevUnknown { rev: input }) if input == rev));
+        assert!(matches!(result, Err(Error::RevUnknown { rev: input, .. }) if input == rev));
     }
     Ok(())
 }
@@ -129,7 +129,7 @@ fn directory_matches_literally_and_a_file_is_refused() -> TestResult {
     for dir in ["docs/a.md", "docs/a.md/"] {
         assert!(matches!(
             git.entries(&id, dir),
-            Err(Error::NotDirectory { path }) if path == dir
+            Err(Error::NotDirectory { path, .. }) if path == dir
         ));
     }
     Ok(())
@@ -251,11 +251,11 @@ fn missing_objects_are_identified_in_listings_and_batches() -> TestResult {
     fs::remove_file(repo.root().join(format!(".git/objects/{dir}/{file}")))?;
     assert!(matches!(
         git.entries(&id, "docs2"),
-        Err(Error::ObjectMissing { object: missing }) if missing == object
+        Err(Error::ObjectMissing { object: missing, .. }) if missing == object
     ));
     assert!(matches!(
         git.blobs(std::slice::from_ref(&object), 0),
-        Err(Error::ObjectMissing { object: missing }) if missing == object
+        Err(Error::ObjectMissing { object: missing, .. }) if missing == object
     ));
     Ok(())
 }
@@ -270,11 +270,14 @@ fn blob_limit_counts_payload_bytes_and_repeated_ids() -> TestResult {
     assert_eq!(git.blobs(&twice, 4)?, [b"b\n", b"b\n"]);
     assert!(matches!(
         git.blobs(&twice, 3),
-        Err(Error::TooLarge { limit: 3 })
+        Err(Error::TooLarge { limit: 3, .. })
     ));
     assert!(matches!(
         git.blobs(&[id], 0),
-        Err(Error::Unreadable { call: "cat-file" })
+        Err(Error::Unreadable {
+            call: "cat-file",
+            ..
+        })
     ));
     assert!(git.blobs(&[], 0)?.is_empty());
 
@@ -287,7 +290,7 @@ fn blob_limit_counts_payload_bytes_and_repeated_ids() -> TestResult {
         .ok_or("missing large blob")?;
     assert!(matches!(
         git.blobs(&[large.object], 2),
-        Err(Error::TooLarge { limit: 2 })
+        Err(Error::TooLarge { limit: 2, .. })
     ));
     Ok(())
 }
@@ -386,7 +389,7 @@ fn entry_is_absent_or_refuses_a_directory() -> TestResult {
     }
     for path in ["docs", "docs/", "docs2", "", "/"] {
         let error = git.entry(&id, path).err().ok_or("expected a refusal")?;
-        assert!(matches!(&error, Error::NotFile { path: input } if input == path));
+        assert!(matches!(&error, Error::NotFile { path: input, .. } if input == path));
         assert_eq!(error.kind(), Kind::Refused);
     }
     assert!(matches!(
@@ -406,11 +409,11 @@ fn entry_reports_a_missing_link_blob() -> TestResult {
     fs::remove_file(repo.root().join(format!(".git/objects/{dir}/{file}")))?;
     assert!(matches!(
         git.entry(&id, "docs/link"),
-        Err(Error::ObjectMissing { object }) if object == link.object
+        Err(Error::ObjectMissing { object, .. }) if object == link.object
     ));
     assert!(matches!(
         git.entries(&id, "docs"),
-        Err(Error::ObjectMissing { object }) if object == link.object
+        Err(Error::ObjectMissing { object, .. }) if object == link.object
     ));
     Ok(())
 }
@@ -425,11 +428,11 @@ fn listing_cap_is_caller_set_and_typed() -> TestResult {
     assert_eq!(git.entries_limited(&id, "", size)?, git.entries(&id, "")?);
     assert!(matches!(
         git.entries_limited(&id, "", size - 1),
-        Err(Error::TooLarge { limit }) if limit == size - 1
+        Err(Error::TooLarge { limit, .. }) if limit == size - 1
     ));
     assert!(matches!(
         git.entries_limited(&id, "", 0),
-        Err(Error::TooLarge { limit: 0 })
+        Err(Error::TooLarge { limit: 0, .. })
     ));
     // A cap past usize still works.
     assert_eq!(git.entries_limited(&id, "docs", u64::MAX)?.len(), 3);
@@ -451,7 +454,10 @@ fn entries_keeps_the_one_mebibyte_default() -> TestResult {
     let id = git.commit(&Rev::new(&commit)?)?;
     assert!(matches!(
         git.entries(&id, ""),
-        Err(Error::TooLarge { limit: 1_048_576 })
+        Err(Error::TooLarge {
+            limit: 1_048_576,
+            ..
+        })
     ));
     assert_eq!(git.entries_limited(&id, "", 4 << 20)?.len(), 12_000);
     Ok(())
@@ -478,12 +484,12 @@ fn a_path_no_tree_can_hold_is_refused_before_git_starts() -> TestResult {
     ] {
         let entry = git.entry(&id, path);
         assert!(
-            matches!(&entry, Err(Error::NotFile { path: named }) if named == path),
+            matches!(&entry, Err(Error::NotFile { path: named, .. }) if named == path),
             "{path}: {entry:?}"
         );
         let entries = git.entries(&id, path);
         assert!(
-            matches!(&entries, Err(Error::NotDirectory { path: named }) if named == path),
+            matches!(&entries, Err(Error::NotDirectory { path: named, .. }) if named == path),
             "{path}: {entries:?}"
         );
     }

@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+### Breaking
+
+[Moving from 0.2](README.md#moving-from-02) says what to edit.
+
+- The variants of `Error` with named fields are `#[non_exhaustive]`, so that a later compatible
+  release can add a field. Match the fields with `..`. A program can no longer build one. A test
+  can no longer build a rare variant to check the code a program gives it; it brings the situation
+  about instead, or leaves the completeness of the match to the compiler.
+
+### Changed
+
+- Raised minimum version: `cw-app` 0.2.0.
 
 ### Documentation
 

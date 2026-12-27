@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+### Breaking
+
+[Moving from 0.1](README.md#moving-from-01) says what to edit.
+
+- `Error::Summaries` is `#[non_exhaustive]`, so that a later compatible release can add a field.
+  Match the fields with `..`. A program can no longer build one.
+
+### Changed
+
+- Raised minimum version: `cw-app` 0.2.0.
+
 ## 0.1.3
 
 ### Added

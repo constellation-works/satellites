@@ -105,7 +105,7 @@ fn every_reading_answers_from_the_captured_bytes() {
             Err(error) => {
                 prop_assert!(expected.is_none());
                 let named =
-                    matches!(&error, Error::NoDataDir { root_var } if root_var == "TALLY_ROOT");
+                    matches!(&error, Error::NoDataDir { root_var, .. } if root_var == "TALLY_ROOT");
                 prop_assert!(named, "{error:?}");
             }
         }

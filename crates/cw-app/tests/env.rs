@@ -39,7 +39,7 @@ fn without_home_there_is_no_data_directory() -> TestResult {
     let Err(error) = env.app("notes").data_dir(None) else {
         return Err("no data directory was expected".into());
     };
-    assert!(matches!(&error, Error::NoDataDir { root_var } if root_var == "NOTES_ROOT"));
+    assert!(matches!(&error, Error::NoDataDir { root_var, .. } if root_var == "NOTES_ROOT"));
     assert_eq!(error.kind(), cw_base::Kind::Config);
     assert_eq!(
         error.to_string(),

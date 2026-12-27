@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 ///
 /// Not `#[non_exhaustive]`: a unit that wraps it gives every variant a
 /// stable code, so adding a variant is meant to break its match.
+///
+/// Each variant with named fields is `#[non_exhaustive]`: match them with
+/// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The database file or a `-wal` or `-shm` file beside it was refused or
@@ -24,6 +27,7 @@ pub enum Error {
     /// version 0 with no table, index, view or trigger, as a first writer's
     /// database is until its first migration step commits. Neither a reader
     /// nor [`crate::Db::checkpoint_truncate`] creates one.
+    #[non_exhaustive]
     #[error("{} does not exist yet; nothing has been written to it", path.display())]
     Missing {
         /// The database file.
@@ -45,6 +49,7 @@ pub enum Error {
     /// [`crate::Db::preflight`] returns it, with `missing` empty, for a
     /// `-wal` in a log format version the crate does not know, which SQLite
     /// refuses too; `source` names the version.
+    #[non_exhaustive]
     #[error(
         "{} cannot be read without creating or changing files: its write-ahead log files ({}) are missing or need recovery; an ordinary read or write of it creates or rebuilds them",
         path.display(),
@@ -70,6 +75,7 @@ pub enum Error {
     ///
     /// It comes once the call's lock wait has passed by the clock: see
     /// [`crate::Db::lock_wait`].
+    #[non_exhaustive]
     #[error("{} is locked by another connection; retry when it finishes", path.display())]
     Locked {
         /// The database file.
@@ -79,6 +85,7 @@ pub enum Error {
         source: rusqlite::Error,
     },
     /// The file is not a SQLite database, or SQLite found it damaged.
+    #[non_exhaustive]
     #[error("{} is not a valid SQLite database", path.display())]
     Corrupt {
         /// The database file.
@@ -88,6 +95,7 @@ pub enum Error {
         source: rusqlite::Error,
     },
     /// `PRAGMA quick_check` reported problems.
+    #[non_exhaustive]
     #[error("{} failed its integrity check: {}", path.display(), problems.join("; "))]
     CheckFailed {
         /// The database file.
@@ -99,6 +107,7 @@ pub enum Error {
     /// refused for reads and writes, and left as it is. From
     /// [`crate::Db::preflight`], `found` is the lowest version any reader
     /// can see.
+    #[non_exhaustive]
     #[error(
         "{} is at schema version {found}, newer than the {supported} this build knows; upgrade this tool",
         path.display()
@@ -122,6 +131,7 @@ pub enum Error {
     /// recovery can still accept. Either way a newer build has written its
     /// migration into the log, so a caller stops as it does for
     /// [`Error::Incompatible`], whose kind this shares. Nothing was written.
+    #[non_exhaustive]
     #[error(
         "{}: a migration to schema version {high} is written to its write-ahead log and may not have taken effect yet, so whether it is newer than this build is uncertain; readers may still see version {low}; this build knows versions up to {supported}; nothing was written; upgrade this tool",
         path.display()
@@ -142,6 +152,7 @@ pub enum Error {
     /// database in another mode. [`crate::Db::preflight`] returns it when a
     /// `-journal` is beside the database: a rollback-journal transaction of
     /// another tool may be unfinished there.
+    #[non_exhaustive]
     #[error("{} stayed in journal mode {mode}, not WAL", path.display())]
     NotWal {
         /// The database file.
@@ -151,6 +162,7 @@ pub enum Error {
     },
     /// A migration step failed. Its transaction was rolled back, so the
     /// schema and the version are as they were before it.
+    #[non_exhaustive]
     #[error("migration step {step} of {} failed", path.display())]
     Migration {
         /// The database file.
@@ -162,6 +174,7 @@ pub enum Error {
         source: rusqlite::Error,
     },
     /// Any other SQLite failure.
+    #[non_exhaustive]
     #[error("cannot {action} {}", path.display())]
     Sqlite {
         /// What was being attempted, as a verb phrase ("open", "commit to").

@@ -32,33 +32,44 @@ impl fmt::Display for ObjectId {
 ///
 /// Match the variant for details or use [`Error::kind`] for a shared
 /// classification. Stable error codes belong to the caller.
+///
+/// Not `#[non_exhaustive]`: a program that wraps it gives every variant a
+/// code, so adding a variant is meant to break its match.
+///
+/// Each variant with named fields is `#[non_exhaustive]`: match them with
+/// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The input cannot be used as a revision operand.
+    #[non_exhaustive]
     #[error("{rev:?} is not a revision")]
     RevInvalid {
         /// The supplied revision.
         rev: String,
     },
     /// The revision names no commit.
+    #[non_exhaustive]
     #[error("{rev:?} names no commit")]
     RevUnknown {
         /// The supplied revision.
         rev: String,
     },
     /// The requested path at the commit is a file, link or submodule.
+    #[non_exhaustive]
     #[error("{path:?} is not a directory at the commit")]
     NotDirectory {
         /// The supplied directory path.
         path: String,
     },
     /// The requested path at the commit is a directory.
+    #[non_exhaustive]
     #[error("{path:?} is not a file at the commit")]
     NotFile {
         /// The supplied path.
         path: String,
     },
     /// A named object is missing from the repository.
+    #[non_exhaustive]
     #[error("object {object} is missing from the repository")]
     ObjectMissing {
         /// The full id of the missing object.
@@ -66,6 +77,7 @@ pub enum Error {
     },
     /// The combined size of the requested blobs, or the bytes of a tree
     /// listing, exceed the limit.
+    #[non_exhaustive]
     #[error("Git blobs or listing exceed the {limit}-byte limit")]
     TooLarge {
         /// The byte limit.
@@ -75,6 +87,7 @@ pub enum Error {
     #[error("cannot run git: {0}")]
     Unavailable(#[source] cw_supervise::Error),
     /// Git exited with a code the call did not accept, or with a signal.
+    #[non_exhaustive]
     #[error("git {call} failed (exit code {code:?}): {stderr}")]
     Failed {
         /// The subcommand name.
@@ -85,6 +98,7 @@ pub enum Error {
         stderr: String,
     },
     /// A Git call ran past its deadline.
+    #[non_exhaustive]
     #[error("git {call} ran past its {deadline:?} deadline")]
     TimedOut {
         /// The subcommand name.
@@ -93,6 +107,7 @@ pub enum Error {
         deadline: Duration,
     },
     /// The supervising process received a stop signal during the Git call.
+    #[non_exhaustive]
     #[error("git {call} interrupted by {}", .signal.name())]
     Interrupted {
         /// The subcommand name.
@@ -101,12 +116,14 @@ pub enum Error {
         signal: StopSignal,
     },
     /// Git produced more stdout than the call allowed.
+    #[non_exhaustive]
     #[error("git {call} exceeded its stdout limit")]
     OutputLimit {
         /// The subcommand name.
         call: &'static str,
     },
     /// Git returned malformed or incomplete output.
+    #[non_exhaustive]
     #[error("git {call} returned unreadable output")]
     Unreadable {
         /// The subcommand name.

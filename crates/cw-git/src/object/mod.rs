@@ -17,6 +17,7 @@ const BATCH_OVERHEAD: usize = 64 + 2 + 4 + 20 + 2;
 /// [`Git::entries`] gives `path` relative to the listed directory;
 /// [`Git::entry`] gives it from the root of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Entry {
     /// Path as stored by Git, relative to the requested directory for a
     /// listing and to the tree root for a single entry.

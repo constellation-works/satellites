@@ -176,7 +176,8 @@ ExitCode::from(exit)
   mode as well: notices, warnings and log events. Read the line that parses, not the whole
   stream.
 - The exit code is 2 for `Kind::Usage` and 1 for every other kind, in one exhaustive match.
-- The crate's own `Error` has a `kind()` and no code: the program wraps it and names one.
+- The crate's own `Error` has a `kind()` and no code: the program wraps it and names one. A new
+  variant breaks a match that names them all; a new field does not, so match `Summaries` with `..`.
 - An error clap prints itself does not pass the sink, so what it repeats of the command line
   is not escaped. To have it escaped, render it and give its lines to `notice_lines`, as the
   example does.
@@ -228,6 +229,14 @@ In a project of your own, add what it uses and copy the file to `examples/`:
 cargo add cw-app cw-base cw-cli thiserror
 cargo add clap serde --features clap/derive,serde/derive
 ```
+
+## Moving from 0.1
+
+`Error::Summaries` may gain a field in a compatible release, so it is `#[non_exhaustive]` now.
+
+- **You name the fields in a pattern.** Add `..`. The compiler points at each place.
+- **You build one yourself.** That no longer compiles. `help::check_summaries` returns it for a
+  command without a usable summary, in a test too.
 
 ## Shell completions
 

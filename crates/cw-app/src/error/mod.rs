@@ -13,10 +13,14 @@ pub(crate) const HOME_VAR: &str = "HOME";
 ///
 /// Not `#[non_exhaustive]`: a program that wraps it gives every variant a
 /// code, so adding a variant is meant to break its match.
+///
+/// Each variant with named fields is `#[non_exhaustive]`: match them with
+/// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Nothing named a data directory: no explicit root, no root variable
     /// and no `HOME`.
+    #[non_exhaustive]
     #[error(
         "no data directory: pass a root explicitly or set {root_var} ({HOME_VAR} is not set either)"
     )]
@@ -34,6 +38,7 @@ pub enum Error {
     #[error("cannot encode an audit line")]
     Encode(#[source] serde_json::Error),
     /// A line of the audit log is not a valid audit line.
+    #[non_exhaustive]
     #[error("{}: line {line} is not a valid audit line", path.display())]
     Corrupt {
         /// The audit log.
@@ -46,6 +51,7 @@ pub enum Error {
     },
     /// A line of the audit log was written in a format newer than this build
     /// reads.
+    #[non_exhaustive]
     #[error(
         "{}: line {line} has audit format {found}, newer than the {supported} this build reads; upgrade this tool",
         path.display()
@@ -62,6 +68,7 @@ pub enum Error {
     },
     /// The log's newest line is in a format newer than this build writes,
     /// so this build does not append to it.
+    #[non_exhaustive]
     #[error(
         "{}: the newest audit line has format {found}, newer than the {supported} this build writes; not appending; upgrade this tool",
         path.display()
@@ -76,6 +83,7 @@ pub enum Error {
     },
     /// The log's last bytes hold no whole line, so the format of its newest
     /// line is unknown and this build does not append to it.
+    #[non_exhaustive]
     #[error(
         "{}: no whole audit line in its last {tail} bytes, so its format is unknown; not appending",
         path.display()

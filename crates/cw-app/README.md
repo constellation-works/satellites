@@ -220,7 +220,8 @@ the test.
 ## Errors
 
 `cw_app::Error` has `kind() -> cw_base::Kind` and no code: the program that wraps it names its
-own. It is not `#[non_exhaustive]`.
+own. The enum is not `#[non_exhaustive]`, so a new variant breaks a match that names them all; its
+variants with named fields are, so match those with `..`.
 
 ## Example
 
@@ -234,6 +235,18 @@ In a project of your own, add what the two use and copy the files to `examples/`
 ```sh
 cargo add cw-app cw-base cw-fs tempfile thiserror
 ```
+
+## Moving from 0.1
+
+The variants of `Error` with named fields may gain a field in a compatible release, so they are
+`#[non_exhaustive]` now.
+
+- **You name the fields in a pattern.** Add `..`. The compiler points at each place.
+- **You build one yourself.** That no longer compiles. Give your own error a variant for a failure
+  that your program found.
+- **A test builds a rare one** to check the code your program gives it. It cannot any more. Bring
+  the situation about with a real file, or move your code table into a function that the compiler
+  checks for completeness, and test the cases you can reach.
 
 ## License
 

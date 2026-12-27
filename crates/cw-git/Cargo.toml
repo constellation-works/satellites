@@ -1,6 +1,6 @@
 [package]
 name = "cw-git"
-version = "0.1.2"
+version = "0.2.0"
 description = "Bounded Git calls and typed object reads for one repository."
 readme = "README.md"
 keywords = ["git", "cli"]

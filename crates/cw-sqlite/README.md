@@ -92,7 +92,8 @@ a newer schema is `Incompatible`, and a newer version the preflight cannot show 
 `Locked` names no holder: SQLite's locks record no owner, and recording one would be a write
 by every connection, readers included.
 `Error::sqlite(action, path, e)` classifies a project's own statement failures the same way.
-It is not `#[non_exhaustive]`.
+The enum is not `#[non_exhaustive]`, so a new variant breaks a match that names them all; its
+variants with named fields are, so match those with `..`.
 
 ## Testing
 
@@ -140,6 +141,18 @@ In a project of your own, add what it uses and copy the file to `examples/`:
 ```sh
 cargo add cw-sqlite tempfile
 ```
+
+## Moving from 0.2
+
+The variants of `Error` with named fields may gain a field in a compatible release, so they are
+`#[non_exhaustive]` now.
+
+- **You name the fields in a pattern.** Add `..`. The compiler points at each place.
+- **You build one yourself.** That no longer compiles. For a failed statement use `Error::sqlite`,
+  which makes `Locked`, `Corrupt` or `Sqlite`. Give your own error a variant for anything else.
+- **A test builds a rare one** to check the code your program gives it. It cannot any more. Bring
+  the situation about with a real file, or move your code table into a function that the compiler
+  checks for completeness, and test the cases you can reach.
 
 ## Moving from 0.1
 
