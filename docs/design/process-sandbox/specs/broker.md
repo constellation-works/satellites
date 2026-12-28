@@ -150,7 +150,7 @@ impl ExchangeError {
 }
 ```
 
-`Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). `Server::bind` takes the caller's `Limits`, so a caller may set a different request cap or timeouts. `in_flight` must be from 1 through `Limits::MAX_IN_FLIGHT` and `queued` at most `Limits::MAX_QUEUED`; anything outside that is `Error::Limits` before the socket is bound, because the admission channel and the worker list are allocated up front. `Timing` has no default: the caller gives `Timing::new` the `operation` timeout and the `response_cap` and adds a `deadline` or a `connect` limit if it wants one, so the client response cap is whatever the caller chose — Orbit's client chose 4 MiB (`client.rs:20`). The port differs from what this section first proposed in five places:
+`Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). `Server::bind` takes the caller's `Limits`, so a caller may set a different request cap or timeouts. `in_flight` must be from 1 through `Limits::MAX_IN_FLIGHT` and `queued` at most `Limits::MAX_QUEUED`; anything outside that is `Error::Limits` before the socket is bound, because the admission channel and the worker list are allocated up front. `Timing` has no default: the caller gives `Timing::new` the `operation` timeout and the `response_cap` and adds a `deadline` or a `connect` limit if it wants one, so the client response cap is whatever the caller chose — Orbit's client chose 4 MiB (`client.rs:20`). The port differs from what this section first proposed in six places:
 
 - **The server owns its run socket.** `Server::bind` takes the `RunSocket`, as Orbit's broker owns its directory, so one drop stops the listener and removes the directory, and no order between two drops can leave a socket behind.
 - **`Anchor` is opaque.** The platform determines the check that `for_sandbox` uses.
@@ -159,7 +159,7 @@ impl ExchangeError {
 - **A sweep and a removal report.** `sweep_orphaned` returns a `Sweep`, and `RunSocket::remove` and `Server::shutdown` return a `Result`, because the crate logs nothing and section 8 gives each of them something to leave in place.
 - **`Closed::HandlerPanicked`.** See section 8.
 
-Three shapes were fixed before the port because they are behaviour:
+Five shapes were fixed before the port because they are behaviour:
 
 - **Two outcomes, not one.** `Refusal` is answered and `Closed` is not. Merging them would either answer an unauthenticated peer or silence a busy one.
 - **Two timings, not one.** Orbit's ordinary call uses a per-operation timeout of 310 s with no total bound; only a call that carries its own deadline bounds the whole exchange, with a connect that retries until that deadline (`client.rs:165–205`, `:333–336`). A single mandatory total deadline would change the ordinary call.
