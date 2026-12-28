@@ -69,10 +69,12 @@ impl Db {
     /// `work` never runs against a schema a newer build migrated.
     ///
     /// `work` must not run transaction control (`COMMIT`, `ROLLBACK`, `BEGIN`,
-    /// `SAVEPOINT` release): the transaction is this call's. When `work` returns
-    /// successfully after the transaction has ended, the call fails with
-    /// [`Error::TransactionEnded`] and commits nothing itself. What SQLite had
-    /// already committed stays.
+    /// `SAVEPOINT` release): the transaction is this call's. After `work`
+    /// returns successfully, the call checks whether SQLite reports the
+    /// connection in autocommit mode. If so, it fails with
+    /// [`Error::TransactionEnded`]; a replacement transaction still open at
+    /// that check is not detected. The call commits nothing after that error,
+    /// but what SQLite had already committed stays.
     ///
     /// # Errors
     ///
@@ -80,9 +82,11 @@ impl Db {
     /// migration step yields [`Error::Locked`] for SQLite busy or locked
     /// errors, [`Error::Corrupt`] for corrupt or not-a-database errors, and
     /// [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
-    /// means `work` or a step returned successfully after its transaction ended.
+    /// means `work` or a migration step returned successfully while SQLite
+    /// reported autocommit mode at the post-return check.
     ///
-    /// The call can also fail with [`Error::Locked`] when another connection
+    /// Opening the main database read-only yields [`Error::ReadOnly`]. The call
+    /// can also fail with [`Error::Locked`] when another connection
     /// holds the database past the lock wait, [`Error::Incompatible`] when the
     /// saved schema version is past this build's migration steps,
     /// [`Error::File`] when a file is refused, or
@@ -140,9 +144,12 @@ impl Db {
     /// A failing migration step yields [`Error::Locked`] for SQLite busy or
     /// locked errors, [`Error::Corrupt`] for corrupt or not-a-database errors,
     /// and [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
-    /// means a step returned successfully after its transaction ended.
+    /// means a step returned successfully while SQLite reported autocommit
+    /// mode at the post-return check. A replacement transaction still open at
+    /// that check is not detected; any changes SQLite already committed stay.
     ///
-    /// Opening can also fail with [`Error::Locked`] when another connection
+    /// Opening the main database read-only yields [`Error::ReadOnly`]. Opening
+    /// can also fail with [`Error::Locked`] when another connection
     /// holds the database past the lock wait, [`Error::Incompatible`] when the
     /// saved schema version is past this build's migration steps,
     /// [`Error::File`] when a file is refused, or
