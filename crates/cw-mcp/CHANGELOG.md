@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ToolFailure::from` renders the error payload immediately, before audit settlement.
+
 ## 0.3.0
 
 ### Breaking

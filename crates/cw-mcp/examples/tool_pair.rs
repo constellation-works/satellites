@@ -98,6 +98,7 @@ fn run(
     let (result, pending) = exec::<Tally>(runtime, call.origin(), command).into_parts();
     let prepared = match result {
         Ok(tally) => Ok(ToolReply::from(json!({ "tally": tally }))),
+        // Constructing the failure renders its message before audit settlement.
         Err(error) => Err(ToolFailure::from(error)),
     };
     let warning = pending.settle().map(|warning| warning.to_string());

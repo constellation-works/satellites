@@ -28,6 +28,7 @@ let tools = vec![
         let prepared = match result {
             // the same JSON `--json` prints
             Ok(note) => Ok(ToolReply::from(payload::note(note))),
+            // renders the error payload, including its message, now
             Err(error) => Err(ToolFailure::from(error)),
         };
         let warning = pending.settle().map(|warning| warning.to_string());
@@ -51,6 +52,8 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
   bounds its own waits.
 - **Error and panic text reaches the client as it is.** Neither a tool's error nor a panic
   message may hold a secret.
+- **Failures are rendered before settlement.** `ToolFailure::from(error)` prepares the structured
+  error and its message immediately, so construct it before settling the audit outcome.
 - **Warnings reach the client.** A command that worked may still have something to say, and a
   command that failed may have left no audit line. Standard output is the protocol and a log is
   not read by the client, so the function adds such text or records to its answer.
