@@ -10,8 +10,9 @@
 //! step may also declare a WAL `TRUNCATE` checkpoint barrier
 //! ([`Step::checkpoint_truncate_before`]) that runs outside any transaction
 //! before its `IMMEDIATE` transaction begins. A database at a version past the
-//! end of the list was migrated by a newer build, and is refused for reads and
-//! writes alike.
+//! end of the list is refused for reads and writes alike. A newer build may
+//! have migrated it, or a step in this build may have set and committed that
+//! version itself.
 
 mod run;
 mod step;
