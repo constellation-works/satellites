@@ -16,8 +16,10 @@ use std::fmt;
 /// already committed stays, whether the step then returns successfully or
 /// with an error: schema and row changes, and a `user_version` the step set
 /// itself. If the version did not move, the next open runs the step again
-/// over those changes; if the step moved it, the next open goes on from the
-/// value it set.
+/// over those changes; if the step moved it to a version this build's list
+/// reaches, the next open goes on from that value. A saved version newer
+/// than the available migrations is refused on the next open with
+/// [`crate::Error::Incompatible`], before any step runs.
 ///
 /// A step must not change the connection's busy handler or `busy_timeout`
 /// either: the handler is the crate's, and it holds the lock wait of the

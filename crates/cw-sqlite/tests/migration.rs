@@ -56,6 +56,13 @@ const SETS_ITS_VERSION: &[Step] = &[
     Step::sql("INSERT INTO applied VALUES (2); PRAGMA user_version = 2; COMMIT;"),
 ];
 
+/// Commits a row and a version past the end of its own list, then returns
+/// successfully.
+const SETS_OUT_OF_RANGE_VERSION: &[Step] = &[
+    STEPS[0],
+    Step::sql("INSERT INTO applied VALUES (2); PRAGMA user_version = 3; COMMIT;"),
+];
+
 const ROLLS_BACK: &[Step] = &[
     STEPS[0],
     Step::sql("INSERT INTO applied VALUES (2); ROLLBACK;"),
@@ -368,9 +375,42 @@ fn a_step_that_commits_and_then_fails_keeps_what_it_committed() -> TestResult {
     let path = root.path().join("store.db");
     stage(&path, COMMITS_THEN_FAILS, 1)?;
     let db = Db::new(&path, COMMITS_THEN_FAILS);
+    let before = schema(&db)?;
     let err = touch(&db).err().ok_or("the failing step succeeded")?;
     assert!(matches!(err, Error::Migration { step: 2, .. }), "{err:?}");
     assert_eq!(version_and_steps(&db)?, (1, vec![1, 2]));
+    assert_eq!(schema(&db)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_saved_version_newer_than_the_steps_is_refused_on_the_next_open() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("store.db");
+    stage(&path, SETS_OUT_OF_RANGE_VERSION, 1)?;
+    let db = Db::new(&path, SETS_OUT_OF_RANGE_VERSION);
+    let err = touch(&db)
+        .err()
+        .ok_or("a step that committed itself was accepted")?;
+    assert!(
+        matches!(err, Error::TransactionEnded { step: Some(2), .. }),
+        "{err:?}"
+    );
+    let reopened = touch(&db)
+        .err()
+        .ok_or("a saved version past the steps was accepted")?;
+    assert_eq!(reopened.kind(), Kind::Incompatible, "{reopened:?}");
+    assert!(
+        matches!(
+            reopened,
+            Error::Incompatible {
+                found: 3,
+                supported: 2,
+                ..
+            }
+        ),
+        "{reopened:?}"
+    );
     Ok(())
 }
 
