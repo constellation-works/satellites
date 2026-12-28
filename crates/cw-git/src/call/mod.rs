@@ -106,9 +106,11 @@ impl Call {
 
     /// Append a revision or ref name after the options.
     ///
-    /// [`Rev`] says what is checked. Without a path or an operand no `--`
-    /// follows, and some subcommands then also take the text as a path. To
-    /// name a commit and nothing else, pass the id from [`crate::Git::commit`].
+    /// [`Rev`] says what is checked. `--` is omitted only when the call has no
+    /// operand, literal input path, or source-written pathspec. Otherwise it
+    /// follows the revisions, before operands and paths. Without `--`, some
+    /// subcommands also take the text as a path. To name a commit and nothing
+    /// else, pass the id from [`crate::Git::commit`].
     pub fn rev(mut self, rev: &Rev) -> Self {
         self.revisions.push(rev.clone());
         self
@@ -117,9 +119,9 @@ impl Call {
     /// Append an operand that is neither a revision nor a path in the tree,
     /// such as a remote's URL, a refspec or a directory to create.
     ///
-    /// It goes after `--`, before any path, with the supplied bytes. Git reads
-    /// it by the subcommand's own rules, so check a value you did not write
-    /// for what it may name there.
+    /// It goes after `--`, before any literal path or source-written pathspec,
+    /// with the supplied bytes. Git reads it by the subcommand's own rules, so
+    /// check a value you did not write for what it may name there.
     pub fn operand(mut self, value: impl Into<OsString>) -> Self {
         self.operands.push(value.into());
         self
