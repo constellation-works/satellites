@@ -6,10 +6,16 @@ use std::fmt;
 /// One migration step: SQL text, or a function over the open transaction.
 ///
 /// A step must not contain transaction control (`BEGIN`, `COMMIT`,
-/// `ROLLBACK`): its transaction is the migration's, which records the new
-/// version in it. A step that ends it fails, with
-/// [`crate::Error::Migration`], and the version is not advanced; what it
-/// committed before ending it stays.
+/// `ROLLBACK`): its transaction is the migration's. The runner writes the new
+/// `user_version` in it after the step returns, and then commits.
+///
+/// A step that returns successfully after that transaction ended fails with
+/// [`crate::Error::TransactionEnded`], and the runner neither commits nor
+/// writes `user_version`. What SQLite had already committed stays, whether
+/// the step then returns successfully or with an error: schema and row
+/// changes, and a `user_version` the step set itself. If the version did not
+/// move, the next open runs the step again over those changes; if the step
+/// moved it, the next open goes on from the value it set.
 ///
 /// A step must not change the connection's busy handler or `busy_timeout`
 /// either: the handler is the crate's, and it holds the lock wait of the
@@ -48,7 +54,8 @@ impl Step {
     }
 
     /// A step that calls `apply` with its transaction, for a change SQL
-    /// alone cannot express. An error from it rolls the step back.
+    /// alone cannot express. An error from it rolls back what is still in the
+    /// step's transaction.
     #[must_use]
     pub const fn function(apply: fn(&Transaction<'_>) -> rusqlite::Result<()>) -> Self {
         Self {

@@ -59,7 +59,8 @@ impl Db {
 
     /// Run `work` in one `IMMEDIATE` write transaction on a new read-write
     /// connection: committed when `work` returns `Ok`, rolled back when it
-    /// returns `Err`.
+    /// returns `Err`. Neither undoes what SQLite had already committed, if
+    /// the transaction ended while `work` ran.
     ///
     /// The connection is opened, the database created `0600` when missing,
     /// and every migration step it has not had applied, before `work` runs. The
@@ -70,16 +71,18 @@ impl Db {
     /// `work` must not run transaction control (`COMMIT`, `ROLLBACK`, `BEGIN`,
     /// `SAVEPOINT` release): the transaction is this call's. When `work` returns
     /// successfully after the transaction has ended, the call fails with
-    /// [`Error::TransactionEnded`].
+    /// [`Error::TransactionEnded`] and commits nothing itself. What SQLite had
+    /// already committed stays.
     ///
     /// # Errors
     ///
     /// `work`'s own error, or an [`Error`] converted into `E`:
     /// [`Error::Locked`] when another connection holds the database past the
     /// lock wait; [`Error::Incompatible`] when a newer build migrated it;
-    /// [`Error::Migration`] when a step fails; [`Error::File`] when a file is
-    /// refused; [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`]
-    /// otherwise.
+    /// [`Error::Migration`] when a step fails; [`Error::TransactionEnded`]
+    /// when `work` or a step returns successfully after its transaction
+    /// ended; [`Error::File`] when a file is refused; [`Error::Corrupt`],
+    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn write<T, E>(&self, work: impl FnOnce(&Transaction<'_>) -> Result<T, E>) -> Result<T, E>
     where
         E: From<Error>,
@@ -132,9 +135,10 @@ impl Db {
     ///
     /// [`Error::Locked`] when another connection holds the database past the
     /// lock wait; [`Error::Incompatible`] when a newer build migrated it;
-    /// [`Error::Migration`] when a step fails; [`Error::File`] when a file is
-    /// refused; [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`]
-    /// otherwise.
+    /// [`Error::Migration`] when a step fails; [`Error::TransactionEnded`] when
+    /// a step returns successfully after its transaction ended;
+    /// [`Error::File`] when a file is refused; [`Error::Corrupt`],
+    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn open_writer(&self) -> Result<Writer> {
         open_writer_handle(
             &self.path,

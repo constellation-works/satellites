@@ -76,7 +76,12 @@ fn write_rolls_back_on_err() -> TestResult {
 
 #[test]
 fn a_write_that_ends_its_own_transaction_is_named_and_what_it_committed_stays() -> TestResult {
-    for (end, kept) in [("COMMIT", vec![1]), ("ROLLBACK", vec![])] {
+    for (end, kept) in [
+        ("COMMIT", vec![1]),
+        ("ROLLBACK", vec![]),
+        // Past the end, each statement commits by itself.
+        ("ROLLBACK; INSERT INTO t VALUES (2)", vec![2]),
+    ] {
         let root = tempfile::tempdir()?;
         let db = Db::new(root.path().join("store.db"), MIGRATIONS);
         let ended = db.write(|tx| {
@@ -97,6 +102,20 @@ fn a_write_that_ends_its_own_transaction_is_named_and_what_it_committed_stays() 
         );
         assert_eq!(values(&db)?, kept, "{end}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_commit_inside_a_write_stays_when_the_callback_then_fails() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let db = Db::new(root.path().join("store.db"), MIGRATIONS);
+    let result: Result<(), Boxed> = db.write(|tx| {
+        tx.execute_batch("INSERT INTO t VALUES (1); COMMIT;")?;
+        Err("failed after the commit".into())
+    });
+    let err = result.err().ok_or("the callback's error was lost")?;
+    assert_eq!(err.to_string(), "failed after the commit");
+    assert_eq!(values(&db)?, vec![1]);
     Ok(())
 }
 
