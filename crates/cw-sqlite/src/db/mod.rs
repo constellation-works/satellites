@@ -168,8 +168,10 @@ impl Db {
     /// [`Error::Locked`] when another connection (a reader or a writer) blocks
     /// truncation past the lock wait; [`Error::Incompatible`] when a newer
     /// build migrated it; [`Error::Migration`] when a pending migration step
-    /// fails; [`Error::File`] when a file is refused; [`Error::Corrupt`],
-    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// returns its own error; [`Error::TransactionEnded`] when a pending step
+    /// returns successfully after ending its transaction (the variant reports
+    /// the step's 1-based position); [`Error::File`] when a file is refused;
+    /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
         let mut conn =
