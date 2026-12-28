@@ -14,7 +14,13 @@ use std::fmt;
 /// or not-a-database errors, and [`crate::Error::Migration`] for other step
 /// errors. A step that returns successfully after its transaction ended,
 /// leaving the connection in autocommit, fails with [`crate::Error::TransactionEnded`],
-/// and the runner neither commits nor writes `user_version`. What SQLite had
+/// and the runner neither commits nor writes `user_version`. A replacement
+/// transaction still open when the step returns bypasses that error: the
+/// runner writes the new `user_version` in it and commits it on the normal
+/// path, and that commit can itself fail in SQLite (for example, on a
+/// deferred foreign-key violation accepted while the replacement was open),
+/// with the failure returned instead as [`crate::Error::Locked`],
+/// [`crate::Error::Corrupt`] or [`crate::Error::Sqlite`]. What SQLite had
 /// already committed stays, whether the step then returns successfully or
 /// with an error: schema and row changes, and a `user_version` the step set
 /// itself. If the version did not move, the next open runs the step again

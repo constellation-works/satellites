@@ -7,6 +7,9 @@
 - Clarified that `Db::write` and migration steps are checked for SQLite autocommit mode after
   successful return, and that a replacement transaction still open at the check is not detected.
   SQLite changes committed before `Error::TransactionEnded` remain.
+- Clarified that a replacement transaction still open at that check bypasses
+  `Error::TransactionEnded`, and that the commit which follows on the normal path, for a
+  `Db::write` callback or a migration step, can itself fail in SQLite and be returned instead.
 - Listed `Error::ReadOnly` in the `Db::write` and `Db::open_writer` rustdoc when SQLite opens the
   main database read-only.
 
