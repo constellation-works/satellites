@@ -50,7 +50,8 @@ impl From<Value> for ToolReply {
 }
 
 /// A tool that failed: the program's own [`cw_base::Error`], with its own
-/// code, and any warnings. `?` makes one of an error.
+/// code, and any warnings. `?` makes one of an error. The error payload,
+/// including its message, is rendered when the failure is constructed.
 ///
 /// ```
 /// use cw_base::{Error, Kind};
@@ -66,7 +67,7 @@ impl From<Value> for ToolReply {
 /// ```
 #[derive(Debug)]
 pub struct ToolFailure {
-    error: Error,
+    error: Value,
     warnings: Vec<Value>,
 }
 
@@ -83,7 +84,7 @@ impl ToolFailure {
         self
     }
 
-    pub(crate) fn into_parts(self) -> (Error, Vec<Value>) {
+    pub(crate) fn into_parts(self) -> (Value, Vec<Value>) {
         (self.error, self.warnings)
     }
 }
@@ -91,7 +92,7 @@ impl ToolFailure {
 impl From<Error> for ToolFailure {
     fn from(error: Error) -> Self {
         Self {
-            error,
+            error: crate::payload::tool_error(&error),
             warnings: Vec::new(),
         }
     }

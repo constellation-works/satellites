@@ -133,10 +133,7 @@ impl<S: Send + Sync + 'static> ServerHandler for Handler<S> {
             }
             Ok(Err(failure)) => {
                 let (error, warnings) = failure.into_parts();
-                CallToolResult::structured_error(payload::with_warnings(
-                    payload::tool_error(&error),
-                    warnings,
-                ))
+                CallToolResult::structured_error(payload::with_warnings(error, warnings))
             }
             Err(join) => {
                 let message = match join.try_into_panic() {
