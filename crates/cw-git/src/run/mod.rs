@@ -41,8 +41,9 @@ impl Git {
     /// Run Git on the operator's behalf with their captured environment.
     ///
     /// The operator's configuration and helpers apply. Repository-local
-    /// environment overrides are filtered out and the builder controls
-    /// pathspec interpretation when the call supplies paths.
+    /// environment overrides are filtered out. When the call supplies literal
+    /// paths or source-written pathspecs, the builder controls pathspec
+    /// interpretation by stripping Git's pathspec environment variables.
     pub fn operator<I>(root: impl Into<PathBuf>, vars: I) -> Self
     where
         I: IntoIterator<Item = (OsString, OsString)>,
