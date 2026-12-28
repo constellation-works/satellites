@@ -1,5 +1,9 @@
 //! Opening a read-only connection.
 
+#[cfg(test)]
+#[path = "tests/reader.rs"]
+mod tests;
+
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use std::ops::Deref;
@@ -147,6 +151,15 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 /// If the last other connection closes and removes the files between that look
 /// and SQLite's open, SQLite may create them as an ordinary read does.
 pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
+    open_strict_with(path, migrations, deadline, || {})
+}
+
+fn open_strict_with(
+    path: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+    mut between_samples: impl FnMut(),
+) -> Result<Reader> {
     let real = resolve(path)?;
     let mut looks = 0;
     loop {
@@ -160,7 +173,7 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
             return open_strict_resolved(path, &real, migrations, deadline);
         }
         looks += 1;
-        match main_file_damage(path, &real)? {
+        match main_file_damage(path, &real, &mut between_samples)? {
             MainFile::Damaged(error) => return Err(error),
             MainFile::Changed if looks < STRICT_LOOKS => {}
             MainFile::Changed | MainFile::NoneSeen => {
@@ -213,7 +226,11 @@ fn open_strict_resolved(
 /// the log, only a file that is no database at all counts: a checkpoint that
 /// stopped half way leaves fewer pages than the first page names, and never
 /// touches what makes the file a database.
-fn main_file_damage(path: &Path, real: &Path) -> Result<MainFile> {
+fn main_file_damage(
+    path: &Path,
+    real: &Path,
+    between_samples: &mut impl FnMut(),
+) -> Result<MainFile> {
     let look = || -> Result<[Option<Stamp>; 3]> {
         Ok([
             Stamp::of(real)?,
@@ -229,6 +246,7 @@ fn main_file_damage(path: &Path, real: &Path) -> Result<MainFile> {
     let seen = main_file_alone(path, real).and_then(|conn| {
         holds_nothing(&conn).map_err(|error| Error::sqlite("read the schema of", path, error))
     });
+    between_samples();
     if look()? != first || stat(&sidecar(real, "-journal"))?.is_some() {
         return Ok(MainFile::Changed);
     }
