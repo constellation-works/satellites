@@ -46,6 +46,7 @@ RUN = {
     ("cw-fs", "private_store"): ([], "", "config.json: 16 bytes"),
     ("cw-git", "read_commit"): ([str(ROOT)], "", "File Cargo.toml"),
     ("cw-mcp", "tool_pair"): ([], MCP_SESSION, '{\\"tally\\":2}'),
+    ("cw-redact", "mask"): ([], "", "before [REDACTED:example] after"),
     ("cw-sqlite", "note_store"): ([], "", "quick_check: ok"),
     ("cw-supervise", "run_with_deadline"): ([], "", "hung: timed out"),
     ("cw-testkit", "isolated_child"): ([], "", "greeting=hello"),

@@ -1,0 +1,316 @@
+//! Public one-shot live-value and overlap contract.
+
+use cw_redact::{Eligibility, Error, Marker, Redactor, Rule, secret_name};
+use proptest::prelude::*;
+
+#[test]
+fn aliases_and_transitive_overlaps_are_order_independent() {
+    for reverse in [false, true] {
+        let mut pairs = [
+            ("alpha", "ABCDEF"),
+            ("beta", "DEFGHI"),
+            ("gamma", "GHIJKL"),
+            ("zeta", "ABCDEF"),
+        ];
+        if reverse {
+            pairs.reverse();
+        }
+        let mut builder = Redactor::builder();
+        for (label, value) in pairs {
+            builder = builder.value(label, value);
+        }
+        let filter = builder.build().unwrap();
+        assert_eq!(filter.max_live_value_len(), 9);
+        let hits = filter.scan("éABCDEFGHIJKL!");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].span, 2..14);
+        assert_eq!(hits[0].id, "alpha");
+        assert_eq!(filter.text("éABCDEFGHIJKL!"), "é[REDACTED:alpha]!");
+        let duplicate = filter.with_values([("aardvark", "QUJDREVG")]).unwrap();
+        assert_eq!(duplicate.scan("QUJDREVG")[0].id, "aardvark");
+        assert_eq!(filter.scan("QUJDREVG")[0].id, "alpha");
+    }
+}
+
+#[test]
+fn dense_overlap_is_one_union_but_adjacent_matches_stay_separate() {
+    let filter = Redactor::builder()
+        .value("short", "aa")
+        .value("long", "aaa")
+        .build()
+        .unwrap();
+    assert_eq!(filter.text("aaaa"), "[REDACTED:long]");
+    let next = filter.with_values([("next", "bbb")]).unwrap();
+    assert_eq!(next.scan("aabbb").len(), 2);
+}
+
+#[test]
+fn named_value_eligibility_uses_trimmed_characters_and_the_combined_exclusions() {
+    let rows = [
+        ("aé", false, false),
+        ("éé", false, false),
+        ("abé", false, false),
+        ("🔑", false, false),
+        ("日本語", false, false),
+        ("éééé", true, false),
+        ("αβγδεζη", true, false),
+        ("éééééééé", true, true),
+        ("  abcdef  ", true, false),
+        ("  user  ", false, false),
+        ("12345678", false, false),
+        ("123456789012", true, true),
+        ("fixture-value", true, true),
+        ("-fixturevalue", true, true),
+        ("fixturevalue", true, true),
+    ];
+    let words = concat!(
+        "user true false none null root main test prod local auto authentication ",
+        "authorization credential credentials definitely development example ",
+        "password passwords placeholder production secret secrets token"
+    );
+    for min_chars in [4, 8] {
+        let values = rows
+            .iter()
+            .map(|(value, _, _)| ("named", value.to_string()))
+            .chain(
+                words
+                    .split_whitespace()
+                    .map(|word| ("word", word.to_uppercase())),
+            );
+        let filter = Redactor::builder()
+            .named_values(values, Eligibility { min_chars })
+            .build()
+            .unwrap();
+        for (raw, low, normal) in rows {
+            let input = format!("my_{raw}_id");
+            let expected = if min_chars == 4 { low } else { normal };
+            assert_eq!(filter.text(&input) != input, expected, "{raw}");
+        }
+        assert_eq!(filter.text("abcdef"), "abcdef");
+        for word in words.split_whitespace() {
+            assert_eq!(filter.text(&word.to_uppercase()), word.to_uppercase());
+        }
+        assert_eq!(
+            filter.text("a\u{301}fixturevalue"),
+            "a\u{301}[REDACTED:named]"
+        );
+        assert_eq!(
+            filter.text("?t=fixture-value&x=1"),
+            "?t=[REDACTED:named]&x=1"
+        );
+    }
+    let explicit = Redactor::builder()
+        .value("known", "éé")
+        .value("known", "password")
+        .build()
+        .unwrap();
+    assert_eq!(
+        explicit.text("éé password"),
+        "[REDACTED:known] [REDACTED:known]"
+    );
+}
+
+#[test]
+fn session_metadata_is_a_caller_policy() {
+    assert!(!secret_name("demo_session_id", &["DEMO_SESSION_ID"]));
+    assert!(secret_name("demo_session_key", &["DEMO_SESSION_KEY"]));
+    for name in ["GIT_AUTHOR_EMAIL", "authors", "authored", "feature"] {
+        assert!(!secret_name(name, &[]));
+    }
+    for name in [
+        "oauth",
+        "authorization",
+        "db_passwd",
+        "private_key",
+        "feature_token",
+    ] {
+        assert!(secret_name(name, &[]));
+    }
+}
+
+#[test]
+fn escaped_forms_and_invalid_bytes_preserve_original_neighbors() {
+    let value = "pretend\n\"\\+/\0=";
+    let filter = Redactor::builder().value("fixture", value).build().unwrap();
+    for escaped in [
+        r#"pretend\n\"\\+/\u0000="#,
+        r#"pretend\n\"\\+/\0="#,
+        "pretend%0A%22%5C%2B%2F%00%3D",
+        "pretend%0a%22%5c%2b%2f%00%3d",
+    ] {
+        let form = escaped;
+        assert_eq!(filter.text(form), "[REDACTED:fixture]");
+    }
+    let data = [&[0xff][..], value.as_bytes(), &[0x80]].concat();
+    assert_eq!(filter.bytes(&data), b"\xff[REDACTED:fixture]\x80");
+    assert!(!format!("{filter:?}").contains("pretend"));
+}
+
+#[test]
+fn marker_must_survive_context_rescans_and_later_additions() {
+    for marker in [
+        Marker::new(|_, _| "plain".into()),
+        Marker::new(|_, len| format!("[len={len}]")),
+    ] {
+        assert_eq!(
+            Redactor::builder().marker(marker).build().unwrap_err(),
+            Error::Marker
+        );
+    }
+    let filter = Redactor::builder()
+        .marker(Marker::new(|label, _| {
+            if label == "late" {
+                "plain".into()
+            } else {
+                "***".into()
+            }
+        }))
+        .build()
+        .unwrap();
+    assert_eq!(
+        filter.with_values([("late", "new-fixture")]).unwrap_err(),
+        Error::Marker
+    );
+    assert_eq!(
+        filter.with_values([("empty", "")]).unwrap_err(),
+        Error::EmptyValue
+    );
+    let duplicate = Rule::new("one", "test", "SYNTHETIC", 0);
+    assert_eq!(
+        Redactor::builder()
+            .rule(duplicate.clone())
+            .rule(duplicate)
+            .build()
+            .unwrap_err(),
+        Error::DuplicateRule
+    );
+}
+
+// Reference encoding by bit position, independent of the matcher's rolling buffer.
+fn encoded(bytes: &[u8], url: bool) -> String {
+    let alphabet = if url {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    } else {
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    };
+    let bits = bytes
+        .iter()
+        .flat_map(|byte| (0..8).rev().map(move |bit| (byte >> bit) & 1))
+        .collect::<Vec<_>>();
+    bits.chunks(6)
+        .map(|group| {
+            let index = group
+                .iter()
+                .fold(0usize, |sum, bit| sum * 2 + usize::from(*bit))
+                << (6 - group.len());
+            char::from(alphabet[index])
+        })
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24,
+        failure_persistence: None,..ProptestConfig::default() })]
+    #[test]
+    fn generated_forms_cover_surroundings(
+        secret in "demo[-_A-Za-z0-9+/]{5,23}",
+        left in any::<[u8;2]>(), right in proptest::collection::vec(any::<u8>(), 0..=2)) {
+        let filter=Redactor::builder().value("test",&secret).build().unwrap();
+        for prefix in 0..3 {
+            let bytes=[&left[..prefix],secret.as_bytes(),right.as_slice()].concat();
+            for url in [false,true] {
+                let input=encoded(&bytes,url);
+                let span=prefix*8/6..((prefix+secret.len())*8).div_ceil(6);
+                prop_assert!(span.len() <= filter.max_live_value_len());
+                let found=filter.scan(&input);
+                prop_assert!(found.iter()
+                    .any(|hit|hit.span.start<=span.start && hit.span.end>=span.end));
+                let output=filter.text(&input);
+                prop_assert_eq!(filter.text(&output),output);
+                if right.is_empty() {
+                    let padded = format!("{input}{}", "=".repeat((4 - input.len()%4)%4));
+                    prop_assert!(filter.scan(&padded).iter().any(|hit|
+                        hit.span.start<=span.start && hit.span.end>=span.end));
+                }
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24,
+        failure_persistence: None,..ProptestConfig::default() })]
+    #[test]
+    fn all_text_forms_and_overlapping_rules_are_order_independent(
+        name in "[a-z]{5,13}", serial in 1000u16..9999,
+        left in "[a-z_]{0,6}", right in "[A-Z_]{0,6}") {
+        let value = format!("demo{name}\n\"\\+/\0=");
+        let first = Rule::new("one", "first", &format!("DEMO{serial}"), 0);
+        let second = Rule::new("two", "second", &format!("DEMO{serial}"), 0);
+        let forward = Redactor::builder().rule(first.clone()).rule(second.clone())
+            .value("alpha", &value).value("beta", &value).build().unwrap();
+        let reverse = Redactor::builder().rule(second).rule(first)
+            .value("beta", &value).value("alpha", &value).build().unwrap();
+        let token = format!("DEMO{serial}");
+        prop_assert_eq!(forward.text(&token), "[REDACTED:first]");
+        for form in [
+            value.clone(),
+            format!(r#"demo{name}\n\"\\+/\u0000="#),
+            format!(r#"demo{name}\n\"\\+/\0="#),
+            format!("demo{name}%0A%22%5C%2B%2F%00%3D"),
+            format!("demo{name}%0a%22%5c%2b%2f%00%3d"),
+        ] {
+            let input = format!("{left}{form}{right} {token} api_key=[REDACTED:alpha]");
+            let expected = format!(
+                "{left}[REDACTED:alpha]{right} [REDACTED:first] api_key=[REDACTED:alpha]"
+            );
+            prop_assert_eq!(forward.scan(&input), reverse.scan(&input));
+            prop_assert_eq!(forward.text(&input), expected.as_str());
+            prop_assert_eq!(reverse.text(&input), expected.as_str());
+            prop_assert_eq!(forward.text(&expected), expected);
+        }
+    }
+}
+
+#[test]
+fn a_shared_keyword_keeps_both_the_live_and_shape_roles() {
+    let base = Redactor::builder().build().unwrap();
+    assert_eq!(base.max_live_value_len(), 0);
+    let filter = base.with_values([("prefix", "sk-")]).unwrap();
+    let text = format!("sk-{}", "A".repeat(25));
+    assert_eq!(filter.text(&text), "[REDACTED:prefix]");
+    assert_eq!(filter.scan(&text)[0].span, 0..text.len());
+}
+
+#[test]
+fn longest_live_form_includes_shared_base64_symbols() {
+    for (value, longest) in [("ABC", 5), ("ABCDEF", 9)] {
+        let filter = Redactor::builder().value("sample", value).build().unwrap();
+        for prefix in ["x", "yz"] {
+            let text = encoded(format!("{prefix}{value}!").as_bytes(), false);
+            let start = prefix.len() * 8 / 6;
+            let hits = filter.scan(&text);
+            assert_eq!(hits[0].span, start..start + longest);
+            assert_eq!(filter.max_live_value_len(), longest);
+        }
+    }
+}
+
+#[test]
+fn public_names_are_required_even_with_a_constant_marker() {
+    assert!(
+        Redactor::builder()
+            .value("", "example-value")
+            .marker(Marker::new(|_, _| "***".into()))
+            .build()
+            .is_err()
+    );
+    let filter = Redactor::builder()
+        .value("fixture", "example-value")
+        .rule(Rule::new("example-rule", "custom", "DEMO", 0))
+        .build()
+        .unwrap();
+    let debug = format!("{filter:?}");
+    assert!(debug.contains("fixture") && debug.contains("example-rule"));
+    assert!(!debug.contains("example-value"));
+}

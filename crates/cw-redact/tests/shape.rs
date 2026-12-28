@@ -1,0 +1,403 @@
+//! Compatibility cases use generated or visibly synthetic strings.
+
+use cw_redact::{Group, Marker, Redactor, Rule};
+
+#[test]
+fn original_boundaries_and_inner_literals_survive_the_second_pass() {
+    let filter = Redactor::builder()
+        .value("start", "prefix")
+        .value("inner", "foo")
+        .build()
+        .unwrap();
+    let input = format!("prefixsk-ab_foo_{}", "z".repeat(14));
+    assert_eq!(filter.text(&input), "[REDACTED:start][REDACTED:inner]");
+    for value in ["foosuffix", "abc_foo_end", "suffixfoo"] {
+        let input = format!("prefixapi_key={value} after");
+        assert_eq!(
+            filter.text(&input),
+            "[REDACTED:start]api_key=[REDACTED:inner] after"
+        );
+    }
+    assert_eq!(
+        filter.text("prefixsk-a_foo_end"),
+        "[REDACTED:start]sk-a_[REDACTED:inner]_end"
+    );
+    assert_eq!(
+        filter.text("[REDACTED]sk-[REDACTED]_end"),
+        "[REDACTED]sk-[REDACTED]_end"
+    );
+}
+
+#[test]
+fn json_and_assignment_delimiters_preserve_the_rest_of_the_log() {
+    let filter = Redactor::builder().build().unwrap();
+    for key in [
+        "apiKey",
+        "API_KEY",
+        "serviceApiKey",
+        "api-key",
+        "my_api_key",
+        "HTTPAPIKey",
+    ] {
+        let empty = format!("{key}=\nnext line");
+        assert_eq!(filter.text(&empty), empty);
+        for value in ["demo-value", r#""demo\"value""#, r"'demo\'value'"] {
+            let sample = format!("prefix {key}={value} after");
+            let result = filter.text(&sample);
+            assert!(!result.contains("demo"));
+            assert!(result.ends_with(" after"));
+            assert_eq!(filter.text(&result), result);
+        }
+    }
+    for key in [
+        "authorization",
+        "x-api-key",
+        "api_key",
+        "aws_secret_access_key",
+        "myApiKey",
+    ] {
+        let input = format!("{{\"{key}\":\n \"demo\\\"value\",\"safe\":12}}");
+        let masked = filter.text(&input);
+        let parsed: serde_json::Value = serde_json::from_str(&masked).unwrap();
+        assert_eq!(parsed["safe"], 12);
+        assert!(!masked.contains("demo"));
+        assert_eq!(filter.text(&masked), masked);
+    }
+    for plain in [
+        "capiKey=ordinary",
+        "api_keyboard=ordinary",
+        "serviceApiKeyboard=ordinary",
+        "the api_key setting",
+        "task-checkout-projections-and-more",
+    ] {
+        assert_eq!(filter.text(plain), plain);
+    }
+}
+
+#[test]
+fn provider_shapes_need_an_identifier_boundary() {
+    let filter = Redactor::builder().build().unwrap();
+    for (head, size) in [
+        ("sk-", 20),
+        ("AIza", 35),
+        ("ghp_", 36),
+        ("github_pat_", 22),
+        ("ghs_", 36),
+        ("gho_", 36),
+        ("ghr_", 36),
+        ("ghu_", 36),
+        ("xoxb-", 10),
+        ("xoxp-", 10),
+        ("npm_", 36),
+        ("AKIA", 16),
+        ("ASIA", 16),
+        ("glpat-", 20),
+    ] {
+        let token = format!("{head}{}", "Z".repeat(size));
+        assert!(filter.is_credential(&token), "{head}");
+        assert_eq!(filter.scan(&token)[0].span, 0..token.len());
+        for left in ["task-", "name_", "λ", "a\u{301}"] {
+            let plain = format!("{left}{token}");
+            assert_eq!(filter.text(&plain), plain);
+        }
+        let short = &token[..token.len() - 1];
+        assert_eq!(filter.text(short), short);
+    }
+}
+
+#[test]
+fn overlapping_rules_order_by_original_location_then_length_then_id() {
+    for (first, second, expected) in [
+        ("QRS", "QRST", "beta"),
+        ("QRS", "QRS", "alpha"),
+        ("RST", "QR", "beta"),
+    ] {
+        for reverse in [false, true] {
+            let mut rules = [
+                Rule::new("alpha", "A", first, 0),
+                Rule::new("beta", "B", second, 0),
+            ];
+            if reverse {
+                rules.reverse();
+            }
+            let filter = rules
+                .into_iter()
+                .fold(Redactor::builder(), |builder, rule| builder.rule(rule))
+                .build()
+                .unwrap();
+            let hits = filter.scan("QRST");
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, expected);
+            let live = filter.with_values([("known", "RST")]).unwrap();
+            assert_eq!(live.text("QRST"), "[REDACTED:known]");
+        }
+    }
+}
+
+#[test]
+fn private_key_blocks_fail_closed_and_ssh_identifiers_are_optional() {
+    let filter = Redactor::builder().build().unwrap();
+    let start = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "RSA PRIVATE KEY-----"].concat();
+    assert_eq!(
+        filter.text(&format!("pre {start}\ndemo\n{end} post")),
+        "pre [REDACTED:private-key] post"
+    );
+    assert_eq!(
+        filter.text(&format!("pre {start}\ndemo")),
+        "pre [REDACTED:private-key]"
+    );
+    let ssh = Redactor::builder()
+        .group(Group::SshIdentifier)
+        .build()
+        .unwrap();
+    for line in [
+        "debug1: Connecting to example.invalid port 22.",
+        "Authenticating to example.invalid as 'demo'",
+        "Authenticated to example.invalid.",
+    ] {
+        assert_eq!(filter.text(line), line);
+        assert!(!ssh.text(line).contains("example.invalid"));
+    }
+}
+
+#[test]
+fn repeated_masks_preserve_project_marker_formats() {
+    for marker in [
+        Marker::default(),
+        Marker::new(|_, _| "[REDACTED_AUTH]".into()),
+        Marker::new(|label, _| format!("[redacted:{label}]")),
+        Marker::new(|_, len| "*".repeat(len.min(3))),
+    ] {
+        let filter = Redactor::builder().marker(marker).build().unwrap();
+        for text in [
+            "Authorization: Bearer demo",
+            "api_key=demo",
+            r#"{"api_key":"demo"}"#,
+            "https://user:demo@example.invalid/",
+            "?KeY=demo&other=text",
+        ] {
+            let masked = filter.text(text);
+            assert!(!masked.contains("demo"));
+            assert_eq!(filter.text(&masked), masked);
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_walk_preserves_structure_and_masks_only_selected_fields() {
+    use cw_redact::Keys;
+    use serde_json::json;
+
+    let filter = Redactor::builder()
+        .value("live", "synthetic-demo")
+        .build()
+        .unwrap();
+    let input = json!({"nested":[{"serviceApiKey":"shape-free","text":"synthetic-demo","id":7}],
+        "capiKey":true,"awsSecretAccessKey":"unknown"});
+    let plain = filter.json(&input, Keys::Ignore);
+    assert_eq!(plain["nested"][0]["serviceApiKey"], "shape-free");
+    let masked = filter.json(&input, Keys::Named);
+    assert_eq!(masked["nested"][0]["text"], "[REDACTED:live]");
+    assert_eq!(masked["nested"][0]["id"], 7);
+    assert_eq!(masked["capiKey"], true);
+    assert_eq!(masked["awsSecretAccessKey"], "[REDACTED:credential]");
+    assert_eq!(masked, filter.json(&masked, Keys::Named));
+}
+
+#[test]
+fn a_live_span_cannot_erase_a_delimiter_and_extend_a_shape() {
+    for (raw, secret, tail) in [
+        ("api_key=foo\nnext_line", "foo\n", "next_line"),
+        ("apiKey=foo bar", "foo ", "bar"),
+        ("?key=foo]alt=sse", "foo]", "alt=sse"),
+        ("?key=foo&alt=sse", "foo&", "alt=sse"),
+        (
+            "sk-foo\npublic_next_line_1234567890",
+            "foo\n",
+            "public_next_line_1234567890",
+        ),
+    ] {
+        let filter = Redactor::builder().value("known", secret).build().unwrap();
+        assert!(filter.text(raw).ends_with(tail), "{raw:?}");
+    }
+}
+
+#[test]
+fn url_detection_distinguishes_a_whole_address_from_embedded_prose() {
+    let filter = Redactor::builder().build().unwrap();
+    let url = "https://user:demo@example.invalid/test";
+    assert!(filter.is_credential(url));
+    assert!(!filter.is_credential(&format!("URL {url}")));
+    assert!(!filter.is_credential("https://user:demo@"));
+}
+
+#[test]
+fn quoted_assignments_keep_delimiters_and_escaped_quotes() {
+    let filter = Redactor::builder().build().unwrap();
+    for key in ["api_key", "serviceApiKey", "\"api_key\""] {
+        for (value, quote) in [
+            (r"demo'inner", '"'),
+            (r#"demo"inner"#, '\''),
+            (r#"demo\"inner"#, '"'),
+            (r"demo\'inner", '\''),
+            (r"demo\\", '"'),
+            (r"demo\", '\''),
+        ] {
+            let input = format!("{key}={quote}{value}{quote} after");
+            let masked = filter.text(&input);
+            assert!(
+                !masked.contains("demo") && !masked.contains("inner"),
+                "{masked}"
+            );
+            assert!(masked.ends_with(" after"), "{masked}");
+            assert_eq!(filter.text(&masked), masked);
+        }
+    }
+}
+
+#[test]
+fn header_and_standalone_bearer_differences_are_deliberate() {
+    let filter = Redactor::builder()
+        .marker(Marker::new(|_, len| "*".repeat(len.min(3))))
+        .build()
+        .unwrap();
+    assert_eq!(filter.text("Bearer authentication"), "Bearer ***");
+    assert_eq!(filter.text("authentication"), "authentication");
+    assert_eq!(
+        filter.text("a bearer of good news"),
+        "a bearer ** good news"
+    );
+    assert_eq!(
+        filter.text("Authorization: Bearer a trailing prose"),
+        "Authorization: ***"
+    );
+    assert_eq!(
+        filter.text("api_key:\nsynthetic\nnext"),
+        "api_key:\n***\nnext"
+    );
+    assert_eq!(filter.text("X-API-KEY: synthetic"), "X-API-KEY: ***");
+    assert_eq!(
+        filter.text("AWS_SECRET_ACCESS_KEY=demo after"),
+        "AWS_SECRET_ACCESS_KEY=*** after"
+    );
+    assert_eq!(filter.text(r#"{"api_key":""}"#), r#"{"api_key":""}"#);
+}
+
+#[test]
+fn ssh_comments_fingerprints_and_optional_project_shapes() {
+    let filter = Redactor::builder()
+        .group(Group::SshIdentifier)
+        .rule(Rule::new("local", "lease", r"\bfixture_[A-Z]{12}\b", 0))
+        .build()
+        .unwrap();
+    let fingerprint = format!("SHA256:{}", "A".repeat(43));
+    for input in [
+        format!("256 {fingerprint} example.invalid (ED25519)"),
+        format!("debug1: Offering public key: example.invalid ED25519 {fingerprint}"),
+        format!("ssh-ed25519 {} example.invalid", "Z".repeat(32)),
+    ] {
+        let masked = filter.text(&input);
+        assert!(!masked.contains("example.invalid"));
+        assert!(!masked.contains(&fingerprint));
+    }
+    assert_eq!(
+        filter.text(&format!("fixture_{}", "A".repeat(12))),
+        "[REDACTED:lease]"
+    );
+}
+
+#[test]
+fn live_values_and_rule_matches_union_in_both_directions() {
+    for (value, expected) in [
+        ("left TOKEN-demo right", "[REDACTED:known]"),
+        ("left TOKEN", "[REDACTED:known] right"),
+        ("demo right", "left [REDACTED:known]"),
+        ("demo", "left [REDACTED:known] right"),
+    ] {
+        let filter = Redactor::builder()
+            .rule(Rule::new("local", "test", "TOKEN-demo", 0))
+            .value("known", value)
+            .build()
+            .unwrap();
+        assert_eq!(filter.text("left TOKEN-demo right"), expected);
+    }
+}
+
+#[test]
+fn credential_urls_respect_the_authority_boundary() {
+    let filter = Redactor::builder().build().unwrap();
+    for (user, password) in [
+        ("reader", "demo@sample"),
+        ("reader@team", "demo"),
+        ("reader@team", "demo:@one@two"),
+    ] {
+        for tail in ["", "/repo@v1?a=1@2", "?a=1@2", "#here@there"] {
+            let url = format!("https://{user}:{password}@example.invalid{tail}");
+            let expected = format!("https://{user}:[REDACTED:url]@example.invalid{tail}");
+            assert_eq!(filter.text(&url), expected);
+            assert!(filter.is_credential(&url));
+            assert_eq!(filter.text(&expected), expected);
+        }
+    }
+    for plain in [
+        "https://reader@example.invalid",
+        "https://host:8080/path@v1",
+    ] {
+        assert!(!filter.is_credential(plain));
+        assert_eq!(filter.text(plain), plain);
+    }
+}
+
+#[test]
+fn repeated_scheme_words_do_not_hide_the_payload() {
+    let filter = Redactor::builder().build().unwrap();
+    for prefix in ["Bearer Bearer ", "bEaReR\tBEARER bearer "] {
+        let text = format!("{prefix}demo_token_123 after");
+        let masked = filter.text(&text);
+        assert!(!masked.contains("demo_token_123"));
+        assert!(masked.ends_with(" after"));
+        assert_eq!(filter.text(&masked), masked);
+    }
+}
+
+#[test]
+fn authorization_in_log_messages_covers_the_scheme_and_payload() {
+    let filter = Redactor::builder().build().unwrap();
+    for scheme in ["Basic", "Token", "Bearer", "Custom-V2"] {
+        let text = format!("log: Authorization: {scheme} demo_token_123==, next=ok");
+        let masked = filter.text(&text);
+        assert!(!masked.contains("demo_token_123"));
+        assert!(masked.ends_with(", next=ok"));
+        assert_eq!(filter.text(&masked), masked);
+    }
+    let text = r#"{"authorization":"Basic demo_token_123","safe":12}"#;
+    let masked = filter.text(text);
+    assert!(!masked.contains("demo_token_123"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&masked).unwrap()["safe"],
+        12
+    );
+    let plain = "log: not_authorization: Basic example";
+    assert_eq!(filter.text(plain), plain);
+}
+
+#[test]
+fn exposed_right_boundary_keeps_the_original_interior() {
+    let filter = Redactor::builder()
+        .value("inner", "foo")
+        .value("tail", "λsuffix")
+        .build()
+        .unwrap();
+    let token = format!("sk-ab_foo_{}", "z".repeat(14));
+    assert_eq!(
+        filter.text(&format!("{token}λsuffix")),
+        "[REDACTED:inner][REDACTED:tail]"
+    );
+    assert!(
+        filter
+            .text(&format!("{token}λordinary"))
+            .starts_with("sk-ab_")
+    );
+}

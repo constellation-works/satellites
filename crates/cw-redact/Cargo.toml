@@ -1,0 +1,28 @@
+[package]
+name = "cw-redact"
+version.workspace = true
+description = "Mask live secrets and credential shapes before storing or displaying text."
+readme = "README.md"
+keywords = ["redaction", "secrets", "logging"]
+categories = ["text-processing"]
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["json"]
+json = []
+
+[dependencies]
+aho-corasick.workspace = true
+cw-base.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -235,6 +235,17 @@ wire/
 - `wire/` — the protocol and the runtime, kept private: the only folder
   that names the SDK or the runtime.
 
+## `cw-redact` — one-shot redaction
+
+The immutable redactor consumes values supplied by its caller. It may import
+`cw-base` for error kinds. It reads no environment and has no global registry.
+
+- `value/` selects named values and prepares encoded forms.
+- `rule/` compiles credential shapes and identifies their secret captures.
+- `scan/` matches overlapping forms and combines findings in source coordinates.
+- `render/` validates markers and applies them to text, byte buffers and JSON.
+- `error/` classifies configuration failures without exposing the input.
+
 ## `cw-sandbox` — process confinement
 
 Owns the compilation of a confinement and its attachment to a command: path
@@ -278,7 +289,7 @@ re-pin.
 The crates here are foundation and mechanism kit (R4 and R5), not a layered
 product: `cw-base` holds the shared error and clock with no file,
 environment or process use, and `cw-fs`, `cw-sqlite`, `cw-supervise`,
-`cw-testkit`, `cw-git`, `cw-app`, `cw-cli`, `cw-mcp` and `cw-sandbox` hold reusable
+`cw-testkit`, `cw-git`, `cw-app`, `cw-cli`, `cw-mcp`, `cw-redact` and `cw-sandbox` hold reusable
 mechanisms
 with no product domain, operation or composition of their own. The product
 layering rules therefore have no product layer to bind yet: there is no
