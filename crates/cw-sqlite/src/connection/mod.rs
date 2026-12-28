@@ -22,16 +22,36 @@
 //!   (`SQLITE_FCNTL_PERSIST_WAL`), so a read-only reader finds them. A
 //!   saved version past this build's migration steps is refused (a newer
 //!   build may have migrated it). A writer's opening checks run in this order.
-//!   The version checks in steps 1 to 3 hold no write lock; step 4's runs under one.
-//!   1. **An existing file** is probed through a reader before the read-write
-//!      open, so a newer database is refused without a read-write connection's
-//!      WAL recovery. A `-journal` beside it skips the probe, which cannot read
-//!      through one, and step 2 covers it. A file missing when the call
-//!      inspects it is created empty and gets no probe.
+//!   Steps 1 to 3 run before any explicit `BEGIN IMMEDIATE` write transaction,
+//!   so they hold no such transaction's write lock; step 4's version check
+//!   runs inside its pending step's `BEGIN IMMEDIATE`. That is not "no lock
+//!   at all" before step 4: a version read can still trigger SQLite's own
+//!   recovery (WAL or index recovery on a first attach, or rollback playback
+//!   on the read-write path in step 2), and SQLite takes its transient
+//!   recovery locks for that work, without an explicit transaction here.
+//!   1. **An existing file** — including one with a `-journal` beside it —
+//!      is probed through a reader before the read-write open, so a newer
+//!      database is refused without WAL recovery by a read-write connection.
+//!      The probe is attempted first in every such case; a `-journal`'s
+//!      presence alone never skips it. Only when the probe fails with
+//!      `SQLITE_READONLY_ROLLBACK` (a read-only reader cannot play a rollback
+//!      journal back) does the writer use the read-write recovery path
+//!      instead, letting that connection play the journal back to the store's
+//!      last commit, and step 2 then covers the version on the recovered
+//!      store. A file missing when the call inspects it gets no probe.
+//!      [`crate::Db::write`] and [`crate::Db::open_writer`] may then create
+//!      it empty, `0600`, through `create_if_missing`, qualified by the race:
+//!      if another opener has created the file when `create_if_missing`
+//!      looks, or wins the create itself, that other opener's file is
+//!      inspected and taken as existing, with no probe of its own, rather
+//!      than failing the open. [`crate::Db::checkpoint_truncate`] instead
+//!      takes the refuse path for a missing file and returns
+//!      [`crate::Error::Missing`]
+//!      without creating anything.
 //!   2. The read-write connection rechecks the version before the switch to
 //!      WAL, for every file, in case a newer build migrated it since the probe.
 //!   3. The migration runner reads the version before it decides whether a step
-//!      is pending, with no transaction, so an open with nothing pending still
+//!      is pending, before any `BEGIN IMMEDIATE`, so an open with nothing pending still
 //!      makes this read. It reads again after a checkpoint barrier's busy
 //!      result, before it retries or gives up.
 //!   4. Each pending step runs in its own `BEGIN IMMEDIATE`, which reads the
