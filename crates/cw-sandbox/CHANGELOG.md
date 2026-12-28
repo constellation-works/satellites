@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 ### Added
 
@@ -50,6 +50,8 @@
 
 ### Security
 
+- On macOS 27, cw-sandbox 0.1.0 could reveal a denied file’s size, owner and timestamps,
+  but never its contents, and 0.2.0 fixes that metadata leak.
 - Each Seatbelt read deny, mask and read boundary names `file-read-metadata` beside `file-read*`, and
   so do the paths a read boundary opens again. On macOS 27 a clause that names one operation wins
   over a general one wherever each stands. A caller's own re-allow after one of these, added with
