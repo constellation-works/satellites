@@ -201,8 +201,13 @@ pub enum Error {
     /// The callback of [`crate::Db::write`], or a migration step, returned
     /// successfully after the transaction it was given had ended.
     ///
-    /// The transaction is the crate's to manage. The crate could not commit
-    /// the write or migration step, and a step's version was not recorded.
+    /// The transaction is the crate's to manage. Finding the connection
+    /// outside it, the crate did not commit the write or migration step, and
+    /// did not write the step's `user_version`.
+    ///
+    /// This does not say what became of the changes. What SQLite had already
+    /// committed stays, including a `user_version` the step set itself; what
+    /// was rolled back is gone. Read the database to find out.
     #[non_exhaustive]
     #[error(
         "{} on {} returned successfully after its transaction ended",
@@ -216,8 +221,10 @@ pub enum Error {
         /// `None` for a write.
         step: Option<u32>,
     },
-    /// A migration step failed. Its transaction was rolled back, so the
-    /// schema and the version are as they were before it.
+    /// A migration step failed. The crate did not commit its transaction or
+    /// write its `user_version`; what was still in that transaction is rolled
+    /// back. What SQLite had already committed stays, so the schema and the
+    /// version are as they were before the step only if it committed nothing.
     #[non_exhaustive]
     #[error("migration step {step} of {} failed", path.display())]
     Migration {

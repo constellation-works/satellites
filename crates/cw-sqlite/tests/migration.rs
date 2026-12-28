@@ -50,6 +50,22 @@ const ENDS_ITS_TRANSACTION: &[Step] = &[
     Step::sql("INSERT INTO applied VALUES (2); COMMIT;"),
 ];
 
+/// Commits a row and a version of its own, then returns successfully.
+const SETS_ITS_VERSION: &[Step] = &[
+    STEPS[0],
+    Step::sql("INSERT INTO applied VALUES (2); PRAGMA user_version = 2; COMMIT;"),
+];
+
+const ROLLS_BACK: &[Step] = &[
+    STEPS[0],
+    Step::sql("INSERT INTO applied VALUES (2); ROLLBACK;"),
+];
+
+const COMMITS_THEN_FAILS: &[Step] = &[
+    STEPS[0],
+    Step::sql("INSERT INTO applied VALUES (2); COMMIT; THIS IS NOT SQL;"),
+];
+
 const FAILING: &[Step] = &[STEPS[0], Step::function(fail_after_a_change)];
 
 const FOREIGN_KEYS: &[Step] = &[Step::sql(
@@ -290,7 +306,7 @@ fn a_write_is_refused_when_a_newer_build_migrates_while_it_waits() -> TestResult
 }
 
 #[test]
-fn a_step_that_ends_its_transaction_fails_and_the_version_stays() -> TestResult {
+fn a_committing_step_fails_its_rows_stay_and_the_runner_records_no_version() -> TestResult {
     let root = tempfile::tempdir()?;
     let path = root.path().join("store.db");
     stage(&path, ENDS_ITS_TRANSACTION, 1)?;
@@ -304,7 +320,41 @@ fn a_step_that_ends_its_transaction_fails_and_the_version_stays() -> TestResult 
     );
     assert_eq!(err.kind(), Kind::Internal);
     assert!(err.to_string().starts_with("migration step 2 on "), "{err}");
-    assert_eq!(db.read()?.version(), 1);
+    assert_eq!(version_and_steps(&db)?, (1, vec![1, 2]));
+    Ok(())
+}
+
+#[test]
+fn what_an_ended_step_leaves_is_what_sqlite_committed() -> TestResult {
+    for (steps, left) in [
+        (SETS_ITS_VERSION, (2, vec![1, 2])),
+        (ROLLS_BACK, (1, vec![1])),
+    ] {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("store.db");
+        stage(&path, steps, 1)?;
+        let db = Db::new(&path, steps);
+        let err = touch(&db)
+            .err()
+            .ok_or("a step that ended its transaction was accepted")?;
+        assert!(
+            matches!(err, Error::TransactionEnded { step: Some(2), .. }),
+            "{err:?}"
+        );
+        assert_eq!(version_and_steps(&db)?, left);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_step_that_commits_and_then_fails_keeps_what_it_committed() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("store.db");
+    stage(&path, COMMITS_THEN_FAILS, 1)?;
+    let db = Db::new(&path, COMMITS_THEN_FAILS);
+    let err = touch(&db).err().ok_or("the failing step succeeded")?;
+    assert!(matches!(err, Error::Migration { step: 2, .. }), "{err:?}");
+    assert_eq!(version_and_steps(&db)?, (1, vec![1, 2]));
     Ok(())
 }
 
