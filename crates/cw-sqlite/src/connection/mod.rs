@@ -21,14 +21,32 @@
 //!   `-wal` and `-shm` files are kept after the last connection closes
 //!   (`SQLITE_FCNTL_PERSIST_WAL`), so a read-only reader finds them. A
 //!   saved version past this build's migration steps is refused (a newer
-//!   build may have migrated it), by a reader before the read-write open and
-//!   again under the write lock; the refusal writes no database content and
+//!   build may have migrated it), in three places that are not
+//!   interchangeable. Opening a writer first checks through a reader, before
+//!   the read-write open, so a newer database is refused without a
+//!   read-write connection's WAL recovery; the new read-write connection
+//!   then rechecks the version before the switch to WAL, in case a newer
+//!   build migrated it since that probe. Neither check holds the write
+//!   lock. A check under an immediate transaction follows only where that
+//!   transaction is taken: each pending migration step re-reads the version
+//!   under its own `BEGIN IMMEDIATE`, and [`crate::Db::write`] rechecks
+//!   under its write lock before its callback runs. Where no step is
+//!   pending, opening takes no such transaction and makes no such check,
+//!   and an owned [`Writer`] is checked only while it opens: its caller is
+//!   responsible for later writes, beginning each with `BEGIN IMMEDIATE`
+//!   and comparing `PRAGMA user_version` with [`Writer::version`] under
+//!   that lock, stopping if it differs, as the [`Writer`] documentation
+//!   shows. [`crate::Db::checkpoint_truncate`] likewise gets only the
+//!   opening checks — it opens an existing writer (running any pending
+//!   steps, with their checks) and then checkpoints outside any
+//!   transaction — and [`Writer::checkpoint_truncate`] adds no check of
+//!   its own. The refusal writes no database content and
 //!   leaves the main file and any existing `-wal` data alone, unless a crash
 //!   left a rollback journal that SQLite first plays back to the store's own
 //!   last commit; though in a writable
 //!   directory SQLite may rebuild the
 //!   `-shm`, its index, as any connection's first attach may, and may
-//!   create a missing `-wal`, empty and owner-only, before the version
+//!   create a missing `-wal`, empty and owner-only, before a version
 //!   check refuses. (A refused connection that closes last may still
 //!   checkpoint committed WAL pages into the main file, which changes
 //!   neither its content nor its version.) The database file is never
