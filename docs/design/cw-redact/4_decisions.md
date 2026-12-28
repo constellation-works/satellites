@@ -2,20 +2,20 @@
 title: cw-redact — Decisions
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-20
-status: Draft
+updated_date: 2026-12-28
+status: Accepted
 feature: cw-redact
 doc_role: decisions
-summary: The choices behind cw-redact - that it improves on Orbit's engine instead of porting it, how quality is measured, where the rules come from, how a live value matches, whether the wide profile is built, who owns markers and late secrets, and when Orbit switches - five of them open for the operator.
+summary: Approved decisions on detection quality, provider rules, live values, profiles, markers and adoption order.
 ---
 
 # cw-redact — Decisions
 
-A draft. Every entry is a proposal. Five are marked **open**: they are the operator's, and each carries one recommendation. The rest follow from the crate's purpose or from the kit's existing rules, and are listed so that they can be overruled.
+The operator approved the design and settled the five outstanding decisions on 2026-12-28. The design approval does not itself approve the wording of STD-05 §R14.
 
 ## The crate improves on Orbit's engine; it is not a port
 
-**Status:** proposed
+**Status:** accepted
 **Principles:** CP-5, with CP-2. A port is provable and a redesign is not, so every existing test case is kept as the proof.
 
 ### Context
@@ -37,7 +37,7 @@ The alternative was to port Orbit's module as it stands and improve it afterward
 
 ## The bars are set from a measured baseline
 
-**Status:** open · recommendation: accept
+**Status:** accepted
 **Principles:** CP-5.
 
 ### Context
@@ -46,20 +46,22 @@ The alternative was to port Orbit's module as it stands and improve it afterward
 
 ### Decision
 
-Stage 0 builds one harness and runs the three existing copies, Betterleaks and Kingfisher on the same corpora. The bars in the [design, section 5.3](2_design.md#53-the-bars) are then fixed as numbers relative to the best measured tool: `strict` recall within 0.02 on provider tokens at a precision of at least 0.98 and no mask on the clean corpus; `wide` F1 within 0.05.
+Use the [stage 0 measurements](references/benchmark.md) and the margins in [section 5.3](2_design.md#53-the-bars). On every bar the candidate must also do at least as well as the best of Orbit, scribe and canon. Orbit detected 235 of 474 provider tokens, ahead of both reference scanners. The 0.02 margin alone would allow 226 detections. B4 requires at least 235.
 
-The margins are a proposal. The operator may want them tighter, or may want `strict` to trade some precision for recall. What is asked here is the method: no bar is accepted on a published figure.
+Measure B3 and B4 on the **same strict configuration**. Keep the copies’ rules and test additional provider patterns with their context, boundaries and counterexamples. Score the combined findings with checksum filters off on C1. Count a labelled row once even when rules overlap. B3 requires at least one true positive and at least 49 true positives for every false positive **overall**. B4 counts true positives on the provider subset only. For example, 235 total true positives, all on that subset, permit at most four false positives. The zero-damage check on C3 is separate.
+
+No baseline run meets both. The aggregate counts cannot show how the rules overlap. Record the joint counts for the stage 3 candidate. If either threshold fails, stop and return the evidence to the operator before changing a rule requirement or a bar.
 
 The alternative was to adopt a rule set that is reputed to be good and call that the bar. It needs no harness, and it leaves every later rule change unmeasured.
 
 ### Consequences
 
-- The first task produces a document and no crate.
+- Stage 0 provides the comparison data. The proposed figures at the end of its report predate the additional floor.
 - A rule change that lowers a bar is visible in the diff of `references/benchmark.md`.
 
 ## Provider rules are imported from Betterleaks' rule file
 
-**Status:** open · recommendation: accept
+**Status:** accepted
 **Principles:** CP-4, CP-7.
 
 ### Context
@@ -68,7 +70,7 @@ Orbit recognises about a dozen provider formats, scribe seven and canon fifteen.
 
 ### Decision
 
-A script converts Betterleaks' default rule file (MIT) at a pinned commit into a table checked into the crate. The crate matches with its own engine. An update is a pin bump, a regenerated table and a benchmark run, reviewed as a diff.
+A script converts Betterleaks' default rule file (MIT) at a pinned commit into a table checked into the crate. The imported table supplements the rules retained from all three copies. The crate matches with its own engine. An update is a pin bump, a regenerated table and a benchmark run, reviewed as a diff.
 
 Two alternatives were weighed.
 
@@ -83,7 +85,7 @@ Two alternatives were weighed.
 
 ## A live value is masked wherever it appears
 
-**Status:** open · recommendation: accept
+**Status:** accepted
 **Principles:** CP-1. A leak is the worse failure.
 
 ### Context
@@ -106,21 +108,18 @@ The alternative was canon's whole-token rule. It does not mask a value where can
 - *Ordinary-word clause:* addressed as a best-effort global filter (`min_chars`, the 25-word union, and `< 12` ASCII digits). An unlisted ordinary word held in a secret-named variable can still pass eligibility and be masked.
 - *Ordinary-identifier clause:* **not satisfied by eligibility for named values.** When an eligible named value occurs as a substring inside an ordinary identifier (`prefix<value>`, `my_<value>_id`), matching anywhere masks part of that identifier. Shape rules satisfy this clause through anchoring and whole-token checks; named live values do not.
 
-Before stage 1 (or any reviewer) treats STD-05@3 §R14's ordinary-identifier clause as met for named values, the operator must choose one resolution:
-
-1. **Keep substring matching (recommended):** amend STD-05 §R14 in canon to state that the ordinary-identifier clause governs shape rules and does not require whole-token boundaries for eligible live secret values — or record an explicit `[[adopt.deviation]]` citing `STD-05@3 §R14` in `canon.toml` (and in each adopting repository that takes substring matching, notably canon).
-2. **Enforce the literal clause on named values:** require whole-token boundaries for named values, accepting that a value glued by a canon word character to an identifier, as in `prefix<value>`, remains unmasked. A delimited value such as `https://host/?t=<value>&x=1` is still masked under that rule, because `=` and `&` are not word characters. Canon's current predicate alone would not enforce the literal clause: it still masks the U+0301 combining-mark case above, where the identifier continues outside alphanumeric or `_`.
+Keep substring matching for eligible live values. The exact amendment requires separate operator approval. [STD-05 v5 §R14](https://github.com/constellation-works/constellation-hub/commit/eff7c8b55af01617f1c460001053064ebcb80030) now distinguishes live values from credential shapes upstream. The ordinary-word safeguard remains. Verify approval of that text and adoption here before treating the clause as met. This decision grants no deviation.
 
 ### Consequences
 
 - Canon's behaviour changes: a value glued to a word is now masked. Scribe and canon also gain trimming and `< 12`-digit exclusion, and scribe gains the 25-word union (10 of canon's words are 8+ characters).
 - Orbit's behaviour changes at stage 5: passing `min_chars = 4` switches from UTF-8 bytes to characters (rejecting trimmed 1–3-character values of ≥ 4 UTF-8 bytes unless registered explicitly) and adopts the 25-word union (sparing canon's 14 words).
-- Eligibility does **not** establish that a surrounding identifier is ordinary and does **not** satisfy STD-05@3 §R14's ordinary-identifier clause. No implementation may treat that clause as met until the operator records either a canon amendment or an `[[adopt.deviation]]` entry (or selects whole-token matching instead).
+- Reviewers must keep the outstanding STD-05@3 §R14 clause visible in stage 1 and in adoption reviews.
 - A value shorter than the floor, on the 25-word list, or a run of fewer than 12 ASCII digits is not masked by name. It is still masked when the caller passes it explicitly.
 
-## The wide profile is built only if stage 0 shows the need
+## The wide profile waits until after stage 3
 
-**Status:** open · recommendation: accept
+**Status:** accepted
 **Principles:** CP-4, CP-2.
 
 ### Context
@@ -129,7 +128,7 @@ A secret with no known prefix, a pasted password or an internal token, is found 
 
 ### Decision
 
-Stage 0 measures how many of CredData's true credentials only a generic rule finds, and what the generic rule does to the clean corpus. `wide` is built at stage 4 if that gap is large and the damage is acceptable; otherwise it is left out and the limit is documented. It never becomes the default.
+Build only `strict` in stages 1–3. After those stages, review the remaining misses and damage to clean text with the operator before deciding whether to build `wide`. It never becomes the default.
 
 The alternative was to build it at once, since it is the piece that most separates a current scanner from the three copies. It would commit the kit to a vocabulary dependency before anyone has seen it work on this operator's text.
 
@@ -140,7 +139,7 @@ The alternative was to build it at once, since it is the piece that most separat
 
 ## Orbit switches after Orbit 1.0.0
 
-**Status:** open · recommendation: accept
+**Status:** accepted
 **Principles:** CP-3.
 
 ### Context
@@ -160,7 +159,7 @@ The alternative was to leave Orbit on its own module for good. The fixes would a
 
 ## The crate never contacts a provider
 
-**Status:** proposed
+**Status:** accepted
 **Principles:** CP-1.
 
 ### Decision
@@ -173,7 +172,7 @@ No validation, in any feature. Current scanners confirm a candidate by calling t
 
 ## A redactor holds no global state, and the caller owns late secrets
 
-**Status:** proposed
+**Status:** accepted
 **Principles:** CP-7.
 
 ### Decision
@@ -189,14 +188,14 @@ Orbit keeps its values in process-wide statics with a two-hour expiry and a 256-
 
 ## The caller supplies the marker
 
-**Status:** proposed
+**Status:** accepted
 **Principles:** CP-7.
 
 ### Decision
 
 A marker is a function from a finding's label and length to text. The crate ships `[REDACTED:<label>]` as the default, which ignores length. Building a redactor fails when a sampled rendered marker matches a rule — alone, inside a context form a context rule fires in, or rendered again at its own length — but no finite build-time scan proves an arbitrary callback clean at every length, label and neighbourhood. An isolated marker scan in particular proves nothing: a marker that matches nothing alone can still be captured by a header, assignment, JSON-property, query or URL-password rule once the surrounding text is present, and a callback that varies with length need not render the same marker twice.
 
-Redaction is therefore idempotent only under the two conditions in [design, section 3.7](2_design.md#37-markers): nothing is found in redacted text, marker and neighbours included, and each marker is a fixed point when rendered again at its own length. The draft no longer claims idempotence for any marker. A callback outside the conditions can re-mask its own output on the second pass, return under a different label, or churn between lengths without settling; meeting the conditions for every label and length the caller will render is the caller's obligation, with the builder's sampled check as the crate's guard against the common violations.
+Redaction is therefore idempotent only under the two conditions in [design, section 3.7](2_design.md#37-markers): nothing is found in redacted text, marker and neighbours included, and each marker is a fixed point when rendered again at its own length. A callback outside the conditions can re-mask its own output on the second pass, return under a different label, or churn between lengths without settling; meeting the conditions for every label and length the caller will render is the caller's obligation, with the builder's sampled check as the crate's guard against the common violations.
 
 The three projects' formats are in their stored data already and are each a contract there. A single kit format would force two migrations of persisted records for no gain in safety.
 
