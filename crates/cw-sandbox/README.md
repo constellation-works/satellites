@@ -423,13 +423,23 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   next connection. A panic in `call` or `refusal` is reported once, as
   `Closed::HandlerPanicked`; a panic in `closed` or `accept_failed` is dropped with
   what it was reporting.
-- **The socket is private to the user.** The directory a run directory is created
-  under must be this user's at mode `0700`; each ancestor above it must be owned
-  by this user or root and writable by group or others only with the sticky bit
-  set, so no other user can replace entries in it; a missing one is created that
-  way. The run directory is `0700` and the
-  socket path is refused before anything is created if it does not fit a socket
-  address. It is never moved to a temporary directory.
+- **The socket is private to the user.** `RunSocket::create` checks the directory
+  a run directory is created under with `cw_fs::dir::private_root`: that directory
+  itself must be owned by the effective user, not a link, and carry no group or
+  other permission bits — `0700` when created here, but an existing directory
+  needs only to carry none of those bits, not to be exactly `0700`. Each ancestor
+  above it must be owned by this user or root and, if group or others can write
+  to it, carry the sticky bit, as on `/tmp`; an ancestor that is a link is
+  accepted only when root owns the link, and its target is checked the same way.
+  A missing parent or ancestor is created at `0700` along the way. In a shared
+  sticky ancestor other users can still create entries and manage the entries
+  they own; the sticky bit stops them removing or renaming an entry they do not
+  own, so they cannot replace this user's entry for a directory on the way to
+  the socket. That directory's missing group and other permission bits are
+  what keep other users out of it. The run directory itself
+  is created at `0700`, and the socket path is refused before anything is
+  created if it does not fit a socket address. It is never moved to a temporary
+  directory.
 - **A run removes what it created, and only that.** Dropping a `Server` or a
   `RunSocket` removes the owner file, the socket once the server has bound it, and
   the directory, on every failure path too. A name it did not create is never
