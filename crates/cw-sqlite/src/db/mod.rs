@@ -177,8 +177,11 @@ impl Db {
     /// and [`Error::Migration`] for other step errors, whether returned by the
     /// step or SQLite. After a successful pending step, the runner returns
     /// [`Error::TransactionEnded`] with the step's 1-based position when the
-    /// connection is in autocommit mode. A step that opens a replacement
-    /// transaction does not meet this condition.
+    /// connection is in autocommit mode at the time the step returns. Only a
+    /// replacement transaction still open at that time avoids this condition;
+    /// a step that opens a replacement and then closes it before returning
+    /// leaves the connection in autocommit and still yields
+    /// [`Error::TransactionEnded`].
     ///
     /// Opening the writer can also fail with [`Error::ReadOnly`] when the
     /// existing database cannot be written. The call can fail with
