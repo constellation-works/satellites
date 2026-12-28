@@ -76,13 +76,16 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// `work`'s own error, or an [`Error`] converted into `E`:
-    /// [`Error::Locked`] when another connection holds the database past the
-    /// lock wait; [`Error::Incompatible`] when a newer build migrated it;
-    /// [`Error::Migration`] when a step fails; [`Error::TransactionEnded`]
-    /// when `work` or a step returns successfully after its transaction
-    /// ended; [`Error::File`] when a file is refused; [`Error::Corrupt`],
-    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// `work`'s own error, or an [`Error`] converted into `E`. A failing
+    /// migration step yields [`Error::Locked`] for SQLite busy or locked
+    /// errors, [`Error::Corrupt`] for corrupt or not-a-database errors, and
+    /// [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
+    /// means `work` or a step returned successfully after its transaction ended.
+    ///
+    /// The call can also fail with [`Error::Locked`] when another connection
+    /// holds the database past the lock wait, [`Error::Incompatible`] when a
+    /// newer build migrated it, [`Error::File`] when a file is refused, or
+    /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn write<T, E>(&self, work: impl FnOnce(&Transaction<'_>) -> Result<T, E>) -> Result<T, E>
     where
         E: From<Error>,
@@ -133,12 +136,15 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// [`Error::Locked`] when another connection holds the database past the
-    /// lock wait; [`Error::Incompatible`] when a newer build migrated it;
-    /// [`Error::Migration`] when a step fails; [`Error::TransactionEnded`] when
-    /// a step returns successfully after its transaction ended;
-    /// [`Error::File`] when a file is refused; [`Error::Corrupt`],
-    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// A failing migration step yields [`Error::Locked`] for SQLite busy or
+    /// locked errors, [`Error::Corrupt`] for corrupt or not-a-database errors,
+    /// and [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
+    /// means a step returned successfully after its transaction ended.
+    ///
+    /// Opening can also fail with [`Error::Locked`] when another connection
+    /// holds the database past the lock wait, [`Error::Incompatible`] when a
+    /// newer build migrated it, [`Error::File`] when a file is refused, or
+    /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn open_writer(&self) -> Result<Writer> {
         open_writer_handle(
             &self.path,
@@ -164,13 +170,15 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// [`Error::Missing`] when the database does not exist yet;
-    /// [`Error::Locked`] when another connection (a reader or a writer) blocks
-    /// truncation past the lock wait; [`Error::Incompatible`] when a newer
-    /// build migrated it; [`Error::Migration`] when a pending migration step
-    /// returns its own error; [`Error::TransactionEnded`] when a pending step
-    /// returns successfully after ending its transaction (the variant reports
-    /// the step's 1-based position); [`Error::File`] when a file is refused;
+    /// A failing migration step yields the same errors as in
+    /// [`Db::open_writer`]. If a pending step returns successfully after
+    /// ending its transaction, [`Error::TransactionEnded`] reports the step's
+    /// 1-based position.
+    ///
+    /// The call can also fail with [`Error::Missing`] when the database does
+    /// not exist yet, [`Error::Locked`] when a reader or writer blocks
+    /// truncation past the lock wait, [`Error::Incompatible`] when a newer
+    /// build migrated it, [`Error::File`] when a file is refused, or
     /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
