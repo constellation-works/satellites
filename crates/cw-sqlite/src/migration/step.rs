@@ -7,9 +7,11 @@ use std::fmt;
 ///
 /// A step must not contain transaction control (`BEGIN`, `COMMIT`,
 /// `ROLLBACK`): its transaction is the migration's, which records the new
-/// version in it. A step that ends it fails, with
-/// [`crate::Error::Migration`], and the version is not advanced; what it
-/// committed before ending it stays.
+/// version in it. A step that returns an error fails with
+/// [`crate::Error::Migration`]. If it returns successfully after ending the
+/// transaction, leaving the connection in autocommit, it fails with
+/// [`crate::Error::TransactionEnded`]; the version is not advanced, and what
+/// it committed before ending the transaction stays.
 ///
 /// A step must not change the connection's busy handler or `busy_timeout`
 /// either: the handler is the crate's, and it holds the lock wait of the
