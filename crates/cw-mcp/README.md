@@ -23,12 +23,17 @@ error code of any project.
 ```rust,ignore
 let tools = vec![
     Tool::new::<AddInput>("note_add", "Add a note.", Access::Mutating, |rt, call, input| {
-        let (result, warning) = cw_app::exec::<Notes>(rt, call.origin(), input.into()).settle();
-        let warning = warning.map(|warning| warning.to_string());
-        match result {
+        let (result, pending) =
+            cw_app::exec::<Notes>(rt, call.origin(), input.into()).into_parts();
+        let prepared = match result {
             // the same JSON `--json` prints
-            Ok(note) => Ok(ToolReply::from(payload::note(note)).warnings(warning)),
-            Err(error) => Err(ToolFailure::from(error).warnings(warning)),
+            Ok(note) => Ok(ToolReply::from(payload::note(note))),
+            Err(error) => Err(ToolFailure::from(error)),
+        };
+        let warning = pending.settle().map(|warning| warning.to_string());
+        match prepared {
+            Ok(reply) => Ok(reply.warnings(warning)),
+            Err(failure) => Err(failure.warnings(warning)),
         }
     }),
 ];

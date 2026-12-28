@@ -95,11 +95,15 @@ fn run(
     call: &ToolCall,
     command: Command,
 ) -> Result<ToolReply, ToolFailure> {
-    let (result, warning) = exec::<Tally>(runtime, call.origin(), command).settle();
-    let warning = warning.map(|warning| warning.to_string());
-    match result {
-        Ok(tally) => Ok(ToolReply::from(json!({ "tally": tally })).warnings(warning)),
-        Err(error) => Err(ToolFailure::from(error).warnings(warning)),
+    let (result, pending) = exec::<Tally>(runtime, call.origin(), command).into_parts();
+    let prepared = match result {
+        Ok(tally) => Ok(ToolReply::from(json!({ "tally": tally }))),
+        Err(error) => Err(ToolFailure::from(error)),
+    };
+    let warning = pending.settle().map(|warning| warning.to_string());
+    match prepared {
+        Ok(reply) => Ok(reply.warnings(warning)),
+        Err(failure) => Err(failure.warnings(warning)),
     }
 }
 
