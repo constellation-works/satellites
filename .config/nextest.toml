@@ -37,3 +37,9 @@ slow-timeout = { period = "15s", terminate-after = 2 }
 filter = "package(cw-mcp) & (binary(stdio) | binary(shutdown))"
 threads-required = "num-test-threads"
 slow-timeout = { period = "30s", terminate-after = 2 }
+
+# The private_root diagnostic tests pass when their fixture is unavailable
+# outside CI. Show their output so that skip is visible (STD-04 R8).
+[[profile.default.overrides]]
+filter = "package(cw-fs) & binary(dir) & test(private_root)"
+success-output = "immediate"

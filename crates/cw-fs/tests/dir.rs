@@ -2,7 +2,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "dir fixture: sets raw modes on directories to create the states cw-fs must refuse"
+    reason = "dir fixture: sets and reads raw modes to build the states cw-fs must accept or refuse"
 )]
 
 #[cfg(unix)]
@@ -11,7 +11,7 @@ mod unix {
     use cw_fs::{Error, inspect_dir, inspect_file, write_atomic};
     use std::fs::{Permissions, set_permissions};
     use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::path::Path;
 
     use super::{TestResult, private_tempdir};
@@ -22,24 +22,43 @@ mod unix {
     // Ignore TMPDIR: its ancestors can belong to unrelated users. CI must
     // provide a trusted /tmp so both diagnostic branches actually run.
     fn diagnostic_tempdir() -> Result<Option<tempfile::TempDir>, Box<dyn std::error::Error>> {
-        let fixture = (|| -> Result<_, Box<dyn std::error::Error>> {
-            let dir = tempfile::tempdir_in("/tmp")?;
-            set_permissions(dir.path(), Permissions::from_mode(0o700))?;
-            let path = dir.path().canonicalize()?;
-            private_root(&path, false)?.ok_or("fixture directory missing")?;
-            Ok(dir)
-        })();
-        match fixture {
-            Ok(dir) => Ok(Some(dir)),
+        let dir = match trusted_tempdir() {
+            Ok(dir) => dir,
             Err(err) if std::env::var_os("CI").is_none() => {
                 writeln!(
                     std::io::stderr().lock(),
                     "private_root diagnostic fixture unavailable: {err}"
                 )?;
-                Ok(None)
+                return Ok(None);
             }
-            Err(err) => Err(err),
+            Err(err) => return Err(err),
+        };
+        // The fixture is usable, so a refusal here is private_root's failure.
+        let path = dir.path().canonicalize()?;
+        assert_eq!(private_root(&path, false)?, Some(path));
+        Ok(Some(dir))
+    }
+
+    // Judge the fixture with std alone: asking private_root, which is under
+    // test, would turn its wrong refusals into skips.
+    fn trusted_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        set_permissions(dir.path(), Permissions::from_mode(0o700))?;
+        let path = dir.path().canonicalize()?;
+        let uid = rustix::process::geteuid().as_raw();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
+            return Err(format!("no owner-only directory at {}", path.display()).into());
         }
+        for ancestor in path.ancestors().skip(1) {
+            let meta = std::fs::symlink_metadata(ancestor)?;
+            let foreign = meta.uid() != 0 && meta.uid() != uid;
+            let shared = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
+            if foreign || shared || !meta.is_dir() {
+                return Err(format!("untrusted ancestor {}", ancestor.display()).into());
+            }
+        }
+        Ok(dir)
     }
 
     fn assert_refused_with_fix(
