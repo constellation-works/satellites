@@ -646,6 +646,16 @@ fn a_snapshot_without_sidecars_needs_a_file_this_process_may_write() -> TestResu
             }
         }
         assert_eq!(snapshot(&dir)?, before, "{case}");
+        let strict = db
+            .read_strict()
+            .err()
+            .ok_or("a strict read was served without sidecars")?;
+        assert!(
+            matches!(strict, Error::WalUnavailable { .. }),
+            "{case}: {strict:?}"
+        );
+        assert_eq!(strict.kind(), Kind::Refused, "{case}");
+        assert_eq!(snapshot(&dir)?, before, "{case}: strict read changed files");
         // What the error's text advises.
         assert_eq!(count(&db.read()?)?, 1, "{case}");
     }
