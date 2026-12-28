@@ -72,6 +72,26 @@ fn the_check_names_a_summary_that_is_empty_or_over_the_limit() {
 }
 
 #[test]
+fn a_summary_at_the_limit_can_wrap_to_its_own_line_at_width_80() {
+    let summary = "x".repeat(SUMMARY_LIMIT);
+    let cli = Command::new("notes").subcommand(Command::new("long-command").about(&summary));
+    assert_eq!(summary_faults(&cli, SUMMARY_LIMIT), Vec::<String>::new());
+    // `long-command` is 12 columns wide, so at width 80 grouped help leaves
+    // 80 - 2 - 12 - 2 = 64 display columns beside the name. The 70-column
+    // single word does not fit there, so it goes under the name instead,
+    // even though it passes the 70-character check.
+    let groups = [Group {
+        heading: "Work",
+        commands: &["long-command"],
+    }];
+    let help = grouped(cli, &groups, Some(80)).render_help().to_string();
+    assert!(
+        help.contains(&format!("  long-command\n    {summary}\n")),
+        "{help}"
+    );
+}
+
+#[test]
 fn the_summary_check_leaves_the_root_and_names_a_blank_first_line() {
     let long = "x".repeat(SUMMARY_LIMIT + 1);
     let cli = Command::new("notes")
