@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `landlock::Compiled::resolved_write_roots` returns the resolved path of each write root
+  in input order, including repeats.
+
 ## 0.2.0
 
 ### Breaking

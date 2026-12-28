@@ -265,7 +265,9 @@ two answered refusals say are the handler's.
 - **A write root is created where it resolved.** `create_write_root` creates each
   missing component owner-only, inspects each without following it, refuses a link or
   a non-directory in the way, and fails if the result resolves anywhere else. An
-  existing directory is never modified.
+  existing directory is never modified. `Compiled::resolved_write_roots` gives the
+  physical path used for each `Boundary::write` entry, in order, including repeats.
+  Entries in `Boundary::write_files` do not add to this list.
 - **A read restriction binds every grant.** Landlock has no deny, so a restricted
   path is withheld by not granting its ancestors. A read deny keeps no granted
   ancestor at all, so it cannot be listed either. A read exclusion keeps its directory

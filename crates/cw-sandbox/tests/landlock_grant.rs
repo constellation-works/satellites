@@ -634,9 +634,30 @@ fn a_write_root_with_no_restriction_is_granted_whole_and_created_if_absent() {
         "a rule cannot bind to an inode that is not there"
     );
     assert_eq!(compiled.grants, [PathGrant::write_tree(state.clone())]);
+    assert_eq!(compiled.resolved_write_roots, std::slice::from_ref(&state));
     assert!(grants_read(&compiled.grants, &state.join("file")));
     assert!(writes(&compiled, &state.join("file")));
     assert!(compiled.notices.is_empty());
+}
+
+#[test]
+fn write_roots_keep_input_order_and_aliases_even_when_grants_coincide() {
+    let (_temp, root) = root();
+    let data = root.join("data");
+    let db = data.join("db");
+    let other = data.join("other");
+    write(&db, "DB");
+    write(&other, "OTHER");
+    let link = root.join("alias");
+    symlink(&data, &link).expect("link to data");
+
+    let compiled = compile(&Boundary {
+        write: vec![link.join("db"), data.clone(), db.clone()],
+        write_files: vec![db.clone(), other],
+        ..Boundary::default()
+    });
+
+    assert_eq!(compiled.resolved_write_roots, [db.clone(), data, db]);
 }
 
 /// A write tree grant includes read. Above a read deny the root itself turns
@@ -922,6 +943,7 @@ fn a_write_file_is_granted_only_when_it_is_a_regular_file_under_that_name() {
     });
 
     assert_eq!(compiled.grants, [PathGrant::write_file(real)]);
+    assert!(compiled.resolved_write_roots.is_empty());
     assert!(!absent.exists(), "a write file is never created");
 }
 
