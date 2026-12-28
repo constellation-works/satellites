@@ -12,6 +12,7 @@ mod child;
 
 use cw_base::Kind;
 use cw_sqlite::rusqlite::Transaction;
+use cw_sqlite::rusqlite::ffi;
 use cw_sqlite::{Db, Error, Step};
 use std::io::Write as _;
 use std::path::Path;
@@ -438,6 +439,62 @@ fn a_failing_step_leaves_the_version_and_the_schema_as_they_were() -> TestResult
     let err = touch(&db).err().ok_or("the failing step succeeded")?;
     assert!(matches!(err, Error::Migration { step: 2, .. }), "{err:?}");
     assert_eq!((version_and_steps(&db)?, schema(&db)?), before);
+    Ok(())
+}
+
+fn fail_with_sqlite_code<const CODE: i32>(_: &Transaction<'_>) -> cw_sqlite::rusqlite::Result<()> {
+    Err(cw_sqlite::rusqlite::Error::SqliteFailure(
+        ffi::Error::new(CODE),
+        None,
+    ))
+}
+
+#[test]
+fn a_failing_step_preserves_sqlite_lock_and_corruption_classifications() -> TestResult {
+    const CASES: &[(i32, &[Step])] = &[
+        (
+            ffi::SQLITE_BUSY,
+            &[Step::function(
+                fail_with_sqlite_code::<{ ffi::SQLITE_BUSY }>,
+            )],
+        ),
+        (
+            ffi::SQLITE_LOCKED,
+            &[Step::function(
+                fail_with_sqlite_code::<{ ffi::SQLITE_LOCKED }>,
+            )],
+        ),
+        (
+            ffi::SQLITE_CORRUPT,
+            &[Step::function(
+                fail_with_sqlite_code::<{ ffi::SQLITE_CORRUPT }>,
+            )],
+        ),
+        (
+            ffi::SQLITE_NOTADB,
+            &[Step::function(
+                fail_with_sqlite_code::<{ ffi::SQLITE_NOTADB }>,
+            )],
+        ),
+    ];
+    for &(code, steps) in CASES {
+        let root = tempfile::tempdir()?;
+        let db = Db::new(root.path().join("store.db"), steps);
+        let err = touch(&db)
+            .err()
+            .ok_or_else(|| format!("a step returning SQLite code {code} succeeded"))?;
+        let source = match (code, err) {
+            (ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED, Error::Locked { source, .. })
+            | (ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB, Error::Corrupt { source, .. }) => source,
+            (_, err) => {
+                return Err(format!("unexpected error for SQLite code {code}: {err:?}").into());
+            }
+        };
+        assert_eq!(
+            source.sqlite_error().map(|error| error.extended_code),
+            Some(code)
+        );
+    }
     Ok(())
 }
 

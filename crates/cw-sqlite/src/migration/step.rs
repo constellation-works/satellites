@@ -9,9 +9,11 @@ use std::fmt;
 /// `ROLLBACK`): its transaction is the migration's. The runner writes the new
 /// `user_version` in it after the step returns, and then commits.
 ///
-/// A step that returns an error fails with [`crate::Error::Migration`]. A step
-/// that returns successfully after that transaction ended, leaving the
-/// connection in autocommit, fails with [`crate::Error::TransactionEnded`],
+/// When a step returns an error, the runner reports [`crate::Error::Locked`]
+/// for SQLite busy or locked errors, [`crate::Error::Corrupt`] for corrupt
+/// or not-a-database errors, and [`crate::Error::Migration`] for other step
+/// errors. A step that returns successfully after its transaction ended,
+/// leaving the connection in autocommit, fails with [`crate::Error::TransactionEnded`],
 /// and the runner neither commits nor writes `user_version`. What SQLite had
 /// already committed stays, whether the step then returns successfully or
 /// with an error: schema and row changes, and a `user_version` the step set
