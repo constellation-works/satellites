@@ -136,6 +136,8 @@ mod preflight;
 mod reader;
 mod snapshot;
 mod stamp;
+#[cfg(test)]
+mod tests;
 mod wal;
 mod writer;
 
