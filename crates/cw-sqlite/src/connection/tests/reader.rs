@@ -1,16 +1,11 @@
 //! Deterministic retry checks for `open_strict` stamp-change detection.
 
-#![expect(
-    clippy::disallowed_types,
-    reason = "strict-read retry fixture opens the main file to advance its mtime between samples"
-)]
-
 use std::cell::Cell;
 use std::time::{Duration, SystemTime};
 
-use super::{open_strict, open_strict_with};
 use crate::connection::deadline::Deadline;
 use crate::connection::file::sidecar;
+use crate::connection::reader::{open_strict, open_strict_with};
 use crate::error::Error;
 
 const EXPECTED_LOOKS: u32 = 3;
@@ -21,6 +16,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// retries and falls back to `WalUnavailable` after exactly three looks.
 /// Runs synchronously with no worker thread so shutdown is trivially bounded
 /// even if an assertion fails.
+#[expect(
+    clippy::disallowed_types,
+    reason = "strict-read retry fixture opens the main file to advance its mtime between samples"
+)]
 #[test]
 fn a_strict_read_of_files_that_keep_changing_falls_back_after_three_looks() -> TestResult {
     let root = tempfile::tempdir()?;

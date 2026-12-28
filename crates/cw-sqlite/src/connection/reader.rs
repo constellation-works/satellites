@@ -1,9 +1,5 @@
 //! Opening a read-only connection.
 
-#[cfg(test)]
-#[path = "tests/reader.rs"]
-mod tests;
-
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use std::ops::Deref;
@@ -154,7 +150,7 @@ pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) 
     open_strict_with(path, migrations, deadline, || {})
 }
 
-fn open_strict_with(
+pub(super) fn open_strict_with(
     path: &Path,
     migrations: &[Step],
     deadline: Deadline,
