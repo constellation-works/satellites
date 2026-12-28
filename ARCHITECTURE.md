@@ -235,7 +235,7 @@ wire/
 - `wire/` — the protocol and the runtime, kept private: the only folder
   that names the SDK or the runtime.
 
-## `cw-redact` — one-shot redaction
+## `cw-redact` — one-shot and streaming redaction
 
 The immutable redactor consumes values supplied by its caller. It may import
 `cw-base` for error kinds. It reads no environment and has no global registry.
@@ -244,7 +244,8 @@ The immutable redactor consumes values supplied by its caller. It may import
 - `rule/` compiles credential shapes and identifies their secret captures.
 - `scan/` matches overlapping forms and combines findings in source coordinates.
 - `render/` validates markers and applies them to text, byte buffers and JSON.
-- `error/` classifies configuration failures without exposing the input.
+- `stream/` keeps overlapping live matches intact across chunks and feeds finalized lines and PEM blocks to the renderer.
+- `error/` classifies configuration and pending-byte failures without exposing the input.
 
 ## `cw-sandbox` — process confinement
 
