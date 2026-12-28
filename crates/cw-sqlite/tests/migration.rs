@@ -325,6 +325,22 @@ fn a_committing_step_fails_its_rows_stay_and_the_runner_records_no_version() -> 
 }
 
 #[test]
+fn checkpoint_truncate_reports_a_pending_step_that_ends_its_transaction() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("store.db");
+    stage(&path, ROLLS_BACK, 1)?;
+    let err = Db::new(&path, ROLLS_BACK)
+        .checkpoint_truncate()
+        .err()
+        .ok_or("a pending step that rolled back its transaction was accepted")?;
+    assert!(
+        matches!(err, Error::TransactionEnded { step: Some(2), .. }),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn what_an_ended_step_leaves_is_what_sqlite_committed() -> TestResult {
     for (steps, left) in [
         (SETS_ITS_VERSION, (2, vec![1, 2])),
