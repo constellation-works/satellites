@@ -412,6 +412,13 @@ fn a_saved_version_newer_than_the_steps_is_refused_on_the_next_open() -> TestRes
         ),
         "{reopened:?}"
     );
+    assert_eq!(
+        reopened.to_string(),
+        format!(
+            "{} has saved schema version 3, but this build supports up to 2; if the database was migrated by a newer build, upgrade this tool; otherwise check how the saved version was set",
+            path.display()
+        )
+    );
     Ok(())
 }
 

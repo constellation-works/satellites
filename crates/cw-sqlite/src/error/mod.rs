@@ -108,13 +108,15 @@ pub enum Error {
         /// Each line `quick_check` reported.
         problems: Vec<String>,
     },
-    /// The database was migrated by a newer build than this one. It is
-    /// refused for reads and writes, and left as it is. From
+    /// The database's saved `user_version` is past the number of migration
+    /// steps this build supports. A newer build may have migrated it, or a
+    /// migration in this build may have set and committed that version
+    /// itself. It is refused for reads and writes, and left as it is. From
     /// [`crate::Db::preflight`], `found` is the lowest version any reader
     /// can see.
     #[non_exhaustive]
     #[error(
-        "{} is at schema version {found}, newer than the {supported} this build knows; upgrade this tool",
+        "{} has saved schema version {found}, but this build supports up to {supported}; if the database was migrated by a newer build, upgrade this tool; otherwise check how the saved version was set",
         path.display()
     )]
     Incompatible {
