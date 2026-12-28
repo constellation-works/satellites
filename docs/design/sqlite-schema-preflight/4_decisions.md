@@ -176,7 +176,7 @@ With the `-wal` or `-shm` missing, `Db::read_strict` answered `Error::WalUnavail
 
 ### Decision
 
-The strict read asks the main file alone whether it is a sound database, as the preflight does: through SQLite, read-only, with `immutable=1`. No reader comes out of it, so the first decision on this page stands. Three rules keep the answer true:
+The strict read probes the main file header and schema through SQLite, read-only, with `immutable=1`. It does not inspect every table or index page; `WalUnavailable` does not certify data pages. No reader comes out of the probe, so the first decision on this page stands. Three rules limit when it reports damage:
 
 - With a `-journal` beside the file it is not asked, since the journal may put any page back.
 - With content in the log, only a file that is no database at all counts. A checkpoint that stopped half way leaves a first page that names more pages than the file has, and the log still holds them.
@@ -184,5 +184,5 @@ The strict read asks the main file alone whether it is a sound database, as the 
 
 ### Consequences
 
-- The programs can drop their own look.
-- A damaged file whose log has content is still `Error::WalUnavailable`. An ordinary read tells the rest.
+- Programs can use the probe for damage it detects, but need further checks for other pages.
+- Damage other than not-a-database with a nonempty log is still `Error::WalUnavailable`; later queries may detect other damage.

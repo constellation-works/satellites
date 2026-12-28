@@ -215,9 +215,12 @@ impl Db {
     /// nothing can be rebuilt read-only), it fails with
     /// [`Error::WalUnavailable`], naming the database and the missing files,
     /// before it creates a file or gives a row. With a file missing it looks
-    /// only at whether the main file is a sound database, and answers
-    /// [`Error::Corrupt`] when it is not and nothing beside it could make it
-    /// whole. A later [`Db::read`] or
+    /// at the main file header and schema through an immutable SQLite open.
+    /// It does not inspect every table or index page, so `WalUnavailable`
+    /// does not certify data pages. Damage detected by the probe is
+    /// [`Error::Corrupt`] unless a `-journal` is present (the probe is
+    /// skipped), or the `-wal` is nonempty (only a file identified as not a
+    /// database is corrupt). A later [`Db::read`] or
     /// [`Db::write`] of the same database creates or rebuilds the files, as
     /// it always does, and a strict read then succeeds. The crate's writers
     /// keep both files after the last connection closes
