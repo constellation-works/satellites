@@ -173,9 +173,11 @@ impl Db {
     /// committed pages into the main file and truncate `-wal` to zero bytes so
     /// deleted text no longer sits in older WAL frames.
     ///
-    /// Does not create a missing database. It opens a writer, so it also runs
-    /// the steps the database has not had, and an empty file gets the whole
-    /// schema.
+    /// Does not create a missing database. It opens an existing writer, so it
+    /// runs the steps the database has not had, and an empty file gets the
+    /// whole schema. Its opening checks are those of [`Db::open_writer`], run
+    /// on the existing file only. The checkpoint itself adds no version check,
+    /// and neither does [`Writer::checkpoint_truncate`].
     ///
     /// # Errors
     ///
@@ -329,8 +331,11 @@ impl Db {
     /// not exist yet, or whose file has no bytes, is `Ok`. It returns no
     /// version; a caller that needs the number opens a reader. Go on only
     /// after `Ok`: every error means the store was not shown to be
-    /// compatible. The answer is a moment: it reserves nothing, and the
-    /// writer's own check under the write lock stays the guard.
+    /// compatible. The answer is a moment: it reserves nothing. The guards
+    /// stay the writer's own checks: the opening checks of [`Db::open_writer`],
+    /// then the check under the write lock, which [`Db::write`] makes before
+    /// its callback. An owned [`Writer`]'s caller makes that check itself, as
+    /// the [`Writer`] documentation shows.
     ///
     /// **It cannot write.** It looks at names without opening them; it
     /// opens the main file through SQLite with `immutable=1`, so SQLite opens

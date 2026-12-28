@@ -91,6 +91,10 @@ impl Writer {
     /// file to zero length; it does not overwrite the blocks the file had, which
     /// the file system or the drive may keep.
     ///
+    /// It makes no version check of its own: the version was checked when this
+    /// writer opened. A caller that writes afterwards makes its own check under
+    /// `BEGIN IMMEDIATE`, as [`Writer`] describes.
+    ///
     /// # Errors
     ///
     /// [`Error::Locked`] when another connection (a reader or a writer) blocks

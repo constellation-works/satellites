@@ -21,26 +21,33 @@
 //!   `-wal` and `-shm` files are kept after the last connection closes
 //!   (`SQLITE_FCNTL_PERSIST_WAL`), so a read-only reader finds them. A
 //!   saved version past this build's migration steps is refused (a newer
-//!   build may have migrated it), in three places that are not
-//!   interchangeable. Opening a writer first checks through a reader, before
-//!   the read-write open, so a newer database is refused without a
-//!   read-write connection's WAL recovery; the new read-write connection
-//!   then rechecks the version before the switch to WAL, in case a newer
-//!   build migrated it since that probe. Neither check holds the write
-//!   lock. A check under an immediate transaction follows only where that
-//!   transaction is taken: each pending migration step re-reads the version
-//!   under its own `BEGIN IMMEDIATE`, and [`crate::Db::write`] rechecks
-//!   under its write lock before its callback runs. Where no step is
-//!   pending, opening takes no such transaction and makes no such check,
-//!   and an owned [`Writer`] is checked only while it opens: its caller is
-//!   responsible for later writes, beginning each with `BEGIN IMMEDIATE`
-//!   and comparing `PRAGMA user_version` with [`Writer::version`] under
-//!   that lock, stopping if it differs, as the [`Writer`] documentation
-//!   shows. [`crate::Db::checkpoint_truncate`] likewise gets only the
-//!   opening checks — it opens an existing writer (running any pending
-//!   steps, with their checks) and then checkpoints outside any
-//!   transaction — and [`Writer::checkpoint_truncate`] adds no check of
-//!   its own. The refusal writes no database content and
+//!   build may have migrated it). A writer's opening checks run in this order.
+//!   The version checks in steps 1 to 3 hold no write lock; step 4's runs under one.
+//!   1. **An existing file** is probed through a reader before the read-write
+//!      open, so a newer database is refused without a read-write connection's
+//!      WAL recovery. A `-journal` beside it skips the probe, which cannot read
+//!      through one, and step 2 covers it. A file missing when the call
+//!      inspects it is created empty and gets no probe.
+//!   2. The read-write connection rechecks the version before the switch to
+//!      WAL, for every file, in case a newer build migrated it since the probe.
+//!   3. The migration runner reads the version before it decides whether a step
+//!      is pending, with no transaction, so an open with nothing pending still
+//!      makes this read. It reads again after a checkpoint barrier's busy
+//!      result, before it retries or gives up.
+//!   4. Each pending step runs in its own `BEGIN IMMEDIATE`, which reads the
+//!      version under the write lock: a version past this build's steps is
+//!      refused, and a step another connection has already applied is skipped.
+//!      Where no step is pending, opening takes no such transaction.
+//!
+//!   [`crate::Db::write`] runs those checks, then rechecks under its write lock
+//!   before its callback. An owned [`Writer`] is checked only while it opens:
+//!   its caller is responsible for later writes, beginning each with
+//!   `BEGIN IMMEDIATE` and comparing `PRAGMA user_version` with
+//!   [`Writer::version`] under that lock, stopping if it differs, as the
+//!   [`Writer`] documentation shows. [`crate::Db::checkpoint_truncate`] runs the
+//!   opening checks on an existing file only, then checkpoints outside any
+//!   transaction; it adds no version check of its own, and neither does
+//!   [`Writer::checkpoint_truncate`]. The refusal writes no database content and
 //!   leaves the main file and any existing `-wal` data alone, unless a crash
 //!   left a rollback journal that SQLite first plays back to the store's own
 //!   last commit; though in a writable
