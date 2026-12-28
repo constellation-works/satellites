@@ -104,13 +104,19 @@ fn trusted_path(path: &Path, create: bool, depth: usize) -> Result<bool> {
                 return Err(Error::Symlink { path: entry });
             }
         } else if !meta.is_dir() || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0) {
+            let reason = if meta.is_dir() {
+                format!(
+                    "other users can write to this directory (mode {:04o}). \
+                     Use a private directory or remove shared write access with chmod go-w",
+                    meta.mode() & 0o7777
+                )
+            } else {
+                String::from("not a directory")
+            };
             return Err(Error::io(
                 "trust private root ancestor",
                 entry,
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "expected a stable directory",
-                ),
+                io::Error::new(io::ErrorKind::PermissionDenied, reason),
             ));
         }
     }

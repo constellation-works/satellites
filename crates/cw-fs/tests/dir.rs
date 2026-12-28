@@ -7,6 +7,7 @@
 
 #[cfg(unix)]
 mod unix {
+    use cw_fs::dir::private_root;
     use cw_fs::{Error, inspect_dir, inspect_file, write_atomic};
     use std::fs::{Permissions, set_permissions};
     use std::os::unix::fs::PermissionsExt as _;
@@ -35,6 +36,50 @@ mod unix {
             message.ends_with(&chmod),
             "{message:?} does not end with {chmod:?}"
         );
+        Ok(())
+    }
+
+    fn refusal(ancestor: &Path) -> Result<String, Box<dyn std::error::Error>> {
+        let err = private_root(&ancestor.join("store"), false)
+            .err()
+            .ok_or("unsafe ancestor accepted")?;
+        let Error::Io { path, source, .. } = err else {
+            return Err(format!("unexpected error: {err}").into());
+        };
+        assert_eq!(path, ancestor);
+        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        Ok(source.to_string())
+    }
+
+    #[test]
+    fn private_root_explains_unsafe_ancestors_and_accepts_sticky_directories() -> TestResult {
+        let dir = private_tempdir()?;
+        set_permissions(dir.path(), Permissions::from_mode(0o700))?;
+        let parent = dir.path().canonicalize()?.join("root");
+        let root = parent.join("store");
+        assert_eq!(private_root(&root, true)?, Some(root.clone()));
+
+        for mode in [0o775, 0o707] {
+            set_permissions(&parent, Permissions::from_mode(mode))?;
+            let message = refusal(&parent)?;
+            assert!(message.contains(&format!("{mode:04o}")), "{message}");
+            assert!(message.contains("other users can write"), "{message}");
+            assert!(message.contains("chmod go-w"), "{message}");
+
+            set_permissions(&parent, Permissions::from_mode(mode | 0o1000))?;
+            assert_eq!(private_root(&root, false)?, Some(root.clone()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn private_root_identifies_a_file_in_place_of_a_directory() -> TestResult {
+        let dir = private_tempdir()?;
+        set_permissions(dir.path(), Permissions::from_mode(0o700))?;
+        let file = dir.path().canonicalize()?.join("root/file");
+        write_atomic(&file, b"data")?;
+        let message = refusal(&file)?;
+        assert!(message.contains("not a directory"), "{message}");
         Ok(())
     }
 
