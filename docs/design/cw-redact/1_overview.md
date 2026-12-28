@@ -2,18 +2,18 @@
 title: cw-redact — Overview
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-20
-status: Draft
+updated_date: 2026-12-28
+status: Accepted
 feature: cw-redact
 doc_role: overview
-stage: designing
-next: The operator reads this draft and answers the five open decisions; stage 0, the baseline measurement, is measured in references/benchmark.md.
+stage: building
+next: Build the stage 1 core and prove B1 and B6. Track the pending STD-05 §R14 wording separately.
 summary: A kit crate that masks secrets in text before it is stored or shown - the one redactor Orbit, scribe and canon each wrote separately - built on Orbit's engine, with detection measured against the leading open secret scanners on a public labelled corpus.
 ---
 
 # cw-redact — Overview
 
-This is a draft. Nothing in it is approved and no crate exists yet; the stage 0 baseline is measured in [references/benchmark.md](references/benchmark.md). The [design](2_design.md) holds the crate's surface, the detection pipeline, the quality bar and the stages; the [decisions](4_decisions.md) hold the choices, five of them open for the operator.
+The operator approved the [design](2_design.md) and [decisions](4_decisions.md) on 2026-12-28. The [stage 0 benchmark](references/benchmark.md) measures the starting point. Stages 1–3 follow in order. Approval of the design leaves the exact wording of STD-05 §R14 pending.
 
 Facts about the three existing redactors were read on 2026-12-19 from each repository's `agent-main`: orbit at `bfd9364f64`, scribe at `7b528fd1e0`, canon at `5b9291cb19`.
 
@@ -48,7 +48,7 @@ They disagree, so each project leaks a different set of secrets and damages a di
 Two things follow.
 
 - **A fix has no way back.** Orbit's rules carry incident fixes that scribe and canon never received: the JSON-string body that stops at an escape, the `sk-` token boundary, the value that survives inside its own JSON encoding. Scribe has the PEM rule Orbit lacks.
-- **None of the three is measured.** Each has tests for the cases its author thought of. None has a recall or precision figure, so none can say how far it is from a current secret scanner. No copy masks a base64 or percent-encoded form of a live value, a JSON Web Token, or any provider token outside the dozen prefixes above.
+- **The measurements differ.** Orbit leads the three on provider-token recall and scribe on overall precision. None meets both [strict thresholds](2_design.md#53-the-bars).
 
 ## 2. Core Concepts
 
@@ -56,7 +56,7 @@ Two things follow.
 - **Live value.** A secret the program actually holds: a credential variable's value, a token it minted, a value it passes to a child. Matched by exact text, in every encoded form the crate knows. This is where a redactor can reach complete recall, and a scanner cannot.
 - **Shape.** A credential recognised by its form alone: a provider prefix, a header, a key block. A shape is a rule; a rule is data.
 - **Finding.** One detected span over the original text: where, which rule or value, never the secret itself. Every detector produces findings; overlapping findings merge; the text is rendered once.
-- **Profile.** Which shape rules run. `strict` holds only rules precise enough for prose (§R14); `wide` adds the generic rules for captured process output.
+- **Profile.** The `strict` profile selects shape rules for prose. The decision on a broader `wide` profile waits until after stage 3.
 - **Marker.** What a finding is rendered as. The caller chooses; the crate ships one default.
 - **Corpus gate.** The measurement that says how good detection is: a public labelled corpus, the three projects' own cases, and a clean corpus where nothing may be masked.
 
@@ -88,7 +88,7 @@ Non-goals:
 | What "near state of the art" means, and how it is measured | [design, section 5](2_design.md#5-the-quality-bar) |
 | The stages | [design, section 6](2_design.md#6-the-stages) |
 | What the crate cannot do | [design, section 8](2_design.md#8-limits) |
-| The choices, and the five that are open | [decisions](4_decisions.md) |
+| The approved choices and their consequences | [decisions](4_decisions.md) |
 
 ## 5. Who takes it
 
