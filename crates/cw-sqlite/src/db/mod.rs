@@ -73,8 +73,11 @@ impl Db {
     /// returns successfully, the call checks whether SQLite reports the
     /// connection in autocommit mode. If so, it fails with
     /// [`Error::TransactionEnded`]; a replacement transaction still open at
-    /// that check is not detected. The call commits nothing after that error,
-    /// but what SQLite had already committed stays.
+    /// that check is not detected, so that error is bypassed and the call
+    /// commits the replacement on the normal path. That commit can itself
+    /// fail in SQLite, and the failure is returned instead (see
+    /// [`Error::TransactionEnded`]). The call commits nothing after a
+    /// `TransactionEnded` error, but what SQLite had already committed stays.
     ///
     /// # Errors
     ///
@@ -146,7 +149,10 @@ impl Db {
     /// and [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
     /// means a step returned successfully while SQLite reported autocommit
     /// mode at the post-return check. A replacement transaction still open at
-    /// that check is not detected; any changes SQLite already committed stay.
+    /// that check is not detected, so that error is bypassed; the step's
+    /// commit on the normal path can itself fail in SQLite and be returned
+    /// instead, as [`Error::Locked`], [`Error::Corrupt`] or [`Error::Sqlite`].
+    /// When the error is returned, any changes SQLite already committed stay.
     ///
     /// Opening the main database read-only yields [`Error::ReadOnly`]. Opening
     /// can also fail with [`Error::Locked`] when another connection
@@ -191,7 +197,10 @@ impl Db {
     /// ended the original transaction and left a replacement still open at
     /// that time also avoids it; a step that opens a replacement and then
     /// closes it before returning leaves the connection in autocommit and
-    /// still yields [`Error::TransactionEnded`].
+    /// still yields [`Error::TransactionEnded`]. Avoiding that error
+    /// leaves the step to the normal commit, which can itself fail in
+    /// SQLite and be returned as [`Error::Locked`], [`Error::Corrupt`] or
+    /// [`Error::Sqlite`].
     ///
     /// Opening the writer can also fail with [`Error::ReadOnly`] when the
     /// existing database cannot be written. The call can fail with

@@ -95,9 +95,12 @@ Three name a condition the crate found itself, so no SQLite error is behind them
 this process may not write where the call needs to; `RollbackJournal`, another tool's `-journal` beside
 the database (both `Kind::Refused`); and `TransactionEnded`, a callback or step that returned
 successfully while SQLite reported the connection in autocommit mode, so no transaction was open
-at the check (`Kind::Internal`). A replacement transaction still open at that check is not detected.
-It does not say what became of the changes: what SQLite had already committed stays. Read the
-database to find out.
+at the check (`Kind::Internal`). A replacement transaction still open at that check is not detected,
+so this error is bypassed; the later commit on the normal path, for a `Db::write` callback or a
+migration step alike, can itself fail in SQLite and be returned instead as `Locked`, `Corrupt` or
+`Sqlite` (for example, a deferred foreign-key violation accepted while the replacement was open and
+rejected at `COMMIT`). When this error is returned, it does not say what became of the changes:
+what SQLite had already committed stays. Read the database to find out.
 `Locked` names no holder: SQLite's locks record no owner, and recording one would be a write
 by every connection, readers included.
 `Error::sqlite(action, path, e)` classifies a project's own statement failures the same way.

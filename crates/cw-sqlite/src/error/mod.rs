@@ -211,12 +211,20 @@ pub enum Error {
     /// The transaction is the crate's to manage. Finding the connection
     /// outside any transaction, the crate did not commit the write or migration
     /// step, and did not write the step's `user_version`. A replacement
-    /// transaction still open at that check is not detected, so no error is
-    /// returned: the call commits it.
+    /// transaction still open at that check is not detected, so this error is
+    /// bypassed. Bypassing it does not say that the later commit succeeds:
+    /// the call commits that replacement on the normal commit path, for a
+    /// [`crate::Db::write`] callback and for a migration step alike, and that
+    /// commit can itself fail in SQLite, and the failure is returned instead,
+    /// classified as [`Error::Locked`], [`Error::Corrupt`] or
+    /// [`Error::Sqlite`]. For example, SQLite can accept a row that violates
+    /// a deferred foreign key while the replacement transaction is open and
+    /// reject its `COMMIT`.
     ///
-    /// This does not say what became of the changes. What SQLite had already
-    /// committed stays, including a `user_version` the step set itself; what
-    /// was rolled back is gone. Read the database to find out.
+    /// When this error is returned, it does not say what became of the
+    /// changes. What SQLite had already committed stays, including a
+    /// `user_version` the step set itself; what was rolled back is gone.
+    /// Read the database to find out.
     #[non_exhaustive]
     #[error(
         "{} on {} returned successfully after its transaction ended",
