@@ -1,0 +1,202 @@
+//! Mask live values and credential shapes without reading host state.
+//!
+//! Public names and labels must never contain confidential information.
+//! See the crate README for the scope of the marker checks.
+
+mod error;
+mod render;
+mod rule;
+mod scan;
+mod value;
+
+use std::fmt;
+use std::sync::Arc;
+
+pub use error::Error;
+#[cfg(feature = "json")]
+pub use render::Keys;
+pub use render::Marker;
+pub use rule::{Group, Profile, Rule};
+pub use scan::Finding;
+pub use value::{Eligibility, secret_name};
+
+/// Accumulates registrations locally. No registration reads the environment.
+#[derive(Default)]
+pub struct Builder {
+    pairs: Vec<(String, String)>,
+    extra: Vec<Rule>,
+    marker: Marker,
+    ssh: bool,
+}
+
+impl Builder {
+    /// Compile all rules and forms and validate samples of each marker.
+    pub fn build(self) -> Result<Redactor, Error> {
+        let mut values = value::Values::default();
+        for (name, raw) in self.pairs {
+            values.add(&name, &raw)?;
+        }
+        Redactor::new(
+            values,
+            Arc::new(rule::Rules::compile(self.extra, self.ssh)?),
+            self.marker,
+        )
+    }
+
+    /// Enable the optional group for this instance.
+    pub fn group(mut self, group: Group) -> Self {
+        match group {
+            Group::SshIdentifier => self.ssh = true,
+        }
+        self
+    }
+
+    /// Select a pure marker callback.
+    pub fn marker(mut self, marker: Marker) -> Self {
+        self.marker = marker;
+        self
+    }
+
+    /// Check eligibility after trimming, then register the original spelling.
+    pub fn named_values<N: AsRef<str>, V: AsRef<str>>(
+        mut self,
+        pairs: impl IntoIterator<Item = (N, V)>,
+        eligibility: Eligibility,
+    ) -> Self {
+        for (name, raw) in pairs {
+            let trimmed = raw.as_ref().trim();
+            if eligibility.accepts(trimmed) {
+                self = self.value(name.as_ref(), raw.as_ref());
+            }
+        }
+        self
+    }
+
+    /// Select the strict rule set.
+    pub fn profile(self, profile: Profile) -> Self {
+        match profile {
+            Profile::Strict => self,
+        }
+    }
+
+    /// Add a project-specific rule. Duplicate identifiers are refused.
+    pub fn rule(mut self, rule: Rule) -> Self {
+        self.extra.push(rule);
+        self
+    }
+
+    /// Register a nonempty secret exactly, regardless of eligibility.
+    pub fn value(mut self, name: &str, value: &str) -> Self {
+        self.pairs.push((name.to_owned(), value.to_owned()));
+        self
+    }
+}
+
+/// An immutable, cheaply cloned set of compiled detectors.
+#[derive(Clone)]
+pub struct Redactor {
+    matcher: Arc<scan::Matcher>,
+    rules: Arc<rule::Rules>,
+    marker: Marker,
+}
+
+impl Redactor {
+    fn new(values: value::Values, rules: Arc<rule::Rules>, marker: Marker) -> Result<Self, Error> {
+        let built = Self {
+            matcher: Arc::new(scan::Matcher::new(values, &rules)?),
+            rules,
+            marker,
+        };
+        built.check_markers()?;
+        Ok(built)
+    }
+
+    /// Begin a fresh strict configuration.
+    pub fn builder() -> Builder {
+        Builder::default()
+    }
+
+    /// Add explicit values to a new instance, sharing the compiled rule set.
+    pub fn with_values<N: AsRef<str>, V: AsRef<str>>(
+        &self,
+        pairs: impl IntoIterator<Item = (N, V)>,
+    ) -> Result<Self, Error> {
+        let mut values = self.matcher.values.clone();
+        for (name, raw) in pairs {
+            values.add(name.as_ref(), raw.as_ref())?;
+        }
+        Self::new(values, Arc::clone(&self.rules), self.marker.clone())
+    }
+
+    /// Preserve invalid bytes and redact every contiguous valid UTF-8 region.
+    pub fn bytes(&self, input: &[u8]) -> Vec<u8> {
+        let mut output = Vec::new();
+        for chunk in input.utf8_chunks() {
+            output.extend_from_slice(self.text(chunk.valid()).as_bytes());
+            output.extend_from_slice(chunk.invalid());
+        }
+        output
+    }
+
+    /// Whether the input is a whole high-confidence credential.
+    pub fn is_credential(&self, text: &str) -> bool {
+        self.rules.credential(text)
+    }
+
+    /// Longest compiled pattern in bytes. Returns zero without live values.
+    pub fn max_live_value_len(&self) -> usize {
+        self.matcher.longest()
+    }
+
+    /// Find merged spans in original byte coordinates without copying secret text.
+    pub fn scan(&self, input: &str) -> Vec<Finding> {
+        let (mut hits, active) = self.matcher.find(input);
+        let live = hits.len();
+        self.rules.find(input, &active, &mut hits);
+        if live > 0 {
+            // A delimiter of equal byte width preserves source offsets while
+            // exposing a token immediately following a known secret.
+            let mut masked = input.to_owned();
+            for hit in &hits[..live] {
+                masked.replace_range(hit.span.clone(), &"\0".repeat(hit.span.len()));
+            }
+            let mut extra = Vec::new();
+            self.rules.find(&masked, &active, &mut extra);
+            for index in 0..live {
+                let offset = hits[index].span.end;
+                self.rules.exposed(input, offset, &active, &mut hits);
+            }
+            // Original context must never extend past a delimiter hidden
+            // by an overlapping registration. Only take fresh boundaries
+            // from the placeholder pass. Anchored rechecks use original bytes.
+            for hit in extra {
+                let prior = hits[..live].partition_point(|entry| entry.span.end <= hit.span.start);
+                if prior == live || hits[prior].span.start >= hit.span.end {
+                    hits.push(hit);
+                }
+            }
+        }
+        scan::merge(hits)
+    }
+
+    /// Render one marker per merged span.
+    pub fn text(&self, input: &str) -> String {
+        let mut output = String::with_capacity(input.len());
+        let mut cursor = 0;
+        for hit in self.scan(input) {
+            output.push_str(&input[cursor..hit.span.start]);
+            output.push_str(&self.marker.render(&hit.label, hit.span.len()));
+            cursor = hit.span.end;
+        }
+        output.push_str(&input[cursor..]);
+        output
+    }
+}
+
+impl fmt::Debug for Redactor {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Redactor")
+            .field("form_count", &self.matcher.values.forms.len())
+            .finish_non_exhaustive()
+    }
+}

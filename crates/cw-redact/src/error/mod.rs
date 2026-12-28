@@ -1,0 +1,28 @@
+//! Failures carry no pattern, candidate value or rendered marker.
+
+/// A refused redactor configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// An explicit value was empty.
+    #[error("a live value must be nonempty")]
+    EmptyValue,
+    /// A rule identifier was registered twice.
+    #[error("rule identifiers must be unique")]
+    DuplicateRule,
+    /// A rule pattern or capture number was invalid.
+    #[error("invalid rule or secret capture")]
+    InvalidRule,
+    /// The matcher could not be constructed.
+    #[error("unable to compile the live values")]
+    Matcher,
+    /// A sampled marker failed the context or repeat-render check.
+    #[error("unsafe redaction marker")]
+    Marker,
+}
+
+impl Error {
+    /// Classify the failure without printing its input.
+    pub fn kind(&self) -> cw_base::Kind {
+        cw_base::Kind::Refused
+    }
+}

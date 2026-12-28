@@ -1,0 +1,19 @@
+# cw-redact
+
+One-shot redaction under development. Supply values from the caller, using
+public labels only. Do not persist secrets as labels, keys or error details.
+The [example](examples/mask.rs) uses a synthetic value.
+
+The default profile detects credential shapes. Explicit values bypass the
+length and ordinary-word filters. Eligibility is checked after trimming. Matching uses
+the original value and its encoded forms anywhere in the text. The JSON feature preserves field names and non-string
+values. Byte input preserves invalid UTF-8. Masking individual chunks cannot
+protect values split across chunks.
+
+A marker callback sees a public label and the byte length. It must be
+deterministic and safe in every surrounding and return the same marker at
+its own rendered length. The builder checks samples, including common
+credential contexts. It cannot prove these properties for every input.
+
+See the [compatibility cases](compatibility.md) for caller responsibilities
+and differences between projects. This crate is under review and unpublished.

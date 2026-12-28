@@ -29,6 +29,7 @@ cw-sqlite: cw-base cw-fs
 cw-app: cw-base cw-fs
 cw-cli: cw-base cw-app
 cw-mcp: cw-base cw-app
+cw-redact: cw-base
 cw-sandbox: cw-base cw-fs cw-supervise
 '
 

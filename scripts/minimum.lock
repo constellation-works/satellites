@@ -234,6 +234,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-redact"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "cw-base",
+ "proptest",
+ "regex",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "cw-sandbox"
 version = "0.2.1"
 dependencies = [
@@ -633,6 +645,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "minimum"
 version = "0.0.0"
 dependencies = [
+ "aho-corasick",
  "clap",
  "clap_complete",
  "futures-util",

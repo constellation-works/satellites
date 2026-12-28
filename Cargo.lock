@@ -204,6 +204,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-redact"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "cw-base",
+ "proptest",
+ "regex",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "cw-sandbox"
 version = "0.2.1"
 dependencies = [
