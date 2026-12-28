@@ -7,7 +7,7 @@ status: Accepted
 feature: cw-redact
 doc_role: overview
 stage: building
-next: Build the stage 1 core and prove B1 and B6. Verify STD-05 v5 adoption before claiming §R14 compliance.
+next: Build the stage 1 core and prove B1 and B6. Retire the §R14 identifier waiver on the STD-05 v5 sync and review the ordinary-word waiver at stage 3.
 summary: A kit crate that masks secrets in text before it is stored or shown - the one redactor Orbit, scribe and canon each wrote separately - built on Orbit's engine, with detection measured against the leading open secret scanners on a public labelled corpus.
 ---
 

@@ -22,6 +22,18 @@ decision = "docs/design/process-sandbox/4_decisions.md"
 kind = "waiver"
 scope = "cw-sandbox Seatbelt probe classifying /usr/bin/sandbox-exec exit 71 with sandbox_apply in stderr as Probe::Refused"
 
+[[adopt.deviation]]
+rule = "STD-05@3 §R14"
+decision = "docs/design/cw-redact/4_decisions.md"
+kind = "waiver"
+scope = "cw-redact matching eligible live values inside ordinary identifiers until the STD-05 v5 sync"
+
+[[adopt.deviation]]
+rule = "STD-05@3 §R14"
+decision = "docs/design/cw-redact/4_decisions.md"
+kind = "waiver"
+scope = "cw-redact masking unlisted ordinary words that pass named-value eligibility, to be reviewed with the stage 3 measurements"
+
 [[adopt.declined]]
 standard = "STD-01"
 version = 6

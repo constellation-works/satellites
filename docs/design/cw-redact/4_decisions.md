@@ -11,7 +11,7 @@ summary: Approved decisions on detection quality, provider rules, live values, p
 
 # cw-redact — Decisions
 
-The operator approved the design and settled the five outstanding decisions on 2026-12-28. The design approval does not itself approve the wording of STD-05 §R14.
+The operator approved the design and settled the five outstanding decisions on 2026-12-28. The operator separately approved the upstream STD-05 §R14 amendment and the two local deviations below.
 
 ## The crate improves on Orbit's engine; it is not a port
 
@@ -103,18 +103,19 @@ A named value matches anywhere in the text, filtered by eligibility: a floor of 
 
 The alternative was canon's whole-token rule. It does not mask a value where canon's predicate glues it: a value glued to a word character (alphanumeric or `_`) on a side where its own touching character is also a word character stays unmasked, as in `prefix<value>`. That preservation covers only the predicate, not every identifier continuation: a combining mark (U+0301) directly before the value continues a Rust identifier but is not a word character, so canon masks there. A delimited value is still masked, as in `https://host/?t=<value>&x=1`, where `=` and `&` break the glue on both sides. Matching anywhere masks all of these cases.
 
-**Interaction with STD-05@3 §R14.** Eligibility filters candidate values globally and does **not** inspect the surrounding text at a match site:
+### Two deviations from STD-05@3 §R14
 
-- *Ordinary-word clause:* addressed as a best-effort global filter (`min_chars`, the 25-word union, and `< 12` ASCII digits). An unlisted ordinary word held in a secret-named variable can still pass eligibility and be masked.
-- *Ordinary-identifier clause:* **not satisfied by eligibility for named values.** When an eligible named value occurs as a substring inside an ordinary identifier (`prefix<value>`, `my_<value>_id`), matching anywhere masks part of that identifier. Shape rules satisfy this clause through anchoring and whole-token checks; named live values do not.
+The operator approved these two exceptions on 2026-12-28. Both apply only to `cw-redact` and are listed in [canon.toml](../../../canon.toml). Credential-shape rules still have to respect identifier boundaries.
 
-Keep substring matching for eligible live values. The exact amendment requires separate operator approval. [STD-05 v5 §R14](https://github.com/constellation-works/constellation-hub/commit/eff7c8b55af01617f1c460001053064ebcb80030) now distinguishes live values from credential shapes upstream. The ordinary-word safeguard remains. Verify approval of that text and adoption here before treating the clause as met. This decision grants no deviation.
+**Ordinary identifiers.** Mask an eligible live value even inside an identifier such as `my_<value>_id`. Requiring a boundary could expose a secret concatenated with other text. This exception ends when this repository syncs [STD-05 v5](https://github.com/constellation-works/constellation-hub/commit/eff7c8b55af01617f1c460001053064ebcb80030), which distinguishes live values from credential shapes. Remove the identifier waiver in that sync. The repository still adopts v3.
+
+**Ordinary words.** A secret-named variable may contain an ordinary word that passes the character and digit checks and falls outside the 25 excluded words. Mask it wherever it occurs. A leak is worse than losing an ordinary word in the output. The fixed list cannot guarantee that every ordinary word survives. This exception remains necessary under v5. Review it with the stage 3 measurements, including the clean-corpus damage results, and record whether to retain, narrow or retire it. The exception leaves the quality thresholds unchanged.
 
 ### Consequences
 
 - Canon's behaviour changes: a value glued to a word is now masked. Scribe and canon also gain trimming and `< 12`-digit exclusion, and scribe gains the 25-word union (10 of canon's words are 8+ characters).
 - Orbit's behaviour changes at stage 5: passing `min_chars = 4` switches from UTF-8 bytes to characters (rejecting trimmed 1–3-character values of ≥ 4 UTF-8 bytes unless registered explicitly) and adopts the 25-word union (sparing canon's 14 words).
-- Reviewers must keep the outstanding STD-05@3 §R14 clause visible in stage 1 and in adoption reviews.
+- Reviewers check both exceptions against their scopes during stage 1 and each adoption review.
 - A value shorter than the floor, on the 25-word list, or a run of fewer than 12 ASCII digits is not masked by name. It is still masked when the caller passes it explicitly.
 
 ## The wide profile waits until after stage 3
