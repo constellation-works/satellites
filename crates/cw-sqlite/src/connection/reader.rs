@@ -92,8 +92,10 @@ enum Open {
 
 /// What a look at the main file alone showed.
 enum MainFile {
-    /// It is no database, or a damaged one, and nothing beside it could make
-    /// it whole: this error says so.
+    /// The header and schema probe ([`main_file_damage`]) found the file
+    /// corrupt, and nothing beside it could make it whole: this error says so.
+    /// Only the header and schema are read, and with a nonempty `-wal` only a
+    /// file that is no database at all counts.
     Damaged(Error),
     /// Nothing that shows it to be damaged.
     NoneSeen,
@@ -141,9 +143,12 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 /// so SQLite creates and rebuilds nothing; a missing `-wal` it would create
 /// in a directory this process can write, so both files are looked for first,
 /// by name, and with one missing no reader is opened. A database whose files
-/// are gone cannot be trusted by its main file alone, as a writer may exist;
-/// that file is only asked whether it is a sound database
-/// ([`main_file_damage`]), and [`Error::Corrupt`] is the answer when it is not.
+/// are gone cannot be trusted by its main file alone, as a writer may exist.
+/// That file is only probed for its header and schema, through SQLite with
+/// `immutable=1` ([`main_file_damage`]); the probe opens no reader and returns
+/// no row. [`Error::Corrupt`] is the answer when it finds the file corrupt, a
+/// `-journal` suppresses the probe, and with a nonempty `-wal` only a file that
+/// is no database at all is corrupt.
 /// If the last other connection closes and removes the files between that look
 /// and SQLite's open, SQLite may create them as an ordinary read does.
 pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
