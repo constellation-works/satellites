@@ -9,13 +9,15 @@ use super::group::summary;
 pub const SUMMARY_LIMIT: usize = 70;
 
 /// What is wrong with the summaries of `cmd`'s subcommands, at every depth:
-/// one line for each whose summary (the first line of its `about`) is empty or
-/// longer than `limit` characters, with its path, its length and its summary.
+/// one line for each whose summary (the first line of its `about`) is blank
+/// (empty or only whitespace) or longer than `limit` characters, with its path,
+/// its length and its summary. `cmd` itself is not checked.
 ///
 /// A subcommand named `help` is skipped, whoever declared it: the check
 /// knows a command by its name only, so it cannot tell clap's generated
 /// `help` from one the program declared itself. A program that declares its
-/// own `help` (with clap's disabled) checks that summary itself.
+/// own `help` (with clap's disabled) checks that summary itself. The
+/// subcommands under a `help` are still checked.
 ///
 /// A program's test calls it on its assembled parser:
 ///

@@ -72,6 +72,20 @@ fn the_check_names_a_summary_that_is_empty_or_over_the_limit() {
 }
 
 #[test]
+fn the_summary_check_leaves_the_root_and_names_a_blank_first_line() {
+    let long = "x".repeat(SUMMARY_LIMIT + 1);
+    let cli = Command::new("notes")
+        .about(long)
+        .subcommand(Command::new("add").about("   \nAdd a note"));
+    // The root is over the limit and unreported; `add` has text only below its
+    // blank first line.
+    assert_eq!(
+        summary_faults(&cli, SUMMARY_LIMIT),
+        vec![String::from("`notes add` (3): \"   \"")]
+    );
+}
+
+#[test]
 fn a_declared_help_command_is_skipped_but_its_children_are_checked() {
     let long = "x".repeat(SUMMARY_LIMIT + 1);
     let cli = Command::new("notes")
