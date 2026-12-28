@@ -157,7 +157,7 @@ A read-only command is not preflighted. It appends nothing.
 
 **When the caller fails closed.** Always, on any error from the preflight. An unsettled result is a refusal, never a reason to try the write and see.
 
-**The gap this leaves, and the choice.** The preflight ends before the started line is appended, and nothing is held between them. A newer build can migrate the store in that interval. Then the started line is appended, the writer's own check under the write lock refuses the command, and the outcome line records the refusal: two lines, in the kit's audit format, in the log of a store that became newer in between. The store itself is not written.
+**The gap this leaves, and the choice.** The preflight ends before the started line is appended, and nothing is held between them. A newer build can migrate the store in that interval. Then the started line is appended. If the migration was committed before the command's writer opens, the writer's opening checks can refuse the command before it takes the write lock: an existing file is probed through a reader before the read-write open, the new connection rechecks the version before the switch to WAL, and the migration runner reads it again before deciding whether a step is pending. If the newer version becomes visible only after the writer has opened, `Db::write`'s check under its write lock refuses the command instead. Either way the outcome line records the refusal: two lines, in the kit's audit format, in the log of a store that became newer in between. The store itself is not written.
 
 There were two contracts to choose from, and the operator chose the first on 2026-11-30:
 
