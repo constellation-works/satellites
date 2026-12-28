@@ -23,10 +23,12 @@
   - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step
     returned successfully after its transaction ended. It was `Error::Sqlite` or `Error::Migration`
     with `SQLITE_MISUSE`.
-- `Db::read_strict` answers `Error::Corrupt` where it answered `Error::WalUnavailable` when the
-  `-wal` or `-shm` is missing and the main file is no database or a damaged one, as every other read
-  does. A main file that only the log or a `-journal` beside it could complete stays
-  `Error::WalUnavailable`. It still creates and changes no file.
+- With `-wal` or `-shm` missing, `Db::read_strict` can now answer `Error::Corrupt` for a file
+  that is not a database or has damage visible to its SQLite header/schema probe. It does not
+  inspect every table or index page: `WalUnavailable` does not certify data pages. A `-journal`
+  suppresses the probe; with a nonempty `-wal`, only a file SQLite identifies as not a database
+  is reported corrupt. It still creates and changes no file, subject to the
+  [sidecar-disappearance race and same-process shared-index limits](README.md#what-it-fixes).
 
 ## 0.2.1
 

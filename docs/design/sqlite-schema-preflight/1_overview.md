@@ -22,7 +22,7 @@ Seen on 2026-11-29 in a program built on the kit:
 | Observed | Cause in the kit |
 | --- | --- |
 | A mutating command aimed at a store a newer build had migrated was refused, and still left two lines in the store's audit log | `cw-app` appends the started line before the command runs. The schema version is first checked when the command opens its writer, after that line |
-| The repair called `Db::read_strict` before the started line. It then refused every write to a valid store whose `-wal` and `-shm` were missing | `read_strict` refuses a missing `-wal` or `-shm` without reading a page, because the main file alone may lack committed pages |
+| The repair called `Db::read_strict` before the started line. It then refused every write to a valid store whose `-wal` and `-shm` were missing | `read_strict` refuses to return rows when `-wal` or `-shm` is missing, because the main file alone may lack committed pages. It may read diagnostic header and schema pages first |
 | The crate's other read, `Db::read`, answers that store, and creates the missing files beside a store the command is about to refuse | In a directory the process can write, SQLite creates a missing `-wal` and `-shm` when a reader opens |
 
 A store loses both files when a connection that does not keep them closes last, as the `sqlite3` shell does, and when only the main file is copied or restored. The crate's own writers keep them.

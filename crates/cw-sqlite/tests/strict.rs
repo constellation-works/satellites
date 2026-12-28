@@ -334,6 +334,47 @@ fn a_strict_read_says_that_a_damaged_file_is_damaged_when_its_log_is_gone() -> T
 }
 
 #[test]
+fn missing_sidecar_probe_does_not_certify_table_pages() -> TestResult {
+    let [_, _, whole] = grown_store()?;
+    let root = tempfile::tempdir()?;
+    let db = store_of(root.path(), &[("", &whole)])?;
+    let reader = db.read()?;
+    let page: u32 = reader.query_row(
+        "SELECT rootpage FROM sqlite_schema WHERE name = 't'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(page > 1);
+    drop(reader);
+
+    // The schema b-tree lives on page one, after the database header.
+    let mut schema_damage = whole.clone();
+    schema_damage[100] = 0;
+    let answer = strict_answer(&[("", &schema_damage)])?;
+    assert!(matches!(answer, Some(Error::Corrupt { .. })), "{answer:?}");
+
+    // Only the table root page is damaged; the schema remains readable.
+    let mut table_damage = whole;
+    table_damage[usize::try_from(page - 1)? * PAGE] = 0;
+    let root = tempfile::tempdir()?;
+    let db = store_of(root.path(), &[("", &table_damage)])?;
+    let before = snapshot(root.path())?;
+    let answer = db.read_strict().err();
+    assert!(
+        matches!(answer, Some(Error::WalUnavailable { .. })),
+        "{answer:?}"
+    );
+    assert_eq!(snapshot(root.path())?, before);
+    let reader = db.read()?;
+    let error = reader.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0));
+    assert_eq!(
+        error.unwrap_err().sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_strict_read_never_calls_a_store_corrupt_that_the_files_beside_it_complete() -> TestResult {
     let [before, log, after] = grown_store()?;
     // A process that died while a checkpoint copied the pages, one by one.

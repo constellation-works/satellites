@@ -216,9 +216,9 @@ fn open_strict_resolved(
     refuse_if_empty(path, reader)
 }
 
-/// Whether the main file at `real`, the resolved `path`, is damaged, seen
-/// through SQLite with `immutable=1`: that file alone is opened, read-only and
-/// with no lock, and nothing is created.
+/// Probe the header and schema of the main file at `real`, the resolved `path`,
+/// through SQLite with `immutable=1`: that file alone is opened read-only,
+/// with no lock, and nothing is created. Other pages are not all inspected.
 ///
 /// A crash can leave a main file that is whole only together with the file
 /// beside it, and that is no damage. With a `-journal` there the main file is
@@ -296,8 +296,9 @@ fn holds_nothing(conn: &Connection) -> rusqlite::Result<bool> {
 ///   (`readonly_shm=1`) instead, and SQLite may still create a missing
 ///   `-wal`, owner-only. The main file is never trusted alone.
 /// - **Strict** ([`open_strict`]): the index is opened read-only whatever the
-///   directory, and a missing `-wal` or `-shm` is refused before SQLite
-///   opens anything, since SQLite would create it in a writable directory.
+///   directory. A missing `-wal` or `-shm` is refused without opening a
+///   reader, since SQLite would create it in a writable directory; a separate
+///   immutable diagnostic open may probe the main file.
 /// - **Not writable:** the reader writes nothing there. The index is
 ///   opened read-only; when SQLite cannot read the WAL that way (the `-shm`
 ///   or the `-wal` is missing), no writer can exist, so the main file is a

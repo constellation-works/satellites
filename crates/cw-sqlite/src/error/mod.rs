@@ -34,16 +34,20 @@ pub enum Error {
         path: PathBuf,
     },
     /// A strict read ([`crate::Db::read_strict`]) was refused: the database's
-    /// write-ahead log files are missing or need recovery, and a strict read
-    /// creates and changes no file.
+    /// write-ahead log files are missing or need recovery. See
+    /// [`crate::Db::read_strict`] for the limits on its no-file-change promise.
     ///
     /// `missing` lists the `-wal` and `-shm` files that do not exist, and is
     /// empty when both exist but SQLite could not use them as they are, the
     /// `-shm` needing recovery or a file unreadable (`source` is then
     /// SQLite's error). Nothing was
     /// created, and no row was given: the main file alone may lack committed
-    /// pages, so it is not read in place of the log. A main file that is no
-    /// database, or a damaged one, is [`Error::Corrupt`] instead. An ordinary
+    /// pages, so it is not read in place of the log. With a missing sidecar,
+    /// a diagnostic SQLite header/schema probe can report [`Error::Corrupt`].
+    /// It does not inspect every table or index page, so this error does not
+    /// certify data pages. A rollback journal suppresses the probe; with a
+    /// nonempty WAL only a file identified as not a database is corrupt.
+    /// An ordinary
     /// [`crate::Db::read`] or [`crate::Db::write`] of the same database
     /// creates or rebuilds the files, after which a strict read can succeed.
     ///
