@@ -16,6 +16,12 @@ pub(crate) struct Edges {
 }
 
 impl Edges {
+    // Partial sextets belong to the match even though the index stores
+    // only the fully determined interior.
+    pub(crate) fn span_len(self, interior: usize) -> usize {
+        interior + usize::from(self.left.is_some()) + usize::from(self.right.is_some())
+    }
+
     pub(crate) fn span(self, input: &[u8], mut span: Range<usize>) -> Option<Range<usize>> {
         let alphabet = if self.url { URL } else { STANDARD };
         let matches = |byte: u8, (mask, required): (u8, u8)| {

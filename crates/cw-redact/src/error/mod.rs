@@ -6,6 +6,9 @@ pub enum Error {
     /// An explicit value was empty.
     #[error("a live value must be nonempty")]
     EmptyValue,
+    /// A live value was registered without a public name.
+    #[error("a live value needs a public name")]
+    EmptyName,
     /// A rule identifier was registered twice.
     #[error("rule identifiers must be unique")]
     DuplicateRule,

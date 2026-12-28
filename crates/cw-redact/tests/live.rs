@@ -20,7 +20,7 @@ fn aliases_and_transitive_overlaps_are_order_independent() {
             builder = builder.value(label, value);
         }
         let filter = builder.build().unwrap();
-        assert_eq!(filter.max_live_value_len(), 8);
+        assert_eq!(filter.max_live_value_len(), 9);
         let hits = filter.scan("éABCDEFGHIJKL!");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].span, 2..14);
@@ -214,18 +214,24 @@ proptest! {
     #[test]
     fn generated_forms_cover_surroundings(
         secret in "demo[-_A-Za-z0-9+/]{5,23}",
-        left in any::<[u8;2]>(), right in any::<[u8;2]>()) {
+        left in any::<[u8;2]>(), right in proptest::collection::vec(any::<u8>(), 0..=2)) {
         let filter=Redactor::builder().value("test",&secret).build().unwrap();
         for prefix in 0..3 {
-            let bytes=[&left[..prefix],secret.as_bytes(),&right].concat();
+            let bytes=[&left[..prefix],secret.as_bytes(),right.as_slice()].concat();
             for url in [false,true] {
                 let input=encoded(&bytes,url);
                 let span=prefix*8/6..((prefix+secret.len())*8).div_ceil(6);
+                prop_assert!(span.len() <= filter.max_live_value_len());
                 let found=filter.scan(&input);
                 prop_assert!(found.iter()
                     .any(|hit|hit.span.start<=span.start && hit.span.end>=span.end));
                 let output=filter.text(&input);
                 prop_assert_eq!(filter.text(&output),output);
+                if right.is_empty() {
+                    let padded = format!("{input}{}", "=".repeat((4 - input.len()%4)%4));
+                    prop_assert!(filter.scan(&padded).iter().any(|hit|
+                        hit.span.start<=span.start && hit.span.end>=span.end));
+                }
             }
         }
     }
@@ -274,4 +280,37 @@ fn a_shared_keyword_keeps_both_the_live_and_shape_roles() {
     let text = format!("sk-{}", "A".repeat(25));
     assert_eq!(filter.text(&text), "[REDACTED:prefix]");
     assert_eq!(filter.scan(&text)[0].span, 0..text.len());
+}
+
+#[test]
+fn longest_live_form_includes_shared_base64_symbols() {
+    for (value, longest) in [("ABC", 5), ("ABCDEF", 9)] {
+        let filter = Redactor::builder().value("sample", value).build().unwrap();
+        for prefix in ["x", "yz"] {
+            let text = encoded(format!("{prefix}{value}!").as_bytes(), false);
+            let start = prefix.len() * 8 / 6;
+            let hits = filter.scan(&text);
+            assert_eq!(hits[0].span, start..start + longest);
+            assert_eq!(filter.max_live_value_len(), longest);
+        }
+    }
+}
+
+#[test]
+fn public_names_are_required_even_with_a_constant_marker() {
+    assert!(
+        Redactor::builder()
+            .value("", "example-value")
+            .marker(Marker::new(|_, _| "***".into()))
+            .build()
+            .is_err()
+    );
+    let filter = Redactor::builder()
+        .value("fixture", "example-value")
+        .rule(Rule::new("example-rule", "custom", "DEMO", 0))
+        .build()
+        .unwrap();
+    let debug = format!("{filter:?}");
+    assert!(debug.contains("fixture") && debug.contains("example-rule"));
+    assert!(!debug.contains("example-value"));
 }

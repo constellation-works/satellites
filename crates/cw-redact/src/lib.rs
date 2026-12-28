@@ -85,7 +85,7 @@ impl Builder {
         self
     }
 
-    /// Register a nonempty secret exactly, regardless of eligibility.
+    /// Register a nonempty secret under a nonempty public name, bypassing eligibility.
     pub fn value(mut self, name: &str, value: &str) -> Self {
         self.pairs.push((name.to_owned(), value.to_owned()));
         self
@@ -143,39 +143,41 @@ impl Redactor {
         self.rules.credential(text)
     }
 
-    /// Longest compiled pattern in bytes. Returns zero without live values.
+    /// Maximum byte span of one live form, including shared base64 symbols.
+    /// Returns zero without live values. Overlapping unions can be longer.
     pub fn max_live_value_len(&self) -> usize {
         self.matcher.longest()
     }
 
     /// Find merged spans in original byte coordinates without copying secret text.
     pub fn scan(&self, input: &str) -> Vec<Finding> {
-        let (mut hits, active) = self.matcher.find(input);
-        let live = hits.len();
-        self.rules.find(input, &active, &mut hits);
-        if live > 0 {
+        let (live, active) = self.matcher.find(input);
+        let mut hits = Vec::new();
+        self.rules.find(input, &active, &live, &mut hits);
+        if !live.is_empty() {
             // A delimiter of equal byte width preserves source offsets while
             // exposing a token immediately following a known secret.
             let mut masked = input.to_owned();
-            for hit in &hits[..live] {
+            for hit in &live {
                 masked.replace_range(hit.span.clone(), &"\0".repeat(hit.span.len()));
             }
             let mut extra = Vec::new();
-            self.rules.find(&masked, &active, &mut extra);
-            for index in 0..live {
-                let offset = hits[index].span.end;
-                self.rules.exposed(input, offset, &active, &mut hits);
+            self.rules.find(&masked, &active, &[], &mut extra);
+            for hit in &live {
+                self.rules
+                    .exposed(input, hit.span.end, &active, &live, &mut hits);
             }
             // Original context must never extend past a delimiter hidden
             // by an overlapping registration. Only take fresh boundaries
             // from the placeholder pass. Anchored rechecks use original bytes.
             for hit in extra {
-                let prior = hits[..live].partition_point(|entry| entry.span.end <= hit.span.start);
-                if prior == live || hits[prior].span.start >= hit.span.end {
+                let prior = live.partition_point(|entry| entry.span.end <= hit.span.start);
+                if prior == live.len() || live[prior].span.start >= hit.span.end {
                     hits.push(hit);
                 }
             }
         }
+        hits.extend(live);
         scan::merge(hits)
     }
 
@@ -195,8 +197,16 @@ impl Redactor {
 
 impl fmt::Debug for Redactor {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: std::collections::BTreeSet<_> = self
+            .matcher
+            .values
+            .forms
+            .values()
+            .flat_map(|roles| roles.values())
+            .collect();
         out.debug_struct("Redactor")
-            .field("form_count", &self.matcher.values.forms.len())
+            .field("names", &names)
+            .field("rules", &self.rules.ids().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }

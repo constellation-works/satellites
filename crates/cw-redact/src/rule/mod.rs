@@ -79,11 +79,15 @@ impl Rules {
         Ok(Self {
             entries: rules,
             full_url: Regex::new(
-                r"^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@?#]+:[^@\s/?#]+@[^/\s?#]+(?:[/?#]\S*)?$",
+                r"^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:?#]+:[^/\s?#]+@[^@/\s?#]+(?:[/?#]\S*)?$",
             )
             .map_err(|_| Error::InvalidRule)?,
             identifier: Regex::new(r"[\p{XID_Continue}\p{N}-]").map_err(|_| Error::InvalidRule)?,
         })
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|(rule, _, _)| rule.id.as_str())
     }
 
     pub(crate) fn labels(&self) -> impl Iterator<Item = &str> {
@@ -104,13 +108,19 @@ impl Rules {
         self.entries.iter().map(|(rule, _, _)| rule.keywords)
     }
 
-    pub(crate) fn find(&self, text: &str, active: &[bool], found: &mut Vec<Finding>) {
+    pub(crate) fn find(
+        &self,
+        text: &str,
+        active: &[bool],
+        live: &[Finding],
+        found: &mut Vec<Finding>,
+    ) {
         for ((rule, pattern, _), enabled) in self.entries.iter().zip(active) {
             if !enabled {
                 continue;
             }
             for captures in pattern.captures_iter(text) {
-                self.capture(rule, &captures, text, 0, found);
+                found.extend(self.capture(rule, &captures, text, 0, live));
             }
         }
     }
@@ -122,6 +132,7 @@ impl Rules {
         text: &str,
         offset: usize,
         active: &[bool],
+        live: &[Finding],
         found: &mut Vec<Finding>,
     ) {
         let suffix = &text[offset..];
@@ -133,7 +144,7 @@ impl Rules {
                 continue;
             }
             if let Some(captures) = anchored.captures(suffix) {
-                self.capture(rule, &captures, suffix, offset, found);
+                found.extend(self.capture(rule, &captures, suffix, offset, live));
             }
         }
     }
@@ -144,27 +155,30 @@ impl Rules {
         captures: &regex::Captures<'_>,
         text: &str,
         offset: usize,
-        found: &mut Vec<Finding>,
-    ) {
-        let Some(hit) = captures.get(rule.capture) else {
-            return;
-        };
+        live: &[Finding],
+    ) -> Option<Finding> {
+        let hit = captures.get(rule.capture)?;
         if hit.is_empty() || (rule.context && is_marker(hit.as_str())) {
-            return;
+            return None;
         }
         let glued = |ch: char| self.identifier.is_match(ch.encode_utf8(&mut [0; 4]));
-        if rule.token
-            && (text[..hit.start()].chars().next_back().is_some_and(glued)
-                || text[hit.end()..].chars().next().is_some_and(glued))
-        {
-            return;
+        if rule.token {
+            // A following live span will render as a delimiter. Check the
+            // original token before any internal literals are replaced.
+            let joined = text[hit.end()..].chars().next().is_some_and(glued)
+                && live
+                    .binary_search_by_key(&(offset + hit.end()), |item| item.span.start)
+                    .is_err();
+            if joined || text[..hit.start()].chars().next_back().is_some_and(glued) {
+                return None;
+            }
         }
-        found.push(Finding {
+        Some(Finding {
             span: offset + hit.start()..offset + hit.end(),
             id: rule.id.clone(),
             label: rule.label.clone(),
             live: false,
-        });
+        })
     }
 }
 

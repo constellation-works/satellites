@@ -27,7 +27,14 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
         0,
     ));
     for (id, pattern) in [
-        ("bearer", r"(?i)\bbearer[\t ]+([A-Za-z0-9._+/=-]+)"),
+        (
+            "bearer",
+            r"(?i)\bbearer[\t ]+((?:bearer[\t ]+)*[A-Za-z0-9._+/=-]+)",
+        ),
+        (
+            "authorization",
+            r#"(?i)(?:^|[^\p{L}\p{N}_-])authorization[ \t]*[:=][ \t]*([a-z][a-z0-9.+_-]*[ \t]+[^\s"',;)}\]]+)"#,
+        ),
         (
             "header",
             r"(?im)^[\t ]*(?:authorization|x-api-key|api[_-]?key)[\t ]*:\s*([^\r\n]+)",
@@ -42,7 +49,7 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
         ),
         (
             "url-password",
-            r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@?#]+:([^@\s/?#]+)@",
+            r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s:?#]+:([^/\s?#]+)@",
         ),
     ] {
         rules.push(context(id, pattern));
@@ -118,7 +125,7 @@ fn keywords(id: &str) -> &'static [&'static str] {
         "header" | "ssh-offer" | "ssh-fingerprint" | "ssh-list-comment" => &[":"],
         "query" | "aws-assignment" => &["="],
         "url-password" => &["://"],
-        "double-quoted" | "single-quoted" | "assignment" => &[":", "="],
+        "authorization" | "double-quoted" | "single-quoted" | "assignment" => &[":", "="],
         "ssh-key-comment" => &["-"],
         "ssh-host" => &["."],
         "ssh-auth" | "ssh-connected" => &["Au", "au", "AU", "aU"],

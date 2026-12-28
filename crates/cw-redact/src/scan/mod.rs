@@ -40,7 +40,9 @@ impl Matcher {
         let mut by_pattern = BTreeMap::<&str, Roles>::new();
         let mut longest = 0;
         for (form, live) in &values.forms {
-            longest = longest.max(form.len());
+            for edges in live.keys() {
+                longest = longest.max(edges.span_len(form.len()));
+            }
             by_pattern.entry(form).or_default().live.clone_from(live);
         }
         let mut unconditional = Vec::new();

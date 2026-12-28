@@ -66,6 +66,9 @@ pub(crate) struct Values {
 
 impl Values {
     pub(crate) fn add(&mut self, name: &str, value: &str) -> Result<(), Error> {
+        if name.is_empty() {
+            return Err(Error::EmptyName);
+        }
         if value.is_empty() {
             return Err(Error::EmptyValue);
         }

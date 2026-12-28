@@ -15,7 +15,10 @@ type Callback = dyn Fn(&str, usize) -> String + Send + Sync;
 
 /// Renders a public label and the original span length in bytes.
 /// The callback must be deterministic, safe in context and stable when
-/// rendered at its own output length. Build-time sampling is not a proof.
+/// rendered at its own output length. Context rules recognize one to three
+/// stars, `[REDACTED]`, `[REDACTED:label]`, `[redacted:label]` and
+/// `[REDACTED_label]`. Labels here use ASCII letters, digits, dots, hyphens
+/// and underscores. Build-time sampling is not a proof.
 #[derive(Clone)]
 pub struct Marker(Arc<Callback>);
 
@@ -70,6 +73,8 @@ impl Redactor {
             ("", ""),
             ("Authorization: ", ""),
             ("api_key=", ""),
+            ("api_key='", "'"),
+            ("AWS_SECRET_ACCESS_KEY=", ""),
             ("Bearer ", ""),
             ("{\"api_key\":\"", "\"}"),
             ("?key=", "&"),

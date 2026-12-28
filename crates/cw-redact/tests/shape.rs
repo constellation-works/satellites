@@ -324,3 +324,80 @@ fn live_values_and_rule_matches_union_in_both_directions() {
         assert_eq!(filter.text("left TOKEN-demo right"), expected);
     }
 }
+
+#[test]
+fn credential_urls_respect_the_authority_boundary() {
+    let filter = Redactor::builder().build().unwrap();
+    for (user, password) in [
+        ("reader", "demo@sample"),
+        ("reader@team", "demo"),
+        ("reader@team", "demo:@one@two"),
+    ] {
+        for tail in ["", "/repo@v1?a=1@2", "?a=1@2", "#here@there"] {
+            let url = format!("https://{user}:{password}@example.invalid{tail}");
+            let expected = format!("https://{user}:[REDACTED:url]@example.invalid{tail}");
+            assert_eq!(filter.text(&url), expected);
+            assert!(filter.is_credential(&url));
+            assert_eq!(filter.text(&expected), expected);
+        }
+    }
+    for plain in [
+        "https://reader@example.invalid",
+        "https://host:8080/path@v1",
+    ] {
+        assert!(!filter.is_credential(plain));
+        assert_eq!(filter.text(plain), plain);
+    }
+}
+
+#[test]
+fn repeated_scheme_words_do_not_hide_the_payload() {
+    let filter = Redactor::builder().build().unwrap();
+    for prefix in ["Bearer Bearer ", "bEaReR\tBEARER bearer "] {
+        let text = format!("{prefix}demo_token_123 after");
+        let masked = filter.text(&text);
+        assert!(!masked.contains("demo_token_123"));
+        assert!(masked.ends_with(" after"));
+        assert_eq!(filter.text(&masked), masked);
+    }
+}
+
+#[test]
+fn authorization_in_log_messages_covers_the_scheme_and_payload() {
+    let filter = Redactor::builder().build().unwrap();
+    for scheme in ["Basic", "Token", "Bearer", "Custom-V2"] {
+        let text = format!("log: Authorization: {scheme} demo_token_123==, next=ok");
+        let masked = filter.text(&text);
+        assert!(!masked.contains("demo_token_123"));
+        assert!(masked.ends_with(", next=ok"));
+        assert_eq!(filter.text(&masked), masked);
+    }
+    let text = r#"{"authorization":"Basic demo_token_123","safe":12}"#;
+    let masked = filter.text(text);
+    assert!(!masked.contains("demo_token_123"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&masked).unwrap()["safe"],
+        12
+    );
+    let plain = "log: not_authorization: Basic example";
+    assert_eq!(filter.text(plain), plain);
+}
+
+#[test]
+fn exposed_right_boundary_keeps_the_original_interior() {
+    let filter = Redactor::builder()
+        .value("inner", "foo")
+        .value("tail", "λsuffix")
+        .build()
+        .unwrap();
+    let token = format!("sk-ab_foo_{}", "z".repeat(14));
+    assert_eq!(
+        filter.text(&format!("{token}λsuffix")),
+        "[REDACTED:inner][REDACTED:tail]"
+    );
+    assert!(
+        filter
+            .text(&format!("{token}λordinary"))
+            .starts_with("sk-ab_")
+    );
+}

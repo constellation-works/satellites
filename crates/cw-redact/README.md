@@ -1,7 +1,7 @@
 # cw-redact
 
 One-shot redaction under development. Supply values from the caller, using
-public labels only. Do not persist secrets as labels, keys or error details.
+nonempty public names for live values and public labels for rules. Do not persist secrets as labels, keys or error details.
 The [example](examples/mask.rs) uses a synthetic value. From this checkout,
 run `cargo run -p cw-redact --example mask`. It prints
 `before [REDACTED:example] after`.
@@ -12,6 +12,10 @@ example into that project's `examples/` directory.
 ```sh
 cargo add cw-redact
 ```
+
+The maximum live-value length counts a single complete match, including
+base64 symbols shared with neighboring bytes. Overlapping matches can form
+a longer span.
 
 The default profile detects credential shapes. Explicit values bypass the
 length and ordinary-word filters. Eligibility is checked after trimming. Matching uses
