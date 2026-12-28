@@ -83,8 +83,9 @@ impl Db {
     /// means `work` or a step returned successfully after its transaction ended.
     ///
     /// The call can also fail with [`Error::Locked`] when another connection
-    /// holds the database past the lock wait, [`Error::Incompatible`] when a
-    /// newer build migrated it, [`Error::File`] when a file is refused, or
+    /// holds the database past the lock wait, [`Error::Incompatible`] when the
+    /// saved schema version is past this build's migration steps,
+    /// [`Error::File`] when a file is refused, or
     /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn write<T, E>(&self, work: impl FnOnce(&Transaction<'_>) -> Result<T, E>) -> Result<T, E>
     where
@@ -142,8 +143,9 @@ impl Db {
     /// means a step returned successfully after its transaction ended.
     ///
     /// Opening can also fail with [`Error::Locked`] when another connection
-    /// holds the database past the lock wait, [`Error::Incompatible`] when a
-    /// newer build migrated it, [`Error::File`] when a file is refused, or
+    /// holds the database past the lock wait, [`Error::Incompatible`] when the
+    /// saved schema version is past this build's migration steps,
+    /// [`Error::File`] when a file is refused, or
     /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn open_writer(&self) -> Result<Writer> {
         open_writer_handle(
@@ -182,9 +184,10 @@ impl Db {
     /// existing database cannot be written. The call can fail with
     /// [`Error::Missing`] when the database does not exist yet,
     /// [`Error::Locked`] when a reader or writer blocks truncation past the
-    /// lock wait, [`Error::Incompatible`] when a newer build migrated it,
-    /// [`Error::File`] when a file is refused, or [`Error::Corrupt`],
-    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// lock wait, [`Error::Incompatible`] when the saved schema version is
+    /// past this build's migration steps, [`Error::File`] when a file is
+    /// refused, or [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`]
+    /// otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
         let mut conn =
@@ -210,7 +213,8 @@ impl Db {
     /// [`Error::Missing`] when the database does not exist yet, or holds
     /// nothing yet (a first writer has created it and not yet committed its
     /// first migration step);
-    /// [`Error::Incompatible`] when a newer build migrated it;
+    /// [`Error::Incompatible`] when the saved schema version is past this
+    /// build's migration steps;
     /// [`Error::File`] when a file is refused; [`Error::Corrupt`] or
     /// [`Error::Sqlite`] otherwise.
     pub fn read(&self) -> Result<Reader> {
@@ -275,7 +279,8 @@ impl Db {
     /// a schedule of its own, and an ordinary read or write repairs it;
     /// [`Error::Missing`] when the
     /// database does not exist yet, or holds nothing yet;
-    /// [`Error::Incompatible`] when a newer build migrated it;
+    /// [`Error::Incompatible`] when the saved schema version is past this
+    /// build's migration steps;
     /// [`Error::File`] when a file is refused; [`Error::Corrupt`] or
     /// [`Error::Sqlite`] otherwise.
     pub fn read_strict(&self) -> Result<Reader> {
