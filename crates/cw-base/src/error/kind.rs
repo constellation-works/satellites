@@ -24,8 +24,9 @@ pub enum Kind {
     Busy,
     /// Stored state is not valid: repair the data.
     Corrupt,
-    /// Stored schema version is past this build's migration steps: if a newer
-    /// build migrated it, upgrade this tool.
+    /// Stored state is in a format or at a version this build does not
+    /// support, or it cannot yet be shown to be supported: the typed error
+    /// names the format or version and what to do.
     Incompatible,
     /// The environment and the flags do not say how to run: fix them.
     Config,
