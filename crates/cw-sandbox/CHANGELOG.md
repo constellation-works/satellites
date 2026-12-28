@@ -6,6 +6,8 @@
 
 - `landlock::Compiled::resolved_write_roots` returns the resolved path of each write root
   in input order, including repeats.
+- The opt-in `test-support` feature adds `broker::Anchor::for_ancestor` for
+  broker tests on Linux and macOS.
 
 ## 0.2.0
 

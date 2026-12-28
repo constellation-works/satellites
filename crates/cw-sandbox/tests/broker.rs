@@ -1,11 +1,11 @@
 //! The broker against a real sandbox, through the public API.
 //!
-//! Each test binds a server, starts a real sandbox and runs this test binary
+//! The sandbox tests bind a server, start a real sandbox and run this test binary
 //! again inside it as the peer: `sandbox-exec` on macOS, where the anchor is
 //! the sandbox process, and a pid namespace made by `unshare` on Linux,
 //! where the anchor is the namespace. The peer plays one scripted scenario
 //! and prints what it saw. The test asserts on that and on what the handler
-//! was told.
+//! was told. With `test-support`, a test can also be its own peer.
 //!
 //! A host that cannot start the sandbox prints a visible `SKIP:` line and
 //! the test passes. With `CW_SANDBOX_REQUIRE_PEER_SANDBOX=1`, as both CI
@@ -603,6 +603,54 @@ fn sandboxed_peer() {
         other => panic!("no scenario named {other}"),
     };
     writeln!(io::stdout(), "OUTCOME:{outcome}").expect("report the outcome");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_serves_a_descendant_of_the_test_process() {
+    if !sandbox_or_skip("test_ancestor_serves_a_descendant_of_the_test_process") {
+        return;
+    }
+    let running = Running::start(Limits::default());
+    let pid = std::process::id();
+    running
+        .server
+        .anchor(Anchor::for_ancestor(pid).expect("test process"));
+    let mut peer = Sandboxed::start("echo", running.server.socket());
+    assert_eq!(peer.outcome(), "echo:hello");
+    assert!(matches!(running.handler.calls().as_slice(), [(_, peer)] if *peer != pid));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_serves_the_test_process_but_refuses_it_under_another_anchor() {
+    let running = Running::start(Limits::default());
+    let pid = std::process::id();
+    let own = Anchor::for_ancestor(pid).expect("test process");
+    running.server.anchor(own);
+    assert_eq!(ask(running.server.socket(), b"self"), "echo:self");
+
+    // Keep a different process alive until the exchange ends. A parent
+    // cannot be a descendant of its child.
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start child");
+    let other = Anchor::for_ancestor(child.id()).expect("live child");
+    running.server.anchor(other);
+    let reply = ask(running.server.socket(), b"parent");
+    assert!(child.wait().expect("close stdin and reap child").success());
+
+    assert_eq!(reply, "closed");
+    assert!(matches!(
+        running.handler.closed().as_slice(),
+        [Closed::Unauthenticated { pid: Some(peer), .. }] if *peer == pid
+    ));
+    assert_eq!(running.handler.calls(), [(b"self".to_vec(), pid)]);
+    assert!(matches!(
+        Anchor::for_ancestor(child.id()),
+        Err(Error::Anchor { pid: gone, .. }) if gone == child.id()
+    ));
 }
 
 #[test]

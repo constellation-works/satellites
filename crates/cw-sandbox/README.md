@@ -185,6 +185,15 @@ such calls on a Unix socket, and the crate answers one question for it: is the
 process on the other end inside the sandbox the host spawned? The answer comes from
 the kernel, never from anything the child says.
 
+For tests that call the broker from the test process itself, enable
+`test-support` in `[dev-dependencies]` and use
+`Anchor::for_ancestor(std::process::id())`. On Linux and macOS this admits the
+named process and its descendants, subject to the usual user and process
+identity checks. Ancestry is weaker than Linux pid namespace confinement.
+The feature is off by default. Cargo can unify features across dependencies,
+so check that `test-support` is absent from the production dependency graph.
+Always use `Anchor::for_sandbox` in production. Its checks are unchanged.
+
 ```rust,no_run
 # use std::sync::Arc;
 # use cw_sandbox::broker::{Anchor, Handler, Limits, RunSocket, Server};
@@ -376,7 +385,7 @@ Bubblewrap's:
   none. Bubblewrap sets one variable itself: `PWD`, the directory it starts the
   program in.
 
-The broker's:
+The broker makes these guarantees with `Anchor::for_sandbox`.
 
 - **Only a peer inside the anchored sandbox reaches the handler.** The peer must run
   as the server's own user. On Linux its pid namespace must be the one whose leader

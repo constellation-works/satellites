@@ -69,6 +69,8 @@ pub enum Kept { NoOwnerRecord, BadOwnerRecord, OwnerUnknown { pid: u32 }, NotOur
 pub struct Anchor(/* … */);
 impl Anchor {
     pub fn for_sandbox(sandbox_pid: u32) -> Result<Self, Error>;
+    #[cfg(feature = "test-support")]
+    pub fn for_ancestor(pid: u32) -> Result<Self, Error>;
 }
 
 /// One authenticated request. `cancelled` turns true when the peer closes,
@@ -151,7 +153,8 @@ impl ExchangeError {
 `Limits` carries Orbit's values as defaults: a 4 MiB request cap (`protocol.rs:17`), 10 s for each socket operation and for reading a request (`server.rs:33`, `:117–123`), 10 s for the anchor (`:38`), 4 calls in flight and 16 queued (`:26–29`). `Server::bind` takes the caller's `Limits`, so a caller may set a different request cap or timeouts. `in_flight` must be from 1 through `Limits::MAX_IN_FLIGHT` and `queued` at most `Limits::MAX_QUEUED`; anything outside that is `Error::Limits` before the socket is bound, because the admission channel and the worker list are allocated up front. `Timing` has no default: the caller gives `Timing::new` the `operation` timeout and the `response_cap` and adds a `deadline` or a `connect` limit if it wants one, so the client response cap is whatever the caller chose — Orbit's client chose 4 MiB (`client.rs:20`). The port differs from what this section first proposed in five places:
 
 - **The server owns its run socket.** `Server::bind` takes the `RunSocket`, as Orbit's broker owns its directory, so one drop stops the listener and removes the directory, and no order between two drops can leave a socket behind.
-- **`Anchor` is opaque.** Which kind a platform has is not the caller's choice, so the two kinds are not public variants.
+- **`Anchor` is opaque.** The platform determines the check that `for_sandbox` uses.
+- **Tests can anchor to their own process.** The off-by-default `test-support` feature adds `for_ancestor`. On Linux and macOS it records the process start key and accepts that process or a peer whose checked parent chain reaches it. An unavailable key or unsupported platform gives `Error::Anchor`. User checks, Linux peer pinning and reauthentication still apply. Ancestry is weaker than Linux pid namespace confinement. Use the feature only in dev-dependencies and check the production graph for accidental feature unification.
 - **`Server::refuse_all`.** Orbit closes its anchor slot when the sandbox cannot be identified, so peers waiting for an anchor are closed at once and not after the anchor wait. The caller needs the same act. It does not reach back: a connection admitted under an anchor set earlier keeps that anchor and is served if it still passes the second check.
 - **A sweep and a removal report.** `sweep_orphaned` returns a `Sweep`, and `RunSocket::remove` and `Server::shutdown` return a `Result`, because the crate logs nothing and section 8 gives each of them something to leave in place.
 - **`Closed::HandlerPanicked`.** See section 8.
@@ -166,7 +169,7 @@ Three shapes were fixed before the port because they are behaviour:
 
 ## 5. Guarantees
 
-Each is ported from Orbit and each is a line in stage 2's security review.
+These guarantees apply to `Anchor::for_sandbox` with or without the test feature. Each is ported from Orbit and each is a line in stage 2's security review.
 
 1. **Only a peer inside the anchored sandbox reaches the handler.** The server checks the peer's user id against its own effective user id (`SO_PEERCRED` on Linux, `getpeereid` on macOS, `peer.rs:255`, `:291`). On Linux the peer's pid namespace must be the one led by the sandbox's namespace init, and the namespace is identified by its link, its leader's start time and the boot id, so a recycled namespace inode does not pass (`peer.rs:12`). On macOS the peer's parent chain must reach the `sandbox-exec` process the caller spawned, with start times in order, and an orphaned peer is refused.
 2. **A recycled pid does not pass.** Where the kernel offers it (`SO_PEERPIDFD`, Linux 6.5 and later, `peer.rs:276`) the server holds a descriptor for the peer; otherwise it compares the peer's start time before and after. On macOS the pid comes from the peer's audit token (`LOCAL_PEERTOKEN`, `peer.rs:302`) and falls back to `LOCAL_PEERPID`.
