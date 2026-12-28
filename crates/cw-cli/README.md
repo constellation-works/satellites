@@ -27,7 +27,7 @@ environment variable itself; the program passes the snapshot `cw_app::Env::captu
 | `exit_code(kind)` | 2 for `Kind::Usage`, 1 for every other kind |
 | `Logging::from_env(&env, app).init()` | `tracing` to stderr at the level `<APP>_LOG` names, `warn` by default |
 | `help::grouped(cmd, groups, width)` | The root help with commands under headings, one-line summaries |
-| `help::summary_faults(&cmd, SUMMARY_LIMIT)` | The check a program's test calls: every summary is one line of at most 70 characters |
+| `help::summary_faults(&cmd, SUMMARY_LIMIT)` | The check a program's test calls: the first `about` line of each subcommand, at every depth, is not blank and is at most 70 characters; the root and subcommands named `help` are not checked, but what is under `help` is |
 | `help::option_faults(page)` | What is wrong with a printed page's options and arguments: over 100 columns, text on the next line, a default or the values twice |
 | `help::group_faults(&cmd, page)` | What is wrong with its lists of commands: flat up to seven, under headings above |
 | `help::setup_faults(page, tool, own)` | What is wrong with the setup commands every program shares: their order and words |
@@ -208,10 +208,11 @@ to carry it, and the sink is built later, from flags parsed after logging starts
 with the program's groups, each command on one line with its summary, wrapped to the
 terminal's width when there is one. Build clap without its `color` and `wrap_help`
 features: both make clap ask the terminal on its own. `help::summary_faults` walks the
-subcommands at every depth and returns a line for each command whose summary (the first
-line of its `about`) is empty or longer than the limit; it skips a subcommand named
-`help`, whoever declared it, but still checks that command's children; a program's own
-test calls it on its assembled parser and asserts an empty list.
+subcommands at every depth and returns a line for each whose summary (the first line of its
+`about`) is blank (empty or only whitespace) or longer than the limit in characters. It
+does not check the root command, and it skips a subcommand named `help`, whoever declared
+it, but still checks the subcommands under it. A program's own test calls it on its
+assembled parser and asserts an empty list.
 
 `help::option_faults`, `help::group_faults` and `help::setup_faults` take a page as the built
 program prints it to a pipe and return the faults as text, so a test asserts an empty list
