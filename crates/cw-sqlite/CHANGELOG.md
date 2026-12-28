@@ -31,8 +31,9 @@
     reported it as `Error::Sqlite` with `SQLITE_READONLY`; `Db::read_snapshot` with a sidecar missing
     reported whatever SQLite's lock failed with. It was of `Kind::Io`.
   - `Error::TransactionEnded`, of `Kind::Internal`: a `Db::write` callback or a migration step
-    returned successfully after its transaction ended. It was `Error::Sqlite` or `Error::Migration`
-    with `SQLITE_MISUSE`.
+    returned successfully while SQLite reported autocommit mode, so no transaction was open at the
+    check. A replacement transaction still open at that check is not detected. It was
+    `Error::Sqlite` or `Error::Migration` with `SQLITE_MISUSE`.
 - With `-wal` or `-shm` missing, `Db::read_strict` can now answer `Error::Corrupt` for a file
   that is not a database or has damage visible to its SQLite header/schema probe. It does not
   inspect every table or index page: `WalUnavailable` does not certify data pages. A `-journal`

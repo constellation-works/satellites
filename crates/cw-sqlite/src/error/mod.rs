@@ -205,11 +205,14 @@ pub enum Error {
         path: PathBuf,
     },
     /// The callback of [`crate::Db::write`], or a migration step, returned
-    /// successfully after the transaction it was given had ended.
+    /// successfully while SQLite reported the connection in autocommit mode,
+    /// so no transaction was open when it returned.
     ///
     /// The transaction is the crate's to manage. Finding the connection
-    /// outside it, the crate did not commit the write or migration step, and
-    /// did not write the step's `user_version`.
+    /// outside any transaction, the crate did not commit the write or migration
+    /// step, and did not write the step's `user_version`. A replacement
+    /// transaction still open at that check is not detected, so no error is
+    /// returned: the call commits it.
     ///
     /// This does not say what became of the changes. What SQLite had already
     /// committed stays, including a `user_version` the step set itself; what
