@@ -227,8 +227,11 @@ pub enum Error {
     },
     /// A migration step failed. The crate did not commit its transaction or
     /// write its `user_version`; what was still in that transaction is rolled
-    /// back. What SQLite had already committed stays, so the schema and the
-    /// version are as they were before the step only if it committed nothing.
+    /// back. What SQLite had already committed stays: for example, a step
+    /// that inserted a row, committed, and then failed leaves that row,
+    /// while the schema definition and `user_version` are unchanged,
+    /// because the committed change touched neither and the runner wrote
+    /// no new version. Read the database to find out what a step committed.
     #[non_exhaustive]
     #[error("migration step {step} of {} failed", path.display())]
     Migration {
