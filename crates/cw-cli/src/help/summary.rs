@@ -4,8 +4,22 @@ use clap::Command;
 
 use super::group::summary;
 
-/// The longest a one-line summary may be, in characters, so a grouped root
-/// help keeps one line per command on an 80-column terminal.
+/// The longest a one-line summary may be, in characters.
+///
+/// [`summary_faults`] counts characters (`chars().count()`), so this is the
+/// checker threshold only: it does not promise that grouped help fits a
+/// summary on one line. [`grouped`](crate::help::grouped) measures display
+/// columns instead, leaving the terminal width minus two columns of indent,
+/// the widest command name in the groups and two columns of padding for the
+/// summary. A summary that fits within those columns stays beside its
+/// command; a longer one wraps at word boundaries under its own column, and
+/// one whose longest word alone is wider than the room goes under the
+/// command name instead. For example, a 70-character single-word summary
+/// passes this check, but for `long-command` at width 80 only 64 display
+/// columns remain beside the name (80 - 2 - 12 - 2), so grouped help puts
+/// it under the name on its own line. Counting differs too: an `e` with a
+/// combining acute is two characters but one display column, while a wide
+/// ideograph is one character but two columns.
 pub const SUMMARY_LIMIT: usize = 70;
 
 /// What is wrong with the summaries of `cmd`'s subcommands, at every depth:
