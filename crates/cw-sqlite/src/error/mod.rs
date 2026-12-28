@@ -180,8 +180,11 @@ pub enum Error {
     /// missing, which then takes SQLite's exclusive lock.
     ///
     /// Read it with [`crate::Db::read`], which may create the `-wal` and
-    /// `-shm`, or make the file writable. [`crate::Db::read_strict`] is no
-    /// way out: it refuses a database with one of the two missing.
+    /// `-shm`, or make the file writable. If a writer returned this error,
+    /// [`crate::Db::read_strict`] can still read the database when both
+    /// sidecars are present and usable; it does not need to write the main
+    /// file. When [`crate::Db::read_snapshot`] returned this error because a
+    /// sidecar is missing, `read_strict` refuses the database too.
     ///
     /// The crate asked before it tried, so there is no SQLite error behind
     /// it. A failure SQLite reports itself, such as a file that cannot be

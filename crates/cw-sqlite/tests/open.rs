@@ -162,10 +162,15 @@ fn the_wal_is_kept_after_the_last_connection_closes() -> TestResult {
 }
 
 #[test]
-fn a_database_this_process_may_not_write_opens_no_writer() -> TestResult {
+fn a_read_only_main_file_with_sidecars_still_allows_a_strict_read() -> TestResult {
     let root = tempfile::tempdir()?;
     let db = db_in(root.path());
-    touch(&db)?;
+    db.write(|tx| {
+        tx.execute("INSERT INTO t VALUES (42)", [])?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    assert!(sidecar(&db, "-wal").exists());
+    assert!(sidecar(&db, "-shm").exists());
     std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o400))?;
     for (name, result) in [
         ("open_writer", db.open_writer().map(drop)),
@@ -178,7 +183,11 @@ fn a_database_this_process_may_not_write_opens_no_writer() -> TestResult {
         assert_eq!(error.kind(), Kind::Refused, "{name}");
         assert!(error.to_string().contains("make the file writable"));
     }
-    db.read()?;
+    let reader = db.read_strict()?;
+    let value = reader.query_row("SELECT v FROM t", [], |row| row.get::<_, i64>(0))?;
+    assert_eq!(value, 42);
+    assert!(sidecar(&db, "-wal").exists());
+    assert!(sidecar(&db, "-shm").exists());
     Ok(())
 }
 

@@ -168,8 +168,10 @@ Three conditions have a case of their own. A match that names every case needs a
 | A file this process may not write, from a writer or `read_snapshot` | `Sqlite` | `ReadOnly` |
 | A callback or migration step that returned successfully after its transaction ended | `Sqlite` or `Migration` | `TransactionEnded` |
 
-- **You looked for these through SQLite's codes.** Match the case instead. `read_strict` is no way
-  round `ReadOnly`; `Db::read` is, and may create the `-wal` and `-shm`.
+- **You looked for these through SQLite's codes.** Match the case instead. A writer can return
+  `ReadOnly` while both sidecars are still usable; `Db::read_strict` can read that database
+  without writing the main file. If `read_snapshot` returned `ReadOnly` because a sidecar is
+  missing, `read_strict` refuses it too. `Db::read` may create the missing `-wal` or `-shm`.
 - **You give each case a code that users see.** A store with a `-journal` beside it had the code you
   gave `NotWal`. Say in your own notes that it changes, or give both cases the same code.
 
