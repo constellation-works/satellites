@@ -71,6 +71,26 @@ fn the_check_names_a_summary_that_is_empty_or_over_the_limit() {
     );
 }
 
+#[test]
+fn a_declared_help_command_is_skipped_but_its_children_are_checked() {
+    let long = "x".repeat(SUMMARY_LIMIT + 1);
+    let cli = Command::new("notes")
+        .disable_help_subcommand(true)
+        .subcommand(
+            Command::new("help")
+                .about(long)
+                .subcommand(Command::new("topic")),
+        );
+    let faults = summary_faults(&cli, SUMMARY_LIMIT);
+    // `help` itself is skipped even though its summary is over the limit;
+    // its child `topic` has no summary and is still reported.
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(
+        faults[0].starts_with("`notes help topic` (0)"),
+        "{faults:?}"
+    );
+}
+
 /// How many faults the check finds in `rows` under `heading`.
 fn faults_under(heading: &str, rows: &str) -> usize {
     option_faults(&format!("Usage: x\n\n{heading}:\n{rows}\n")).len()
