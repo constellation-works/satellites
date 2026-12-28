@@ -108,12 +108,16 @@ impl RunSocket {
     /// Sweep `parent`, then create `<parent>/<random>/` at mode `0700` and
     /// reserve the socket path in it.
     ///
-    /// `parent` is created if it is missing, one component at a time and
-    /// never through a link. It and every directory above it are checked as
-    /// [`cw_fs::dir::private_root`] checks them: the parent itself owned by this
-    /// user at mode `0700` and not a link, each ancestor owned by this user
-    /// or root and not writable by others. The socket path's length is
-    /// checked before anything is created.
+    /// `parent` is created if it is missing, one component at a time. On
+    /// Unix, it and every directory above it are checked as
+    /// [`cw_fs::dir::private_root`] checks them: `parent` itself must be
+    /// owned by this user, not a link, and carry no group or other
+    /// permission bits (`0700` when created here); each ancestor must be
+    /// owned by this user or root and, if group or others can write to
+    /// it, carry the sticky bit, as on `/tmp`. An ancestor that is a
+    /// link is accepted only when root owns the link, and its target is
+    /// checked the same way. The socket path's length is checked before
+    /// anything is created.
     ///
     /// The owner file is written only when this process's start time can be
     /// read. Without it [`Self::sweep_orphaned`] never removes the

@@ -424,8 +424,10 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   `Closed::HandlerPanicked`; a panic in `closed` or `accept_failed` is dropped with
   what it was reporting.
 - **The socket is private to the user.** The directory a run directory is created
-  under must be this user's at mode `0700`, with no ancestor another user can write
-  or replace; a missing one is created that way. The run directory is `0700` and the
+  under must be this user's at mode `0700`; each ancestor above it must be owned
+  by this user or root and writable by group or others only with the sticky bit
+  set, so no other user can replace entries in it; a missing one is created that
+  way. The run directory is `0700` and the
   socket path is refused before anything is created if it does not fit a socket
   address. It is never moved to a temporary directory.
 - **A run removes what it created, and only that.** Dropping a `Server` or a
