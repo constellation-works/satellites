@@ -136,8 +136,6 @@ mod preflight;
 mod reader;
 mod snapshot;
 mod stamp;
-#[cfg(test)]
-mod tests;
 mod wal;
 mod writer;
 
@@ -154,3 +152,6 @@ pub(crate) use writer::{
     open_existing as open_existing_writer, open_handle as open_writer_handle,
     try_checkpoint_truncate_once,
 };
+
+#[cfg(test)]
+mod tests;

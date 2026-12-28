@@ -152,10 +152,20 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 /// If the last other connection closes and removes the files between that look
 /// and SQLite's open, SQLite may create them as an ordinary read does.
 pub(crate) fn open_strict(path: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
-    open_strict_with(path, migrations, deadline, || {})
+    open_strict_with_impl(path, migrations, deadline, || {})
 }
 
+#[cfg(test)]
 pub(super) fn open_strict_with(
+    path: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+    between_samples: impl FnMut(),
+) -> Result<Reader> {
+    open_strict_with_impl(path, migrations, deadline, between_samples)
+}
+
+fn open_strict_with_impl(
     path: &Path,
     migrations: &[Step],
     deadline: Deadline,
