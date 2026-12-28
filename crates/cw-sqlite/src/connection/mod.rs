@@ -20,11 +20,12 @@
 //!   reaches the disk (on macOS `fsync` stops at the drive's cache); `foreign_keys` is on; the
 //!   `-wal` and `-shm` files are kept after the last connection closes
 //!   (`SQLITE_FCNTL_PERSIST_WAL`), so a read-only reader finds them. A
-//!   database a newer build migrated is refused, by a reader before the
-//!   read-write open and again under the write lock; the refusal writes no
-//!   database content and leaves the main file and any existing `-wal`
-//!   data alone, unless a crash left a rollback journal, which SQLite first
-//!   plays back to the store's own last commit; though in a writable
+//!   saved version past this build's migration steps is refused (a newer
+//!   build may have migrated it), by a reader before the read-write open and
+//!   again under the write lock; the refusal writes no database content and
+//!   leaves the main file and any existing `-wal` data alone, unless a crash
+//!   left a rollback journal that SQLite first plays back to the store's own
+//!   last commit; though in a writable
 //!   directory SQLite may rebuild the
 //!   `-shm`, its index, as any connection's first attach may, and may
 //!   create a missing `-wal`, empty and owner-only, before the version
