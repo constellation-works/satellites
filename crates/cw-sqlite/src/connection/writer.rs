@@ -48,7 +48,7 @@ const WAL_RETRY: Duration = Duration::from_millis(20);
 /// let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
 /// let now: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 /// if now != opened_at {
-///     return Err("a newer build migrated the store; upgrade this tool".into());
+///     return Err("saved schema version changed; check compatibility before writing".into());
 /// }
 /// // … the write …
 /// tx.commit()?;
@@ -249,11 +249,12 @@ fn open_with(
         rusqlite::FileControl::PersistWal(&mut persist),
     )
     .map_err(configure)?;
-    // Checked again on this connection, for a newer build that migrated
-    // since the probe above, before anything here changes the database, the
-    // journal mode included. Until it passes, closing this connection must
-    // not checkpoint either: a checkpoint after WAL recovery rewrites the
-    // main file, even with the pages it already holds.
+    // Recheck the saved schema version on this connection, refusing it if it
+    // is past this build's migration steps. A newer build may have migrated
+    // it since the probe above. This runs before anything here changes the
+    // database, the journal mode included. Until it passes, closing this
+    // connection must not checkpoint either: a checkpoint after WAL recovery
+    // rewrites the main file, even with the pages it already holds.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .map_err(configure)?;
     migration::refuse_newer(&conn, path, migrations)?;
@@ -350,11 +351,12 @@ pub(crate) fn checkpoint_truncate(
     }
 }
 
-/// Refuse a database a newer build migrated before opening it for writing:
-/// a reader reads the version through SQLite, writing nothing of its own,
-/// where a read-write open would run WAL recovery. The database file is
-/// never opened outside SQLite: closing such a descriptor would drop the
-/// POSIX locks of every SQLite connection to it in this process.
+/// Refuse a saved schema version past this build's migration steps before
+/// opening the database for writing. A newer build may have migrated it: a
+/// reader reads the version through SQLite, writing nothing of its own,
+/// where a read-write open would run WAL recovery. The database file is never
+/// opened outside SQLite: closing such a descriptor would drop the POSIX
+/// locks of every SQLite connection to it in this process.
 ///
 /// A crash in rollback mode, the switch of a new database to WAL included,
 /// leaves a journal that only a read-write connection can play back. The
