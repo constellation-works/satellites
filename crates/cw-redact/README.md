@@ -2,7 +2,16 @@
 
 One-shot redaction under development. Supply values from the caller, using
 public labels only. Do not persist secrets as labels, keys or error details.
-The [example](examples/mask.rs) uses a synthetic value.
+The [example](examples/mask.rs) uses a synthetic value. From this checkout,
+run `cargo run -p cw-redact --example mask`. It prints
+`before [REDACTED:example] after`.
+
+Once the crate is published, add it to a separate project and copy the
+example into that project's `examples/` directory.
+
+```sh
+cargo add cw-redact
+```
 
 The default profile detects credential shapes. Explicit values bypass the
 length and ordinary-word filters. Eligibility is checked after trimming. Matching uses
