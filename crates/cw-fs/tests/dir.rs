@@ -10,6 +10,7 @@ mod unix {
     use cw_fs::dir::private_root;
     use cw_fs::{Error, inspect_dir, inspect_file, write_atomic};
     use std::fs::{Permissions, set_permissions};
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
@@ -17,6 +18,29 @@ mod unix {
 
     /// Every group and other bit, alone.
     const LOOSE_BITS: [u32; 6] = [0o040, 0o020, 0o010, 0o004, 0o002, 0o001];
+
+    // Ignore TMPDIR: its ancestors can belong to unrelated users. CI must
+    // provide a trusted /tmp so both diagnostic branches actually run.
+    fn diagnostic_tempdir() -> Result<Option<tempfile::TempDir>, Box<dyn std::error::Error>> {
+        let fixture = (|| -> Result<_, Box<dyn std::error::Error>> {
+            let dir = tempfile::tempdir_in("/tmp")?;
+            set_permissions(dir.path(), Permissions::from_mode(0o700))?;
+            let path = dir.path().canonicalize()?;
+            private_root(&path, false)?.ok_or("fixture directory missing")?;
+            Ok(dir)
+        })();
+        match fixture {
+            Ok(dir) => Ok(Some(dir)),
+            Err(err) if std::env::var_os("CI").is_none() => {
+                writeln!(
+                    std::io::stderr().lock(),
+                    "private_root diagnostic fixture unavailable: {err}"
+                )?;
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
 
     fn assert_refused_with_fix(
         result: Result<bool, Error>,
@@ -53,9 +77,11 @@ mod unix {
 
     #[test]
     fn private_root_explains_unsafe_ancestors_and_accepts_sticky_directories() -> TestResult {
-        let dir = private_tempdir()?;
-        set_permissions(dir.path(), Permissions::from_mode(0o700))?;
+        let Some(dir) = diagnostic_tempdir()? else {
+            return Ok(());
+        };
         let parent = dir.path().canonicalize()?.join("root");
+        cw_fs::create_private_dir(&parent)?;
         let root = parent.join("store");
         assert_eq!(private_root(&root, true)?, Some(root.clone()));
 
@@ -74,9 +100,11 @@ mod unix {
 
     #[test]
     fn private_root_identifies_a_file_in_place_of_a_directory() -> TestResult {
-        let dir = private_tempdir()?;
-        set_permissions(dir.path(), Permissions::from_mode(0o700))?;
+        let Some(dir) = diagnostic_tempdir()? else {
+            return Ok(());
+        };
         let file = dir.path().canonicalize()?.join("root/file");
+        cw_fs::create_private_dir(&dir.path().join("root"))?;
         write_atomic(&file, b"data")?;
         let message = refusal(&file)?;
         assert!(message.contains("not a directory"), "{message}");
