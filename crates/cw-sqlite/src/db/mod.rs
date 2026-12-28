@@ -170,16 +170,21 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// A failing migration step yields the same errors as in
-    /// [`Db::open_writer`]. If a pending step returns successfully after
-    /// ending its transaction, [`Error::TransactionEnded`] reports the step's
-    /// 1-based position.
+    /// A failing migration step yields [`Error::Locked`] for SQLite busy or
+    /// locked errors, [`Error::Corrupt`] for corrupt or not-a-database errors,
+    /// and [`Error::Migration`] for other step errors, whether returned by the
+    /// step or SQLite. After a successful pending step, the runner returns
+    /// [`Error::TransactionEnded`] with the step's 1-based position when the
+    /// connection is in autocommit mode. A step that opens a replacement
+    /// transaction does not meet this condition.
     ///
-    /// The call can also fail with [`Error::Missing`] when the database does
-    /// not exist yet, [`Error::Locked`] when a reader or writer blocks
-    /// truncation past the lock wait, [`Error::Incompatible`] when a newer
-    /// build migrated it, [`Error::File`] when a file is refused, or
-    /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// Opening the writer can also fail with [`Error::ReadOnly`] when the
+    /// existing database cannot be written. The call can fail with
+    /// [`Error::Missing`] when the database does not exist yet,
+    /// [`Error::Locked`] when a reader or writer blocks truncation past the
+    /// lock wait, [`Error::Incompatible`] when a newer build migrated it,
+    /// [`Error::File`] when a file is refused, or [`Error::Corrupt`],
+    /// [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
         let mut conn =
