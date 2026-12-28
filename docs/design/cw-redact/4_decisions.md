@@ -11,7 +11,7 @@ summary: Approved decisions on detection quality, provider rules, live values, p
 
 # cw-redact — Decisions
 
-The operator approved the design and settled the five outstanding decisions on 2026-12-28. The amendment to STD-05 §R14 still requires separate approval of its exact wording.
+The operator approved the design and settled the five outstanding decisions on 2026-12-28. The design approval does not itself approve the wording of STD-05 §R14.
 
 ## The crate improves on Orbit's engine; it is not a port
 
@@ -108,7 +108,7 @@ The alternative was canon's whole-token rule. It does not mask a value where can
 - *Ordinary-word clause:* addressed as a best-effort global filter (`min_chars`, the 25-word union, and `< 12` ASCII digits). An unlisted ordinary word held in a secret-named variable can still pass eligibility and be masked.
 - *Ordinary-identifier clause:* **not satisfied by eligibility for named values.** When an eligible named value occurs as a substring inside an ordinary identifier (`prefix<value>`, `my_<value>_id`), matching anywhere masks part of that identifier. Shape rules satisfy this clause through anchoring and whole-token checks; named live values do not.
 
-Keep substring matching for eligible live values. The operator must approve the exact amendment to STD-05 §R14 before canon changes it. Until the approved wording applies here, the ordinary-identifier clause remains unmet for named values. This decision grants no deviation.
+Keep substring matching for eligible live values. The exact amendment requires separate operator approval. [STD-05 v5 §R14](https://github.com/constellation-works/constellation-hub/commit/eff7c8b55af01617f1c460001053064ebcb80030) now distinguishes live values from credential shapes upstream. The ordinary-word safeguard remains. Verify approval of that text and adoption here before treating the clause as met. This decision grants no deviation.
 
 ### Consequences
 

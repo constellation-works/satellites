@@ -7,13 +7,13 @@ status: Accepted
 feature: cw-redact
 doc_role: overview
 stage: building
-next: Build the stage 1 core and prove B1 and B6. Track the pending STD-05 §R14 wording separately.
+next: Build the stage 1 core and prove B1 and B6. Verify STD-05 v5 adoption before claiming §R14 compliance.
 summary: A kit crate that masks secrets in text before it is stored or shown - the one redactor Orbit, scribe and canon each wrote separately - built on Orbit's engine, with detection measured against the leading open secret scanners on a public labelled corpus.
 ---
 
 # cw-redact — Overview
 
-The operator approved the [design](2_design.md) and [decisions](4_decisions.md) on 2026-12-28. The [stage 0 benchmark](references/benchmark.md) measures the starting point. Stages 1–3 follow in order. Approval of the design leaves the exact wording of STD-05 §R14 pending.
+The operator approved the [design](2_design.md) and [decisions](4_decisions.md) on 2026-12-28. The [stage 0 benchmark](references/benchmark.md) measures the starting point. Stages 1–3 follow in order. The [live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears) tracks STD-05 §R14 separately.
 
 Facts about the three existing redactors were read on 2026-12-19 from each repository's `agent-main`: orbit at `bfd9364f64`, scribe at `7b528fd1e0`, canon at `5b9291cb19`.
 
