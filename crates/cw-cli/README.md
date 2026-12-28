@@ -205,9 +205,12 @@ to carry it, and the sink is built later, from flags parsed after logging starts
 ## Help
 
 `help::grouped` keeps clap's usage, options and footer and replaces its flat command list
-with the program's groups, each command on one line with its summary, wrapped to the
-terminal's width when there is one. Build clap without its `color` and `wrap_help`
-features: both make clap ask the terminal on its own. `help::summary_faults` walks the
+with the program's groups. With a terminal width, each summary starts in an aligned summary
+column and wraps at word boundaries. If a word is wider than the space available in that
+column, the whole summary starts on the next line under its command name. Words wider than
+the available space on that fallback line stay whole and may extend past the terminal width.
+With no terminal width, each summary stays on one line. Build clap without its `color` and
+`wrap_help` features: both make clap ask the terminal on its own. `help::summary_faults` walks the
 subcommands at every depth and returns a line for each whose summary (the first line of its
 `about`) is blank (empty or only whitespace) or longer than the limit in characters. It
 does not check the root command, and it skips a subcommand named `help`, whoever declared

@@ -25,10 +25,14 @@ pub struct Group<'a> {
 /// `cmd` with its root help listing its subcommands under `groups`, each
 /// with its one-line summary, instead of clap's flat `Commands:` list.
 ///
-/// Summaries wrap to `width` (the terminal's, from
-/// [`Terminal::width`](crate::Terminal::width)), under their own column;
-/// with no width each stays on one line. Clap's usage, options and footer
-/// are kept as clap renders them. A subcommand in no group is not listed.
+/// With `width` (the terminal's, from
+/// [`Terminal::width`](crate::Terminal::width)), summaries wrap at word
+/// boundaries in an aligned summary column. If a word is wider than the
+/// space available in that column, the whole summary starts on the next line
+/// under the command name. Words wider than the available space on that
+/// fallback line stay whole and may extend past the terminal width. With no
+/// width each summary stays on one line. Clap's usage, options and footer are
+/// kept as clap renders them. A subcommand in no group is not listed.
 #[must_use]
 pub fn grouped(cmd: Command, groups: &[Group<'_>], width: Option<usize>) -> Command {
     let mut preview = cmd.clone().subcommand_help_heading(PLACEHOLDER);
