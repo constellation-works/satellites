@@ -129,6 +129,14 @@ test:
 		$(call missing_tool,cargo-nextest,per-test timeouts); \
 		$(CARGO) test --workspace --all-targets $(LOCKED); \
 	fi
+ifneq ($(filter Linux Darwin,$(shell uname -s)),)
+	@# Keep the normal broker suite above on its production feature set.
+	@if $(CARGO) nextest --version >/dev/null 2>&1; then \
+		$(CARGO) nextest run -p cw-sandbox --features test-support --test broker $(LOCKED) --no-tests=fail test_ancestor; \
+	else \
+		$(CARGO) test -p cw-sandbox --features test-support --test broker $(LOCKED) test_ancestor; \
+	fi
+endif
 	$(CARGO) test --workspace --doc $(LOCKED)
 
 # The examples as a reader runs them, under umask 022 and 002.

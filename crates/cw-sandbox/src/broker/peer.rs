@@ -27,12 +27,20 @@ use std::path::PathBuf;
 use crate::error::{Error, Result};
 #[cfg(target_os = "linux")]
 use crate::process::linux;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(
+    target_os = "macos",
+    test,
+    all(target_os = "linux", feature = "test-support")
+))]
 use crate::process::start_and_parent;
 use crate::process::{StartKey, start_key};
 
 /// Parent links followed before an ancestry walk gives up.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(
+    target_os = "macos",
+    test,
+    all(target_os = "linux", feature = "test-support")
+))]
 const MAX_ANCESTRY_DEPTH: usize = 256;
 
 /// What a peer must be inside: the sandbox the caller spawned.
@@ -42,6 +50,16 @@ const MAX_ANCESTRY_DEPTH: usize = 256;
 /// child confined by Landlock alone shares the host's pid namespace and
 /// cannot be anchored. On macOS it is the `sandbox-exec` process itself, and
 /// a peer must descend from it.
+#[cfg_attr(
+    not(feature = "test-support"),
+    doc = "
+The default build excludes the test-only ancestor constructor.
+
+```compile_fail,E0599
+use cw_sandbox::broker::Anchor;
+let _ = Anchor::for_ancestor(std::process::id());
+```"
+)]
 #[derive(Debug)]
 pub struct Anchor(Inner);
 
@@ -75,12 +93,7 @@ impl Anchor {
         }
         #[cfg(target_os = "macos")]
         {
-            start_key(sandbox_pid)
-                .map(|key| Self(Inner::Ancestor(key)))
-                .ok_or(Error::Anchor {
-                    pid: sandbox_pid,
-                    reason: "it exited before it could be identified",
-                })
+            Self::ancestor(sandbox_pid)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -91,16 +104,49 @@ impl Anchor {
         }
     }
 
-    fn admits(&self, pid: u32) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
+    /// Anchor a test broker to a process and its descendants on Linux or macOS.
+    ///
+    /// **Tests only.** Ancestry is weaker than a Linux PID namespace. Keep the
+    /// `test-support` feature out of production builds and use [`Self::for_sandbox`]
+    /// for confined peers. Cargo unifies features, so check the production
+    /// dependency graph. The server still checks the user and process identity.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Anchor`] if the process cannot be identified or the platform
+    /// does not support ancestry checks.
+    #[cfg(feature = "test-support")]
+    pub fn for_ancestor(pid: u32) -> Result<Self> {
+        Self::ancestor(pid)
+    }
+
+    #[cfg(any(target_os = "macos", feature = "test-support"))]
+    fn ancestor(pid: u32) -> Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            match &self.0 {
-                Inner::Namespace(namespace) => namespace.admits(pid),
-            }
+            start_key(pid)
+                .map(|key| Self(Inner::Ancestor(key)))
+                .ok_or(Error::Anchor {
+                    pid,
+                    reason: "it exited before it could be identified",
+                })
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            Err(Error::Anchor {
+                pid,
+                reason: "peers are authenticated only on Linux and macOS",
+            })
+        }
+    }
+
+    fn admits(&self, pid: u32) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             match &self.0 {
+                #[cfg(target_os = "linux")]
+                Inner::Namespace(namespace) => namespace.admits(pid),
+                #[cfg(any(target_os = "macos", feature = "test-support"))]
                 Inner::Ancestor(sandbox) => descends_from(pid, *sandbox),
             }
         }
@@ -117,8 +163,11 @@ enum Inner {
     /// The pid namespace of the sandbox.
     #[cfg(target_os = "linux")]
     Namespace(Namespace),
-    /// The sandbox process; peers must descend from it.
-    #[cfg(target_os = "macos")]
+    /// The macOS sandbox process or an explicit test ancestor.
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "test-support")
+    ))]
     Ancestor(StartKey),
 }
 
@@ -241,7 +290,11 @@ pub(crate) fn option_len<T>() -> libc::socklen_t {
 
 /// Walk `pid`'s parent chain to `sandbox`. Each parent must have started no
 /// later than its child, so a recycled parent pid ends the walk.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(
+    target_os = "macos",
+    test,
+    all(target_os = "linux", feature = "test-support")
+))]
 pub(crate) fn descends_from(pid: u32, sandbox: StartKey) -> Result<(), String> {
     let (mut current, mut parent) =
         start_and_parent(pid).ok_or_else(|| "peer exited".to_owned())?;

@@ -66,7 +66,8 @@ pub struct Boundary {
     /// Directories or files the child may also modify. A directory that does
     /// not exist yet is created, owner-only, when the grants are compiled:
     /// the grant names it, and a rule cannot bind to an inode that is not
-    /// there.
+    /// there. [`Compiled::resolved_write_roots`] records the path used for
+    /// each entry, in the same order.
     ///
     /// The grant includes read rights, so the child can read what it writes.
     /// Where the root is at or above a [`Self::read_denies`] entry or a
@@ -168,6 +169,7 @@ impl Boundary {
             }
             grants.extend(carve::carve_out_boundary(&path, &denied, &excluded)?);
         }
+        let mut resolved_write_roots = Vec::with_capacity(self.write.len());
         for root in &self.write {
             // The same resolution a caller's check used, created without
             // following a link out of it: the rule binds the inode the check
@@ -177,6 +179,7 @@ impl Boundary {
             grants.extend(carve::carve_out_write(
                 &path, &denied, &excluded, &reallowed,
             )?);
+            resolved_write_roots.push(path);
         }
         for file in &self.write_files {
             let Some(path) = existing_canonical(file) else {
@@ -199,6 +202,7 @@ impl Boundary {
         }
         Ok(Compiled {
             grants: dedupe(grants),
+            resolved_write_roots,
             notices,
         })
     }
@@ -251,6 +255,9 @@ pub struct Extra<'a> {
 pub struct Compiled {
     /// The rules for the ruleset, in order, without repeats.
     pub grants: Vec<PathGrant>,
+    /// The physical paths used for [`Boundary::write`], in input order,
+    /// including repeats. [`Boundary::write_files`] contributes no entries.
+    pub resolved_write_roots: Vec<PathBuf>,
     /// What the compilation could only partly hold, for the caller to log.
     pub notices: Vec<Notice>,
 }

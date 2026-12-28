@@ -185,6 +185,15 @@ such calls on a Unix socket, and the crate answers one question for it: is the
 process on the other end inside the sandbox the host spawned? The answer comes from
 the kernel, never from anything the child says.
 
+For tests that call the broker from the test process itself, enable
+`test-support` in `[dev-dependencies]` and use
+`Anchor::for_ancestor(std::process::id())`. On Linux and macOS this admits the
+named process and its descendants, subject to the usual user and process
+identity checks. Ancestry is weaker than Linux pid namespace confinement.
+The feature is off by default. Cargo can unify features across dependencies,
+so check that `test-support` is absent from the production dependency graph.
+Always use `Anchor::for_sandbox` in production. Its checks are unchanged.
+
 ```rust,no_run
 # use std::sync::Arc;
 # use cw_sandbox::broker::{Anchor, Handler, Limits, RunSocket, Server};
@@ -265,7 +274,9 @@ two answered refusals say are the handler's.
 - **A write root is created where it resolved.** `create_write_root` creates each
   missing component owner-only, inspects each without following it, refuses a link or
   a non-directory in the way, and fails if the result resolves anywhere else. An
-  existing directory is never modified.
+  existing directory is never modified. `Compiled::resolved_write_roots` gives the
+  physical path used for each `Boundary::write` entry, in order, including repeats.
+  Entries in `Boundary::write_files` do not add to this list.
 - **A read restriction binds every grant.** Landlock has no deny, so a restricted
   path is withheld by not granting its ancestors. A read deny keeps no granted
   ancestor at all, so it cannot be listed either. A read exclusion keeps its directory
@@ -374,7 +385,7 @@ Bubblewrap's:
   none. Bubblewrap sets one variable itself: `PWD`, the directory it starts the
   program in.
 
-The broker's:
+The broker makes these guarantees with `Anchor::for_sandbox`.
 
 - **Only a peer inside the anchored sandbox reaches the handler.** The peer must run
   as the server's own user. On Linux its pid namespace must be the one whose leader
