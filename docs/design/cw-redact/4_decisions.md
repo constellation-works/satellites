@@ -204,6 +204,32 @@ The three projects' formats are in their stored data already and are each a cont
 - Orbit's rules that recognise its own markers inside a pattern (`\[REDACTED[A-Z_]*\]`) go away: findings are computed on the original text, so no rule ever sees a marker.
 - A caller whose callback varies with length must keep it a fixed point at its own output length: a marker that prints the length it was given is refused at build, and would churn if it were accepted. A caller that adds value names later through `with_values` gets the same sampled check for the new labels.
 
+## Match the original value and one percent-decoded reading
+
+**Status:** accepted on 2026-12-29.
+**Principles:** CP-1, CP-3.
+
+### Decision
+
+Keep exact matches and interpret each complete `%HH` escape once in a second reading. Both readings use the same index. Compare the decoded bytes with registered values and report spans in the original input. The same rule applies across stream chunks ([design, section 3.1](2_design.md#31-live-values)).
+
+### Consequences
+
+A spelling that preserves a literal escape while encoding other bytes can have a different meaning after decoding. Register both forms when both are sensitive. For example, registering `a%2Fb c` and `a/b c` covers `a%2Fb%20c` as well as the original. This also masks the plain text `a/b c`. The matcher neither recursively decodes input nor treats a plus sign as a space.
+
+## Count rejected candidates in the traversal cost
+
+**Status:** accepted on 2026-12-29.
+**Principles:** CP-4, CP-5.
+
+### Decision
+
+Widen the bound for live-value traversal from input bytes plus actual matches to input bytes plus all automaton outputs. A value may begin inside an escape. The index reports possible suffixes, then the matcher checks the preceding digits in bounded time. This approach avoids a separate table of possible interpretations and a new limit on registrations ([design, section 7](2_design.md#7-security-review)).
+
+### Consequences
+
+Nested suffixes can produce many candidates at one position, even on raw input with no matches. Count transitions and outputs separately for each reading. Only accepted findings enter the span merge. The existing [B7 measurement and exception](references/benchmark.md#stage-3-speed) remain unchanged.
+
 ## Task References
 
 Stage 0 was measured under ORB-39124 and reconciled under ORB-39384; the record is [references/benchmark.md](references/benchmark.md).
