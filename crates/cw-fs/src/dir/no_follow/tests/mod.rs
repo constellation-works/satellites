@@ -48,25 +48,66 @@ fn a_replacement_link_never_receives_the_new_directory_mode() -> TestResult {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn the_unreadable_fallback_does_not_follow_a_link_after_inspection() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let parent = rustix::fs::open(root.path(), OPEN, Mode::empty())?;
-    let path = root.path().join("child");
-    let entry = fixture(&parent, &path);
-    let target = root.path().join("target");
-    fs::create_dir(&target)?;
-    fs::set_permissions(&target, Permissions::from_mode(0o750))?;
-    fs::create_dir(&path)?;
-    fs::set_permissions(&path, Permissions::from_mode(0o200))?;
-    let before = rustix::fs::statat(&parent, entry.name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
-    entry.validate(&before)?;
-    fs::remove_dir(&path)?;
-    symlink(&target, &path)?;
-    assert!(matches!(
-        entry.restore_by_name(&before),
-        Err(Error::Symlink { .. })
-    ));
-    assert_eq!(fs::metadata(&target)?.mode() & 0o777, 0o750);
+fn an_unopenable_replacement_keeps_its_mode_on_creation_and_retry() -> TestResult {
+    // Root can open either mode, so there is no denied open to exercise.
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    for mode in [0o200, 0] {
+        let root = tempfile::tempdir()?;
+        let parent = rustix::fs::open(root.path(), OPEN, Mode::empty())?;
+        let path = root.path().join("child");
+        let entry = fixture(&parent, &path);
+        fs::create_dir(&path)?;
+        // Replace the entry between mkdirat and the first open.
+        fs::rename(&path, root.path().join("original"))?;
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, Permissions::from_mode(mode))?;
+        let created = entry.created();
+        let after_creation = fs::metadata(&path)?.mode() & 0o777;
+        let retry = entry.ensure();
+        let after_retry = fs::metadata(&path)?.mode() & 0o777;
+        fs::set_permissions(&path, Permissions::from_mode(0o700))?;
+        assert_eq!(after_creation, mode);
+        assert_eq!(after_retry, mode);
+        for result in [created, retry] {
+            assert!(matches!(
+                result,
+                Err(Error::Io { path: failed, source, .. })
+                    if failed == path && source.kind() == std::io::ErrorKind::PermissionDenied
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn repair_stays_with_the_open_directory_when_its_name_is_replaced() -> TestResult {
+    for mode in [0o200, 0] {
+        let root = tempfile::tempdir()?;
+        let parent = rustix::fs::open(root.path(), OPEN, Mode::empty())?;
+        let path = root.path().join("child");
+        let entry = fixture(&parent, &path);
+        fs::create_dir(&path)?;
+        let bound = entry.open()?;
+        // Keep a descriptor across the mode change to exercise the repair
+        // boundary even when a fresh open would be denied.
+        fs::set_permissions(&path, Permissions::from_mode(mode))?;
+        let original = root.path().join("original");
+        fs::rename(&path, &original)?;
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, Permissions::from_mode(0o750))?;
+        assert!(matches!(
+            entry.finish(&bound),
+            Err(Error::Io {
+                action: "verify new directory",
+                ..
+            })
+        ));
+        assert_eq!(fs::metadata(&original)?.mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&path)?.mode() & 0o777, 0o750);
+    }
     Ok(())
 }
 
@@ -126,28 +167,6 @@ fn the_first_inspection_refuses_group_or_other_access_before_mode_repair() -> Te
             entry.created(),
             Err(Error::Io {
                 action: "validate new directory",
-                ..
-            })
-        ));
-        assert_eq!(fs::metadata(&path)?.mode() & 0o777, mode);
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn the_by_name_fallback_refuses_readable_or_searchable_modes() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let parent = rustix::fs::open(root.path(), OPEN, Mode::empty())?;
-    let path = root.path().join("child");
-    let entry = fixture(&parent, &path);
-    fs::create_dir(&path)?;
-    for mode in [0o100, 0o300, 0o400, 0o500, 0o600, 0o700] {
-        fs::set_permissions(&path, Permissions::from_mode(mode))?;
-        assert!(matches!(
-            entry.unreadable(),
-            Err(Error::Io {
-                action: "open new directory",
                 ..
             })
         ));

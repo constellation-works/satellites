@@ -239,8 +239,21 @@ mod no_follow {
         }
     }
 
+    // An ordinary macOS caller cannot open either mode for repair.
+    #[cfg(target_os = "macos")]
+    fn refused_mode(case: &Path) -> Option<u32> {
+        if rustix::process::geteuid().is_root() {
+            return None;
+        }
+        match case.file_name()?.to_str()? {
+            "577" => Some(0o200),
+            "777" => Some(0),
+            _ => None,
+        }
+    }
+
     #[test]
-    fn restrictive_umasks_leave_every_new_directory_private_and_usable() -> TestResult {
+    fn restrictive_umasks_restore_owner_access_or_report_the_unopened_directory() -> TestResult {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         for mask in ["000", "477", "177", "377", "577", "777"] {
@@ -260,6 +273,15 @@ mod no_follow {
                 .arg(std::env::current_exe()?)
                 .args(["--ignored", "--exact", "no_follow::create_in_child"]);
             UmaskChild(command.spawn()?).check(mask)?;
+            #[cfg(target_os = "macos")]
+            if let Some(expected) = refused_mode(&case) {
+                let new = case.join("new");
+                let mode = fs::symlink_metadata(&new)?.mode() & 0o7777;
+                fs::set_permissions(&new, Permissions::from_mode(0o700))?;
+                assert_eq!(mode, expected);
+                assert!(!new.join("child").try_exists()?);
+                continue;
+            }
             for path in [case.join("new"), case.join("new/child")] {
                 assert_eq!(fs::symlink_metadata(&path)?.mode() & 0o7777, 0o700);
             }
@@ -272,7 +294,22 @@ mod no_follow {
     fn create_in_child() -> TestResult {
         let root = std::env::var_os("CW_FS_UMASK_TEST_ROOT").ok_or("missing temporary root")?;
         assert_eq!(std::env::current_dir()?, Path::new(&root));
-        create_private_dir_no_follow(Path::new("new/child"))?;
+        let result = create_private_dir_no_follow(Path::new("new/child"));
+        #[cfg(target_os = "macos")]
+        if refused_mode(Path::new(&root)).is_some() {
+            let err = result.expect_err("an unreadable directory needs a descriptor");
+            assert!(
+                matches!(
+                    &err,
+                    Error::Io { action: "open new directory", path, source }
+                        if path == Path::new("new")
+                            && source.kind() == std::io::ErrorKind::PermissionDenied
+                ),
+                "{err:?}"
+            );
+            return Ok(());
+        }
+        result?;
         Ok(())
     }
 
