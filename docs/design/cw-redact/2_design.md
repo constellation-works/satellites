@@ -382,7 +382,7 @@ The Betterleaks row above is the author's tuned end-to-end run, not the default-
 
 ### 5.3 The bars
 
-The [stage 0 report](references/benchmark.md) preserves the original proposals. The [approved bars](4_decisions.md#the-bars-are-set-from-a-measured-baseline) below add one constraint to every bar. **Never fall below the best of the three existing copies on that bar.** Use the same inputs and scoring, compare unrounded counts or ratios, and prefer lower damage and lower runtime. Record missing comparisons before claiming a pass.
+The [stage 0 report](references/benchmark.md) preserves the original proposals. The [approved bars](4_decisions.md#the-bars-are-set-from-a-measured-baseline) below add one constraint to every bar. **Never fall below the best of the three existing copies on that bar.** Use the same inputs and scoring, compare unrounded counts or ratios, and prefer lower damage and lower runtime. Record missing comparisons before claiming a pass. The only accepted exception is the [stage 3 B7 result](references/benchmark.md#stage-3-speed) for the measured implementation.
 
 | Bar | Corpus | Passing |
 | --- | --- | --- |
@@ -410,7 +410,7 @@ B1, B8, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`.
 | 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks (default rules) and Kingfisher on C1 and C3; records a ratio-only `cl100k_base` token-efficiency count split at 2.5 with equality in `At or above 2.5` ([section 3.3](#33-filters), configuration 1); full reproduction of configuration 1 remains unrun | `references/benchmark.md`; the bars in 5.3 become numbers |
 | 1, core | values and forms, the copies' rules, spans, `text`, `bytes`, `json`, `scan`, markers | B1, B6. Each adopter decides separately when to switch. |
 | 2, streams | `Stream` | B8 — B1 at every split |
-| 3, rules | Search ended. Keep the core and stream unchanged. | B3 and B4 missed jointly. See [B7](references/benchmark.md#stage-3-speed). No new full C3 run for B2. |
+| 3, rules | Search ended. Keep the core and stream unchanged. | No configuration met both B3 and B4. The operator accepted the [B7 exception](references/benchmark.md#stage-3-speed). No new full C3 run for B2. |
 | 4, wide | deferred pending a separate decision after stages 1–3 | B5 if commissioned |
 | 5, Orbit | Orbit switches, after Orbit 1.0.0 | Orbit's own redaction tests, with each difference listed in C2 |
 

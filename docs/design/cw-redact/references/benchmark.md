@@ -493,7 +493,7 @@ The split floors round up the B4 rate for comparison. Only the combined row uses
 
 ## Stage 3 speed
 
-**B7 remains open for a decision. The result fell short of the best copy.** On the log, `cw-redact` beat Orbit's `redact_all` at every registration count, but scribe and canon were faster at 20 values. In the dense case the crate masked the entire input in one span at every density. Other implementations' dense timings show cost only. They need not enumerate the same overlaps.
+**The operator accepted the measured B7 result on 2026-12-29 as an exception to the best-copy floor.** On the log, `cw-redact` beat Orbit's `redact_all` at every registration count, but scribe and canon were faster at 20 values. In the dense case the crate masked the entire input in one span at every density. Other implementations' dense timings show cost only. They need not enumerate the same overlaps.
 
 The timed functions do different work. Scribe's `mask` replaces literal values in sequence before its shape pass. Canon's `mask_value` uses non-overlapping literal matches and skips values joined to word characters. Neither expands explicit values into the base64 alignments checked by `cw-redact` or collects every overlapping occurrence before choosing a marker. At 20 registrations the crate indexed 80 live strings with 140 forms. These differences explain what the comparison includes. The timings do not isolate the cost of any one check.
 

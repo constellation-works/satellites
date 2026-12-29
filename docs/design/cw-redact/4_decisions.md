@@ -46,7 +46,7 @@ The alternative was to port Orbit's module as it stands and improve it afterward
 
 ### Decision
 
-Use the [stage 0 measurements](references/benchmark.md) and the margins in [section 5.3](2_design.md#53-the-bars). On every bar the candidate must also do at least as well as the best of Orbit, scribe and canon. Orbit detected 235 of 474 provider tokens, ahead of both reference scanners. The 0.02 margin alone would allow 226 detections. B4 requires at least 235.
+Use the [stage 0 measurements](references/benchmark.md) and the margins in [section 5.3](2_design.md#53-the-bars). The candidate must also do at least as well as the best of Orbit, scribe and canon on each bar, with one [stage 3 speed exception](#stage-3-keeps-the-existing-rules). Orbit detected 235 of 474 provider tokens, ahead of both reference scanners. The 0.02 margin alone would allow 226 detections. B4 requires at least 235.
 
 Measure B3 and B4 on the **same strict configuration**. Keep the copies’ rules and test additional provider patterns with their context, boundaries and counterexamples. Score the combined findings with checksum filters off on C1. Count a labelled row once even when rules overlap. B3 requires at least one true positive and at least 49 true positives for every false positive **overall**. B4 counts true positives on the provider subset only. For example, 235 total true positives, all on that subset, permit at most four false positives. The zero-damage check on C3 is separate.
 
@@ -73,6 +73,8 @@ At the provider floor, the first trial reached only 83.11% precision. In the sec
 ### Decision
 
 End the search. Keep the rules shipped in stages 1 and 2. Import no Betterleaks rules and do no further tuning. Neither a precision gain on its own nor provider recall on its own qualifies a configuration.
+
+The operator accepted the measured B7 result as an exception to the best-copy floor on 2026-12-29. With 20 live values on a1, the median time per log was 229.6 µs for `cw-redact`, 336.7 µs for Orbit, 110.7 µs for scribe and 95.0 µs for canon. This closes stage 3 without further speed work. The exception leaves B3 and B4 unchanged.
 
 ### Consequences
 
