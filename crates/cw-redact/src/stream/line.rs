@@ -9,9 +9,24 @@ pub(super) struct Line {
     input: String,
     live: Vec<Finding>,
     pem: Pem,
+    left_identifier: bool,
+    waiting: bool,
 }
 
 impl Line {
+    fn candidates(&self, filter: &Redactor) -> Vec<Finding> {
+        let active = filter.matcher.active(&self.input);
+        let mut hits = filter.candidates(&self.input, &self.live, &active);
+        if self.left_identifier {
+            hits.retain(|hit| hit.span.start != 0 || !filter.rules.token(hit));
+        }
+        hits
+    }
+
+    fn trailing(&self, filter: &Redactor, hit: &Finding) -> bool {
+        hit.span.end == self.input.len() && filter.rules.token(hit)
+    }
+
     pub(super) fn append(
         &mut self,
         filter: &Redactor,
@@ -20,6 +35,11 @@ impl Line {
         out: &mut String,
     ) {
         if let Some(label) = name {
+            if self.waiting
+                && let Some(ch) = text.chars().next()
+            {
+                self.neighbor(filter, out, ch, true);
+            }
             let start = self.input.len();
             self.live.push(Finding {
                 span: start..start + text.len(),
@@ -29,12 +49,16 @@ impl Line {
             });
         }
         for (index, ch) in text.char_indices() {
+            if self.waiting {
+                self.neighbor(filter, out, ch, false);
+            }
             self.input.push(ch);
             self.pem.step(&self.input, ch);
             if name.is_some() && index + ch.len_utf8() < text.len() {
                 continue;
             }
             if ch == '\n' || self.input.len() >= LINE_LIMIT {
+                self.waiting = false;
                 self.boundary(filter, out);
             }
         }
@@ -47,12 +71,64 @@ impl Line {
     }
 
     pub(super) fn render(&mut self, filter: &Redactor, out: &mut String) {
+        self.segment(filter, out, Some(false));
+    }
+
+    // The first finalized scalar after a possible token supplies the
+    // missing boundary. A live span is indivisible and acts as a delimiter.
+    fn neighbor(&mut self, filter: &Redactor, out: &mut String, ch: char, live: bool) {
+        let joined = !live && filter.rules.identifier(ch);
+        if self.input.len() < LINE_LIMIT {
+            self.waiting = joined;
+            return;
+        }
+        self.waiting = false;
+        // A partial header at the cap must survive if this scalar extends it.
+        if let Some(cut) = self.pem.partial_start(&self.input)
+            && (Pem::BEGIN[self.input.len() - cut..].starts_with(ch)
+                || (ch == '-' && self.input.ends_with('-')))
+        {
+            self.split(filter, out, cut, None);
+        } else if joined {
+            // The neighbor may continue the token itself.
+            self.split(filter, out, self.input.len(), None);
+        } else {
+            self.segment(filter, out, Some(false));
+        }
+    }
+
+    // Check token edges before merging. Dropping a merged token could
+    // discard a live or context finding that overlaps it.
+    fn segment(&mut self, filter: &Redactor, out: &mut String, right_identifier: Option<bool>) {
         if self.input.is_empty() {
             return;
         }
-        let active = filter.matcher.active(&self.input);
-        let hits = filter.shapes(&self.input, std::mem::take(&mut self.live), &active);
-        filter.render(&self.input, hits, out);
+        let ends_live = self
+            .live
+            .last()
+            .is_some_and(|hit| hit.span.end == self.input.len());
+        let mut hits = self.candidates(filter);
+        let at_end = |hit: &Finding| self.trailing(filter, hit);
+        match right_identifier {
+            None if hits.iter().any(at_end) => {
+                // A following identifier byte can itself extend the token.
+                // Keep it on this line while there is space. Repeated flushes
+                // need no rescan until the identifier ends.
+                self.waiting = true;
+                return;
+            }
+            Some(true) => hits.retain(|hit| !at_end(hit)),
+            _ => {}
+        }
+        self.waiting = false;
+        self.left_identifier = !ends_live
+            && self
+                .input
+                .chars()
+                .next_back()
+                .is_some_and(|ch| filter.rules.identifier(ch));
+        hits.append(&mut self.live);
+        filter.render(&self.input, crate::scan::merge(hits), out);
         self.input.clear();
         self.pem = Pem::default();
     }
@@ -60,14 +136,61 @@ impl Line {
     // Leave a possible header prefix for the next chunk, even if it
     // straddles the line cap. A run touching that prefix stays intact.
     fn boundary(&mut self, filter: &Redactor, out: &mut String) {
-        if self.pem.inside {
+        if self.pem.inside || self.waiting {
             return;
         }
         let candidate = self.pem.candidate(&self.input);
-        let Some(mut cut) = candidate.or_else(|| self.pem.partial_start(&self.input)) else {
-            self.render(filter, out);
+        let Some(cut) = candidate.or_else(|| self.pem.partial_start(&self.input)) else {
+            self.segment(filter, out, None);
             return;
         };
+        // The partial header can itself be the tail of a complete token.
+        // Preserve both readings until a neighbor or EOF settles the cut.
+        if candidate.is_none()
+            && cut > 0
+            && self
+                .candidates(filter)
+                .iter()
+                .any(|hit| self.trailing(filter, hit))
+        {
+            self.waiting = true;
+            return;
+        }
+        self.split(filter, out, cut, candidate);
+    }
+
+    fn split(
+        &mut self,
+        filter: &Redactor,
+        out: &mut String,
+        mut cut: usize,
+        candidate: Option<usize>,
+    ) {
+        // A token can extend into the header prefix, and a live run can
+        // overlap that token. Merging first finds the whole connected span
+        // without repeatedly moving the cut back through individual hits.
+        let mut spans = self.candidates(filter);
+        spans.retain(|hit| filter.rules.token(hit));
+        spans.extend(self.live.iter().cloned());
+        let end = self.input.len();
+        let mut forced_split = false;
+        if let Some(hit) = crate::scan::merge(spans).into_iter().find(|hit| {
+            hit.span.start < cut && (hit.span.end > cut || cut == end && hit.span.end == end)
+        }) {
+            // A token filling the entire buffer cannot move to another
+            // segment. The live union still takes precedence over the cap.
+            if hit.span.start > 0 || end < LINE_LIMIT {
+                cut = hit.span.start;
+            } else {
+                // When a header prefix has to stay behind, its dashes are
+                // inside the matched token. Keep masking the complete prefix.
+                forced_split = true;
+            }
+        }
+        if cut == end {
+            self.segment(filter, out, Some(true));
+            return;
+        }
         let count = self.live.partition_point(|hit| hit.span.end <= cut);
         if let Some(hit) = self.live.get(count) {
             cut = cut.min(hit.span.start);
@@ -78,12 +201,18 @@ impl Line {
         }
         let tail = self.input.split_off(cut);
         let mut later = self.live.split_off(count);
+        let after_delimiter = self.pem.after_delimiter.saturating_sub(cut);
+        let joined = !forced_split
+            && later.first().is_none_or(|hit| hit.span.start != cut)
+            && tail
+                .chars()
+                .next()
+                .is_some_and(|ch| filter.rules.identifier(ch));
+        self.segment(filter, out, Some(joined));
         for hit in &mut later {
             hit.span.start -= cut;
             hit.span.end -= cut;
         }
-        let after_delimiter = self.pem.after_delimiter.saturating_sub(cut);
-        self.render(filter, out);
         self.pem.after_delimiter = after_delimiter;
         self.pem.delimiter = candidate.map(|start| start - cut);
         self.input = tail;

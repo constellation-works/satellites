@@ -460,7 +460,7 @@ fn a_long_label_preserves_a_later_header_at_the_line_cap() {
 }
 
 #[test]
-fn flush_can_hide_a_straddling_shape_and_expose_a_glued_token() {
+fn flush_can_hide_a_straddling_shape() {
     let filter = Redactor::builder().build().unwrap();
     let token = format!("sk-{}", "A".repeat(25));
     assert_eq!(filter.text(&token), "[REDACTED:api-key]");
@@ -473,26 +473,190 @@ fn flush_can_hide_a_straddling_shape_and_expose_a_glued_token() {
     out += &stream.push(&token[13..]).unwrap();
     out += &stream.finish().unwrap();
     assert_eq!(out, token);
+}
 
-    // Expose: the flush cuts the token off from the identifier character
-    // that makes one-shot leave it alone, so the stream masks it.
-    let glued = format!("abc{token}");
-    assert_eq!(filter.text(&glued), glued);
+#[test]
+fn token_edges_preserve_identifier_context_across_flush_and_line_cap() {
+    let filter = Redactor::builder().max_pending_bytes(0).build().unwrap();
+    let token = format!("sk-{}", "A".repeat(25));
+    for (left, right, expected) in [
+        ("abc", token.as_str(), format!("abc{token}")),
+        ("é", &token, format!("é{token}")),
+        (&token, "_éx", format!("{token}_éx")),
+        (&token, "\u{301}", format!("{token}\u{301}")),
+        (&token, "-é", format!("{token}-é")),
+        ("!", &token, "![REDACTED:api-key]".into()),
+        (&token, "!", "[REDACTED:api-key]!".into()),
+        (&token, "", "[REDACTED:api-key]".into()),
+    ] {
+        assert_eq!(filter.text(&format!("{left}{right}")), expected);
+        for pad in [String::new(), " ".repeat(8192 - left.len())] {
+            let mut stream = filter.stream();
+            let mut out = stream.push(&format!("{pad}{left}")).unwrap();
+            out += &stream.flush().unwrap();
+            assert_eq!(stream.flush().unwrap(), "");
+            out += &stream.push("").unwrap();
+            out += &stream.push(right).unwrap();
+            out += &stream.finish().unwrap();
+            assert_eq!(out, format!("{pad}{expected}"));
+        }
+    }
+}
+
+#[test]
+fn a_flush_waits_for_the_end_of_a_complete_token() {
+    let filter = Redactor::builder().build().unwrap();
+    let token = format!("sk-{}", "A".repeat(25));
+    for suffix in ["X", "-", "-X", "_", "Xé"] {
+        let input = format!("{token}{suffix}");
+        let mut stream = filter.stream();
+        let mut out = stream.push(&token).unwrap();
+        assert_eq!(stream.flush().unwrap(), "");
+        for ch in suffix.chars() {
+            out += &stream.push(&ch.to_string()).unwrap();
+            out += &stream.flush().unwrap();
+        }
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&input));
+    }
     let mut stream = filter.stream();
-    let mut out = stream.push("abc").unwrap();
-    out += &stream.flush().unwrap();
-    out += &stream.push(&token).unwrap();
-    out += &stream.finish().unwrap();
-    assert_eq!(out, "abc[REDACTED:api-key]");
+    assert_eq!(stream.push(&format!("{token}-")).unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "");
+    assert_eq!(stream.finish().unwrap(), "[REDACTED:api-key]");
+}
 
-    let glued = format!("{token}_éx");
-    assert_eq!(filter.text(&glued), glued);
+#[test]
+fn a_token_ending_in_a_possible_header_at_the_cap_keeps_its_boundary() {
+    let filter = Redactor::builder().build().unwrap();
+    for tail in ["-", "-----BE", "-----BEGIN"] {
+        let token = format!("sk-{}{}", "A".repeat(25), tail);
+        let line = format!("{}{token}", " ".repeat(8192 - token.len()));
+        for suffix in ["", "!", "é", " "] {
+            let mut stream = filter.stream();
+            let mut out = stream.push(&line).unwrap();
+            out += &stream.flush().unwrap();
+            out += &stream.push(suffix).unwrap();
+            out += &stream.finish().unwrap();
+            assert_eq!(out.trim_start(), filter.text(&format!("{token}{suffix}")));
+        }
+    }
+}
+
+#[test]
+fn a_possible_header_shifts_across_a_waiting_token_at_the_cap() {
+    let filter = Redactor::builder().build().unwrap();
+    let token = format!("sk-{}-----", "A".repeat(25));
+    let line = format!("{}{token}", " ".repeat(8192 - token.len()));
+    let mut stream = filter.stream();
+    let mut out = stream.push(&line).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push("-BEGIN PRIVATE KEY-----\nfixture\n").unwrap();
+    out += &stream.finish().unwrap();
+    let input = format!("{line}-BEGIN PRIVATE KEY-----\nfixture\n");
+    assert!(!out.contains("fixture"));
+    assert!(!out.contains("sk-"));
+    assert_eq!(out, filter.text(&input));
+}
+
+#[test]
+fn provider_tokens_and_pending_headers_stay_together() {
+    let filter = Redactor::builder().build().unwrap();
+    for width in [18, 25] {
+        let token = format!("sk-{}", "A".repeat(width));
+        for prefix in ["-----BEGIN ", "-----BEGIN RSA"] {
+            let first = format!("{token}{prefix}");
+            for tail in ["sample\n", " PRIVATE KEY-----\nfixture\n"] {
+                let input = format!("{first}{tail}");
+                let mut stream = filter.stream();
+                let mut out = stream.push(&first).unwrap();
+                out += &stream.flush().unwrap();
+                out += &stream.push(tail).unwrap();
+                out += &stream.finish().unwrap();
+                assert!(!out.contains("sk-"));
+                assert_eq!(out, filter.text(&input));
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_the_segment_edge_keeps_overlapping_live_runs_intact() {
+    let filter = Redactor::builder().value("live", "!sk-A").build().unwrap();
+    let first = format!("pad !sk-{}-----BEGIN RSA ", "A".repeat(25));
+    for tail in ["sample\n", "PRIVATE KEY-----\nfixture\n"] {
+        let mut stream = filter.stream();
+        let mut out = stream.push(&first).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(tail).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&format!("{first}{tail}")));
+        assert_eq!(out.matches("[REDACTED:live]").count(), 1);
+    }
+}
+
+#[test]
+fn a_token_can_continue_in_the_next_segment_within_the_line_budget() {
+    let filter = Redactor::builder().build().unwrap();
+    let token = format!("sk-{}", "A".repeat(50));
+    let pad = " ".repeat(8192 - 28);
+    for suffix in ["!", "é"] {
+        let input = format!("{pad}{token}{suffix}");
+        let mut stream = filter.stream();
+        let mut out = stream.push(&input[..8192]).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(&input[8192..]).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&input));
+    }
+
+    let mut stream = filter.stream();
+    let long = format!("{token}{}", "-".repeat(2 * 8192));
+    let mut out = stream.push(&long).unwrap();
+    assert!(!out.is_empty());
+    out += &stream.finish().unwrap();
+    assert!(!out.contains("sk-"));
+}
+
+#[test]
+fn waiting_for_a_token_edge_respects_caps_and_partial_headers() {
+    let filter = Redactor::builder().build().unwrap();
+    let token = format!("sk-{}", "A".repeat(25));
+    let pad = " ".repeat(8192 - token.len());
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(&format!("{pad}{token}")).unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "");
+    assert_eq!(
+        stream.push("!").unwrap(),
+        format!("{pad}[REDACTED:api-key]")
+    );
+    assert_eq!(stream.finish().unwrap(), "!");
+
     let mut stream = filter.stream();
     let mut out = stream.push(&token).unwrap();
     out += &stream.flush().unwrap();
-    out += &stream.push("_éx").unwrap();
+    out += &stream.push("---").unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push("--BEGIN PRIVATE KEY-----\nfixture\n").unwrap();
     out += &stream.finish().unwrap();
-    assert_eq!(out, "[REDACTED:api-key]_éx");
+    // The token alphabet extends into the header, so the two spans merge.
+    let input = format!("{token}-----BEGIN PRIVATE KEY-----\nfixture\n");
+    assert_eq!(filter.text(&input), "[REDACTED:api-key]");
+    assert_eq!(out, filter.text(&input));
+}
+
+#[test]
+fn live_overlap_survives_suppression_of_an_edge_token() {
+    let filter = Redactor::builder().value("api-key", "BBB").build().unwrap();
+    let token = format!("sk-{}BBB{}", "A".repeat(12), "C".repeat(12));
+    let input = format!("x{token}");
+    let expected = format!("xsk-{}[REDACTED:api-key]{}", "A".repeat(12), "C".repeat(12));
+    assert_eq!(filter.text(&input), expected);
+    let mut stream = filter.stream();
+    let mut out = stream.push("x").unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push(&token).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, expected);
 }
 
 #[test]

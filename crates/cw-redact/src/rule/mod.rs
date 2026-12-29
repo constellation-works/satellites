@@ -98,6 +98,19 @@ impl Rules {
         self.entries.iter().map(|(rule, _, _)| rule.label.as_str())
     }
 
+    pub(crate) fn identifier(&self, ch: char) -> bool {
+        self.identifier.is_match(ch.encode_utf8(&mut [0; 4]))
+    }
+
+    // Rule IDs are unique at compile time. A live label can share an ID.
+    pub(crate) fn token(&self, hit: &Finding) -> bool {
+        !hit.live
+            && self
+                .entries
+                .iter()
+                .any(|(rule, _, _)| rule.token && rule.id == hit.id)
+    }
+
     pub(crate) fn credential(&self, text: &str) -> bool {
         self.full_url.is_match(text)
             || self.entries.iter().any(|(rule, pattern, _)| {
@@ -171,7 +184,7 @@ impl Rules {
         if hit.is_empty() || (rule.context && is_marker(hit.as_str())) {
             return None;
         }
-        let glued = |ch: char| self.identifier.is_match(ch.encode_utf8(&mut [0; 4]));
+        let glued = |ch| self.identifier(ch);
         if rule.token {
             // A following live span will render as a delimiter. Check the
             // original token before any internal literals are replaced.
