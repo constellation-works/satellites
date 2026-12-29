@@ -258,6 +258,58 @@ fn quoted_assignments_keep_delimiters_and_escaped_quotes() {
 }
 
 #[test]
+fn quoted_assignments_cut_off_by_the_end_of_input_are_masked() {
+    let filter = Redactor::builder().build().unwrap();
+    for (quote, id) in [('\'', "single-quoted"), ('"', "double-quoted")] {
+        for key in ["api_key", "serviceApiKey", "\"api_key\""] {
+            for value in [
+                "demo-value".to_owned(),
+                "demo value, more; text".to_owned(),
+                r"demo\".to_owned(),
+                r"demo\\".to_owned(),
+                format!(r"demo\{quote}inner"),
+                format!(r"demo\{quote}inner\"),
+                format!(r"demo\{quote}\"),
+                r"\".to_owned(),
+            ] {
+                let input = format!("before {key}={quote}{value}");
+                let expected = format!("before {key}={quote}[REDACTED:{id}]");
+                assert_eq!(filter.text(&input), expected, "{input}");
+                assert_eq!(filter.text(&expected), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn complete_quoted_assignments_leave_the_following_text() {
+    let filter = Redactor::builder().build().unwrap();
+    for (quote, id) in [('\'', "single-quoted"), ('"', "double-quoted")] {
+        for tail in [
+            " after".to_owned(),
+            format!(" after {quote}other"),
+            format!(r" after it\{quote}s"),
+            ", next=ok".to_owned(),
+            "\nnext line".to_owned(),
+        ] {
+            let input = format!("api_key={quote}demo{quote}{tail}");
+            let expected = format!("api_key={quote}[REDACTED:{id}]{quote}{tail}");
+            assert_eq!(filter.text(&input), expected, "{input}");
+            assert_eq!(filter.text(&expected), expected);
+        }
+        let empty = format!("api_key={quote}{quote} after");
+        assert_eq!(filter.text(&empty), empty);
+    }
+    // A single-quoted value may end in a literal backslash.
+    for tail in ["", " after", r" after it\'s", ", next=ok", "} after"] {
+        let input = format!(r"api_key='demo\'{tail}");
+        let expected = format!("api_key='[REDACTED:single-quoted]'{tail}");
+        assert_eq!(filter.text(&input), expected, "{input}");
+        assert_eq!(filter.text(&expected), expected);
+    }
+}
+
+#[test]
 fn header_and_standalone_bearer_differences_are_deliberate() {
     let filter = Redactor::builder()
         .marker(Marker::new(|_, len| "*".repeat(len.min(3))))

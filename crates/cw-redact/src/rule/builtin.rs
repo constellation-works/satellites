@@ -59,12 +59,28 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
         r"aws[_-]?secret[_-]?access[_-]?key)|[A-Za-z0-9_-]+(?:Api|API)(?i:key))"
     );
     let prefix = format!(r#"(?:^|[^\p{{L}}\p{{N}}_-]){key}["')\]]?[ \t]*(?:=[ \t]*|:[ \t\r\n]*)"#);
+    // `$` is the end of the input: a value cut off inside its quotes is
+    // still a value, with or without the first half of an escape.
+    let single = concat!(
+        r"'(?:",
+        // Closed, with escapes.
+        r"((?:\\[^\r\n]|[^'\\\r\n])+)'",
+        // Cut off after an escaped quote that the value continues past.
+        // This must precede the next branch, which would end at that quote.
+        r"|((?:\\[^'\r\n]|[^'\\\r\n])*\\'",
+        r#"(?:\\[^\r\n]|[^\s"'\\,;)}\]&]|\\$)(?:\\[^\r\n]|[^'\\\r\n])*(?:\\$)?)$"#,
+        // Closed after a literal backslash.
+        r"|([^'\r\n]*\\)'",
+        // Cut off.
+        r"|((?:\\[^\r\n]|[^'\\\r\n])+(?:\\$)?|\\$)$",
+        r")",
+    );
     for (id, tail) in [
-        ("double-quoted", r#""((?:\\[^\r\n]|[^"\\\r\n])+)(?:"|\\?$)"#),
         (
-            "single-quoted",
-            r"'((?:\\[^\r\n]|[^'\\\r\n])+|[^'\r\n]*\\)'",
+            "double-quoted",
+            r#""((?:\\[^\r\n]|[^"\\\r\n])+(?:\\$)?|\\$)(?:"|$)"#,
         ),
+        ("single-quoted", single),
         (
             "assignment",
             r#"((?:\[(?i:REDACTED)(?:[_:][\w.-]+)?\]|[^\s"',;)}\]])+)"#,

@@ -161,7 +161,13 @@ impl Rules {
         offset: usize,
         live: &[Finding],
     ) -> Option<Finding> {
-        let hit = captures.get(rule.capture)?;
+        let hit = if rule.context {
+            // A built-in context rule may capture its secret in one of
+            // several groups, one for each way the value can end.
+            captures.iter().skip(rule.capture).flatten().next()?
+        } else {
+            captures.get(rule.capture)?
+        };
         if hit.is_empty() || (rule.context && is_marker(hit.as_str())) {
             return None;
         }
