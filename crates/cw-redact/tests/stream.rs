@@ -346,3 +346,63 @@ fn complete_private_key_block_releases_and_unclosed_block_masks_at_eof() {
     assert_eq!(out, filter.text(&whole));
     assert!(!out.contains("synthetic"));
 }
+
+#[test]
+fn completed_blocks_and_following_text_keep_their_own_boundaries() {
+    let filter = Redactor::builder().build().unwrap();
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----";
+    let marker = "[REDACTED:private-key]";
+    for split in 1..=5 {
+        let text = format!("{}ok\n", "-".repeat(split));
+        let cases = [
+            (block, marker, split),
+            (text.as_str(), text.as_str(), split),
+            ("Bar\n", "Bar\n", 1),
+        ];
+        for (suffix, expected, offset) in cases {
+            for at_cap in [false, true] {
+                let pad = if at_cap {
+                    "z".repeat(8192 - block.len() - offset)
+                } else {
+                    String::new()
+                };
+                let input = format!("{pad}{block}{suffix}");
+                let cut = pad.len() + block.len() + offset;
+                let mut stream = filter.stream();
+                let mut out = stream.push(&input[..cut]).unwrap();
+                if !at_cap {
+                    out += &stream.flush().unwrap();
+                }
+                out += &stream.push(&input[cut..]).unwrap();
+                out += &stream.finish().unwrap();
+                assert_eq!(out, format!("{pad}{marker}{expected}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_lines_after_a_complete_block_are_released_promptly() {
+    let filter = Redactor::builder().build().unwrap();
+    let input = concat!(
+        "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----",
+        "BEGIN RSA PRIVATE KEY-----\nordinary line\n",
+    );
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(input).unwrap(), filter.text(input));
+    assert_eq!(stream.finish().unwrap(), "");
+}
+
+#[test]
+fn a_long_label_preserves_a_later_header_at_the_line_cap() {
+    let filter = Redactor::builder().build().unwrap();
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----\n";
+    for split in ["-----BEGIN ".len(), "-----BEGIN RSA PRIVATE KEY----".len()] {
+        let mut lead = String::from("-----BEGIN ");
+        lead.push_str(&"A".repeat(8192 - lead.len() - split));
+        let mut stream = filter.stream();
+        let mut out = stream.push(&format!("{lead}{block}")).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, format!("{lead}[REDACTED:private-key]\n"));
+    }
+}
