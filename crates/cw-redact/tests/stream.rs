@@ -118,6 +118,25 @@ fn long_runs_are_not_split_at_the_line_limit() {
 }
 
 #[test]
+fn flush_waits_for_a_conservative_suffix_even_without_a_match() {
+    let filter = Redactor::builder().value("sample", "abjc").build().unwrap();
+    for text in ["jjj", "%6A%6A%6A", "%6"] {
+        assert_eq!(filter.text(text), text);
+        let mut stream = filter.stream();
+        assert_eq!(stream.push(text).unwrap(), "");
+        assert_eq!(stream.flush().unwrap(), "");
+        assert_eq!(stream.push("!").unwrap(), "");
+        assert_eq!(stream.flush().unwrap(), format!("{text}!"));
+        assert_eq!(stream.finish().unwrap(), "");
+
+        let mut stream = filter.stream();
+        assert_eq!(stream.push(text).unwrap(), "");
+        assert_eq!(stream.flush().unwrap(), "");
+        assert_eq!(stream.finish().unwrap(), text);
+    }
+}
+
+#[test]
 fn interactive_prefix_and_line_boundaries() {
     for (value, visible) in [("ABCDEF", "password: "), (" value", "password:")] {
         let filter = Redactor::builder().value("test", value).build().unwrap();
