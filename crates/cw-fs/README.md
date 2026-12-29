@@ -76,11 +76,13 @@ shared. Use `inspect_dir` if the destination must itself be private.
   can supersede the umask. A new directory already at `0700` needs no change.
   Repair through an `O_PATH` descriptor requires a working `/proc/self/fd`
   on procfs. If it is unavailable the helper returns an error.
-- On macOS, when neither search nor read access is available (`0200` or
-  `0000`), the helper checks the entry and uses a no-follow mode change
-  relative to the parent. A same-user replacement with a different real
-  directory in that interval could receive the mode before the final check
-  reports the change.
+- On macOS the helper restores permissions through an open directory
+  descriptor. If the new directory permits neither search nor reading
+  (typically mode `0200` or `0000`), an ordinary caller gets an error naming
+  that component. The directory remains at its initial mode and the helper
+  creates no descendants beneath it. Changing the umask and retrying
+  does not repair an existing directory. Its owner must first verify the
+  directory and restore access.
 - On other Unix platforms the helper opens directories for reading.
   If the umask removes owner read permission, creation may return an
   error and leave the directory in place.

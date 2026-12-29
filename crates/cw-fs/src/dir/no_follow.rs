@@ -69,12 +69,10 @@ impl Entry<'_> {
     }
 
     fn created(&self) -> Result<OwnedFd> {
-        match self.open() {
-            Ok(child) => self.finish(&child),
-            #[cfg(target_os = "macos")]
-            Err(Errno::ACCESS) => self.unreadable(),
-            Err(err) => Err(self.failure("open new directory", err)),
-        }
+        let child = self
+            .open()
+            .map_err(|err| self.failure("open new directory", err))?;
+        self.finish(&child)
     }
 
     fn finish(&self, child: &OwnedFd) -> Result<OwnedFd> {
@@ -84,29 +82,6 @@ impl Entry<'_> {
             restore(child).map_err(|err| self.failure("set directory mode", err))?;
         }
         self.verify(&before)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn unreadable(&self) -> Result<OwnedFd> {
-        let before = fs::statat(self.parent, self.name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|err| self.failure("inspect directory", err))?;
-        self.validate(&before)?;
-        if !matches!(before.st_mode & 0o777, 0o200 | 0) {
-            return Err(self.failure("open new directory", Errno::ACCESS));
-        }
-        self.restore_by_name(&before)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn restore_by_name(&self, before: &Stat) -> Result<OwnedFd> {
-        fs::chmodat(
-            self.parent,
-            self.name,
-            Mode::RWXU,
-            AtFlags::SYMLINK_NOFOLLOW,
-        )
-        .map_err(|err| self.failure("set directory mode", err))?;
-        self.verify(before)
     }
 
     fn validate(&self, child: &Stat) -> Result<()> {
@@ -161,16 +136,18 @@ impl Entry<'_> {
 /// As elsewhere in this crate, callers supply trusted ancestors and trust
 /// processes of the same user. POSIX `mkdirat` returns no descriptor, so a
 /// replacement before the first inspection cannot always be distinguished.
-/// Linux may need procfs to restore permissions. On macOS a new directory
-/// with mode `0200` or `0000` may require a no-follow update by name between
-/// identity checks. Other Unix platforms may require read permission to
-/// open a directory for repair. No parent directory is flushed.
+/// Linux may need procfs to restore permissions. On macOS, repair requires
+/// opening the directory for search or reading. If neither is possible
+/// (typically mode `0200` or `0000`), the call fails without changing the mode.
+/// Retrying with a different umask leaves existing permissions unchanged.
+/// Other Unix platforms may require read permission. No parent is flushed.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Symlink`] for a detected link and [`Error::Io`] for an
 /// empty path, a parent component, or failure to open, create or verify a
-/// directory. A failure can leave newly created directories in place.
+/// directory. If a new directory cannot be opened for repair, the error
+/// names that component. It and earlier components can remain in place.
 pub fn create_private_dir_no_follow(dir: &Path) -> Result<()> {
     if dir.as_os_str().is_empty()
         || dir
