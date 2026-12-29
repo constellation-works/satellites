@@ -44,8 +44,12 @@ The example splits a synthetic value between two calls.
 A stream keeps overlapping live matches together, even across a newline or
 an interactive `flush`. It checks credential shapes at newline, at an 8 KiB
 line boundary, on flush and at EOF. A shape split across these boundaries
-can be missed. A token cut off from an adjoining identifier character at a
-boundary can be masked instead. A context rule can also see a new line
+can be missed. A boundary can expose a token if it separates the token
+from an identifier character that would otherwise suppress the match.
+For example, plain `é` beside a complete `sk-` token suppresses it.
+If `é` is a live match, even one-shot redaction can mask both separately.
+
+A context rule can also see a new line
 start or word boundary. For example, flushing after the `x` in
 `xBearer demo` makes the stream mask `demo`. Splitting the same text
 across two calls to `push` without flushing leaves it unchanged.

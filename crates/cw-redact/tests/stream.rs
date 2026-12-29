@@ -496,6 +496,30 @@ fn flush_can_hide_a_straddling_shape_and_expose_a_glued_token() {
 }
 
 #[test]
+fn live_neighbors_allow_token_matches_on_either_side() {
+    let plain = Redactor::builder().build().unwrap();
+    let live = Redactor::builder().value("neighbor", "é").build().unwrap();
+    let token = format!("sk-{}", "A".repeat(25));
+    for (left, right, expected) in [
+        ("é", token.as_str(), "[REDACTED:neighbor][REDACTED:api-key]"),
+        (token.as_str(), "é", "[REDACTED:api-key][REDACTED:neighbor]"),
+    ] {
+        let input = format!("{left}{right}");
+        assert_eq!(plain.text(&input), input);
+        assert_eq!(live.text(&input), expected);
+        // The line cap fixes the segment edge even if the live matcher
+        // retains a suffix of the first chunk until the second arrives.
+        for pad in [String::new(), " ".repeat(8192 - left.len())] {
+            let mut stream = live.stream();
+            let mut out = stream.push(&format!("{pad}{left}")).unwrap();
+            out += &stream.push(right).unwrap();
+            out += &stream.finish().unwrap();
+            assert_eq!(out, format!("{pad}{expected}"));
+        }
+    }
+}
+
+#[test]
 fn flush_can_create_a_word_boundary_or_line_start_for_context_rules() {
     let filter = Redactor::builder().build().unwrap();
     for (prefix, rest, whole, flushed) in [
