@@ -470,6 +470,8 @@ Both trials used the CredData snapshot and three source revisions above. They me
 
 ### Trial 1
 
+The immutable record of the original medians and trial totals is this report at satellites `5a872791ac3fae63d7ede15aaea882b4fa698938`. The [tracked harness](../../../../scripts/redact-bench/README.md) covers stage 0. The stage 3 search used temporary scripts. We retained aggregate counts, not the row-level matches or the winning first-trial subsets. Those subsets cannot be reconstructed from these totals.
+
 All three baselines reproduced on 11,565 files. The union detected 2,398 true and 1,249 false rows, including 239 provider positives. With four provider hits to spare, removing a high-cost rule could already break B4. Removing Orbit's URL rule alone would eliminate 461 unique false hits but leave only 234 provider hits.
 
 - Among combinations that retained at least 235 provider hits, the highest precision was 83.11% (2,136 true, 434 false). At that true count B3 allows 43 false hits.
@@ -477,9 +479,9 @@ All three baselines reproduced on 11,565 files. The union detected 2,398 true an
 
 ### Trial 2
 
-We ordered the 337 repositories by the SHA-256 digest of a fixed prefix followed by each eight-character repository ID. We tuned on the first 225 and locked the selection before scoring the other 112. The earlier aggregate measurement covered all repositories. Each repository belongs to only one split.
+We ordered the 337 repositories by the SHA-256 digest of a fixed prefix followed by each eight-character repository ID. We tuned on the first 225 and locked the selection before scoring the other 112. The earlier aggregate measurement covered all repositories. Each repository belongs to only one split. The aggregate record omits the prefix and membership list, so the exact split cannot be replayed from this report.
 
-We tested 25 combinations of AWS identifier and URL checks. We kept the original AWS check and narrowed the URL check to varied credentials on remote, dotted, non-example hosts. We evaluated 397 rules with literal keywords and captures from Betterleaks v1.10.1, `config/betterleaks.toml` at `39d5bdcf34db54e944facac5cf6e8b03db5e2b99`. Of these, 77 component or suppressed rules were diagnostic only. We added six standalone rules one at a time, requiring at least 98% precision on newly detected rows and preferring additional provider hits.
+We tested 25 combinations of AWS identifier and URL checks. We kept the original AWS check and narrowed the URL check to varied credentials on remote, dotted, non-example hosts. We evaluated 397 rules with literal keywords and captures from Betterleaks v1.10.1, `config/betterleaks.toml` at `39d5bdcf34db54e944facac5cf6e8b03db5e2b99`. Of these, 77 component or suppressed rules were diagnostic only. We added six standalone rules one at a time, requiring at least 98% precision on newly detected rows and preferring additional provider hits. The retained selection has one-based rule positions 89, 132, 200, 202, 232 and 336 in that pinned file. This identifies the selected rules. The temporary URL predicate and tuning trace are unavailable, so the exact search cannot be replayed.
 
 | Selection | True | False | Precision | Provider hits | Proportional floor |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -493,29 +495,42 @@ The split floors round up the B4 rate for comparison. Only the combined row uses
 
 ## Stage 3 speed
 
-**The operator accepted the measured B7 result on 2026-12-29 as an exception to the best-copy floor.** On the log, `cw-redact` beat Orbit's `redact_all` at every registration count, but scribe and canon were faster at 20 values. In the dense case the crate masked the entire input in one span at every density. Other implementations' dense timings show cost only. They need not enumerate the same overlaps.
+**The operator accepted the measured B7 result on 2026-12-29 as an exception to the best-copy floor.** The median for `cw-redact` was lower than Orbit's on all eight log rows. Only a1 at 60 values and a2 at 100 and 180 values had disjoint ranges in that direction. The other five comparisons with Orbit are inconclusive. At 20 values on a1 both scribe and canon had lower times throughout their ranges. At 20 values on a2 both comparisons are inconclusive. In the dense case the crate masked the entire input in one span at every density. Other implementations' dense timings show cost only. They need not enumerate the same overlaps.
 
 The timed functions do different work. Scribe's `mask` replaces literal values in sequence before its shape pass. Canon's `mask_value` uses non-overlapping literal matches and skips values joined to word characters. Neither expands explicit values into the base64 alignments checked by `cw-redact` or collects every overlapping occurrence before choosing a marker. At 20 registrations the crate indexed 80 live strings with 140 forms. These differences explain what the comparison includes. The timings do not isolate the cost of any one check.
 
-We ran one local harness on macOS 27.3, Apple silicon, with Rust 1.98.1 in release mode. It timed the unmodified `Redactor::text` at satellites `e6dff21edcee7e76d92b0eb900ef9aee3d77dc5c`, Orbit `redact_all` at `daa3bc343821f60ffc7298b608958cdb05ce1618` and the text paths of the stage 0 scribe and canon revisions. Each case started in a fresh process with an empty environment and identical raw registrations. We report the median of five process medians, alternating ascending and descending counts. Each process warmed up each operation and measured 11 batches of at least 12 ms each.
+We ran one local harness on macOS 27.3, Apple silicon, with Rust 1.98.1 in release mode. It timed the unmodified `Redactor::text` at satellites `e6dff21edcee7e76d92b0eb900ef9aee3d77dc5c`, Orbit `redact_all` at `daa3bc343821f60ffc7298b608958cdb05ce1618` and the text paths of the stage 0 scribe and canon revisions. Each case started in a fresh process with an empty environment and identical raw registrations. We report the median of five process medians, alternating ascending and descending counts. Each process called each operation once to warm up, then measured 11 batches of at least 12 ms each. Each batch yielded elapsed nanoseconds divided by iterations, rounded down. All 60 processes used one unchanged binary.
+
+The temporary harness used `cargo +1.98.1 build --release --offline -j 4` and `env -i ./target/release/g28-b7 CASE VALUES`. Each of five passes ran a1, a2 and b in order, starting with ascending counts on odd passes. The following SHA-256 digests identify the original files. They allow identity checks against a retained copy. They cannot recreate the harness.
+
+| Run input or output | SHA-256 |
+| --- | --- |
+| `src/main.rs` | `b433f63fbe450bafee9ab0439863452695800cb941db97f6cad20dbb1e48df8d` |
+| `src/canon.rs` | `d55195dc4e6679fb08af9359b9984b589206b45c7962c7e0a47770eae8fb2738` |
+| `src/scribe.rs` | `085046dd7c7aa59ee7191159605fb5c9116ff1ef1a05d91b36597acdbe9a6da5` |
+| `probe/src/lib.rs` | `71b65d465c5776880c4c9cbc3b5da9799ca81b0b8c0c8a63b35e18230b280a45` |
+| `Cargo.lock` | `7b5bb20c7cdda4558d4fe7d10f84d2b9534afdc70ad81194e45b7360acbc3d7c` |
+| `b7-batches.txt` | `ea94ca7dafb09418f65c8a71c05fb869d59fbe1d20c709cb034a8c458d8f1b66` |
 
 - **a1 and a2** use 180 lines. For zero-based index `i`, write `2026-12-29T02:00:00Z INFO worker={i%8} job=demo{i:04}x status=ok elapsed_ms={i%97}` and a newline. The first 20 values are the corresponding job IDs. In a1, register additional IDs with `idle` in place of `demo`. In a2, register the next job IDs as written. We checked every disjoint span against its job ID.
 - **b** uses 1,024 copies of the letter Q. Register runs of Q starting at length eight, increasing by one. We checked the exact sum of occurrences across lengths, the single merged interval covering all 1,024 bytes and the absence of any Q in the rendered output.
 - **Keys** counts distinct indexed live strings. **Forms** counts their distinct edge conditions, including shared base64 symbols. **Reports** counts accepted live matches before merging. A separate instrumented copy counted them using the matcher's edge checks and timed traversal alone. We checked its output against the timed crate. **Build** times `with_values` on a redactor with compiled rules, separately from text processing. All timings are microseconds per call.
 
+Each timing cell gives the median and **[minimum, maximum]** of five process medians, rounded to 0.1 µs. The observed spread estimates run-to-run noise on this build. It is not a confidence interval. Treat any comparison with overlapping ranges as inconclusive. For the dense case, differences in coverage also preclude ranking the implementations.
+
 | Case | Values | Bytes | Keys | Forms | Reports | Spans | Build | Traversal | cw-redact | Orbit | scribe | canon |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| a1 | 20 | 13120 | 80 | 140 | 20 | 20 | 841.9 | 26.1 | 229.6 | 336.7 | 110.7 | 95.0 |
-| a1 | 60 | 13120 | 240 | 420 | 20 | 20 | 1686.7 | 25.6 | 240.6 | 349.1 | 142.5 | 151.9 |
-| a1 | 100 | 13120 | 400 | 700 | 20 | 20 | 2590.2 | 25.9 | 228.8 | 354.3 | 142.1 | 212.1 |
-| a1 | 180 | 13120 | 720 | 1260 | 20 | 20 | 6492.3 | 26.9 | 278.1 | 550.4 | 193.5 | 361.6 |
-| a2 | 20 | 13120 | 80 | 140 | 20 | 20 | 1002.8 | 29.7 | 243.8 | 407.1 | 115.7 | 97.6 |
-| a2 | 60 | 13120 | 240 | 420 | 60 | 60 | 2067.8 | 32.1 | 264.6 | 466.9 | 215.2 | 234.9 |
-| a2 | 100 | 13120 | 400 | 700 | 100 | 100 | 2774.6 | 28.9 | 267.5 | 552.1 | 283.5 | 310.3 |
-| a2 | 180 | 13120 | 720 | 1260 | 180 | 180 | 4427.4 | 28.7 | 288.9 | 622.6 | 486.7 | 330.4 |
-| b | 2 | 1024 | 9 | 15 | 2033 | 1 | 381.1 | 3.0 | 77.1 | 39.0 | 12.8 | 3.5 |
-| b | 8 | 1024 | 37 | 61 | 8108 | 1 | 512.6 | 3.1 | 525.7 | 27.2 | 7.9 | 8.4 |
-| b | 16 | 1024 | 75 | 123 | 16152 | 1 | 876.0 | 3.8 | 1128.6 | 21.6 | 5.9 | 14.8 |
-| b | 32 | 1024 | 149 | 245 | 32048 | 1 | 1123.3 | 3.3 | 2229.2 | 16.1 | 5.8 | 32.9 |
+| a1 | 20 | 13120 | 80 | 140 | 20 | 20 | 841.9 [704.7, 1037.2] | 26.1 [23.1, 75.8] | 229.6 [222.5, 335.6] | 336.7 [316.5, 2719.8] | 110.7 [102.8, 129.1] | 95.0 [92.4, 103.8] |
+| a1 | 60 | 13120 | 240 | 420 | 20 | 20 | 1686.7 [1599.6, 1881.7] | 25.6 [24.5, 26.4] | 240.6 [226.2, 261.7] | 349.1 [338.8, 521.5] | 142.5 [120.2, 279.7] | 151.9 [148.5, 204.8] |
+| a1 | 100 | 13120 | 400 | 700 | 20 | 20 | 2590.2 [2241.7, 6144.4] | 25.9 [24.6, 83.3] | 228.8 [224.8, 2002.9] | 354.3 [351.2, 2530.2] | 142.1 [136.6, 195.6] | 212.1 [204.0, 405.7] |
+| a1 | 180 | 13120 | 720 | 1260 | 20 | 20 | 6492.3 [4249.8, 11200.5] | 26.9 [24.9, 4571.9] | 278.1 [228.0, 1814.9] | 550.4 [402.2, 2432.9] | 193.5 [176.2, 269.6] | 361.6 [321.5, 630.4] |
+| a2 | 20 | 13120 | 80 | 140 | 20 | 20 | 1002.8 [722.0, 2906.0] | 29.7 [25.1, 38.8] | 243.8 [226.5, 375.6] | 407.1 [357.3, 533.5] | 115.7 [106.0, 300.1] | 97.6 [95.1, 2549.7] |
+| a2 | 60 | 13120 | 240 | 420 | 60 | 60 | 2067.8 [1460.7, 4142.8] | 32.1 [25.1, 676.5] | 264.6 [242.5, 2555.2] | 466.9 [401.2, 4363.0] | 215.2 [193.3, 3387.2] | 234.9 [160.1, 1103.6] |
+| a2 | 100 | 13120 | 400 | 700 | 100 | 100 | 2774.6 [2258.7, 3369.1] | 28.9 [25.5, 52.9] | 267.5 [256.2, 372.0] | 552.1 [470.2, 942.8] | 283.5 [273.2, 4088.6] | 310.3 [229.8, 2757.3] |
+| a2 | 180 | 13120 | 720 | 1260 | 180 | 180 | 4427.4 [3986.8, 4460.3] | 28.7 [28.6, 33.2] | 288.9 [286.3, 432.1] | 622.6 [605.6, 952.2] | 486.7 [463.5, 539.9] | 330.4 [323.9, 401.2] |
+| b | 2 | 1024 | 9 | 15 | 2033 | 1 | 381.1 [377.7, 541.4] | 3.0 [2.9, 4.0] | 77.1 [73.5, 115.4] | 39.0 [38.6, 66.0] | 12.8 [10.6, 17.2] | 3.5 [3.0, 4.1] |
+| b | 8 | 1024 | 37 | 61 | 8108 | 1 | 512.6 [477.2, 581.7] | 3.1 [2.9, 4.3] | 525.7 [512.7, 755.7] | 27.2 [26.0, 31.4] | 7.9 [6.8, 15.5] | 8.4 [7.5, 14.4] |
+| b | 16 | 1024 | 75 | 123 | 16152 | 1 | 876.0 [692.0, 3119.0] | 3.8 [2.9, 6.1] | 1128.6 [1057.5, 1629.6] | 21.6 [19.0, 22.8] | 5.9 [5.7, 6.9] | 14.8 [13.3, 18.7] |
+| b | 32 | 1024 | 149 | 245 | 32048 | 1 | 1123.3 [984.0, 4992.1] | 3.3 [3.1, 8.1] | 2229.2 [2086.3, 43940.4] | 16.1 [14.9, 225.1] | 5.8 [5.5, 22.5] | 32.9 [22.8, 53.8] |
 
-With a1, reports stayed at 20 and traversal ranged from 25.6 to 26.9 µs. Total time varied by more than traversal alone. With a2, 160 extra reports added 160 spans and 45.1 µs between endpoints, about 0.28 µs per extra span. Traversal ranged from 28.7 to 32.1 µs. With b, traversal stayed below 4 µs while reports rose from 2,033 to 32,048 and total time rose from 77.1 to 2,229.2 µs. The one output span hides that enumeration cost.
+With a1, reports stayed at 20. With a2, 160 extra reports added 160 spans. The endpoint medians differed by 45.1 µs, but their ranges overlap. The data cannot establish a per-span cost or flat traversal time. With b, reports rose from 2,033 to 32,048 and the median total rose from 77.1 to 2,229.2 µs. The endpoint ranges are disjoint, but the spread at 32,048 reports makes a precise scaling rate inconclusive. Every dense case still produced one complete mask.
