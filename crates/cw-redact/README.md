@@ -25,6 +25,12 @@ form matches. When escaping other bytes, write that percent sign as `%25`
 to preserve the three literal characters. Leaving `%2F` inside an otherwise
 escaped spelling decodes it to a slash. Plus signs stay literal.
 
+If a producer escapes some bytes but preserves existing escapes, register
+both the original value and its decoded form. For example, register
+`a%2Fb c` and `a/b c` to cover the mixed spelling `a%2Fb%20c`. Use the
+same public label for both. Only add the decoded form if it should also
+be masked when it appears as plain text.
+
 The default profile detects credential shapes. Explicit values bypass the
 length and ordinary-word filters. Eligibility is checked after trimming. Matching uses
 the original value and its encoded forms anywhere in the text. The JSON feature preserves field names and non-string

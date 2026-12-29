@@ -467,6 +467,58 @@ fn percent_tokens_allow_literal_digits_and_literal_triples() {
 }
 
 #[test]
+fn percent_single_value_boundaries_survive_every_split() {
+    // Keep each dictionary independent. Other values can extend the
+    // stream's holdback and conceal a missing prefix.
+    for (value, text, start, expected) in [
+        ("1 /2", "%61%20/2", 2, "%6[REDACTED:sample]"),
+        ("a.é", "%61.é", 0, "[REDACTED:sample]"),
+        ("a.é1", "%61.é1", 0, "[REDACTED:sample]"),
+        ("F%2A%A", "F%2A%A", 0, "[REDACTED:sample]"),
+    ] {
+        let filter = Redactor::builder().value("sample", value).build().unwrap();
+        let hits = filter.scan(text);
+        assert_eq!(hits.len(), 1, "{value}");
+        assert_eq!(hits[0].span, start..text.len(), "{value}");
+        assert_eq!(filter.text(text), expected, "{value}");
+        support::every_split(&filter, text, true).unwrap();
+    }
+}
+
+#[test]
+fn percent_short_refusal_preserves_the_first_token_for_retry() {
+    let filter = Redactor::builder()
+        .value("sample", "aaaaaa")
+        .max_pending_bytes(5)
+        .build()
+        .unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push("a%61a").unwrap(), "");
+    // This short push crosses the token window inside an open overlap.
+    assert_eq!(stream.push("aaaa"), Err(Error::PendingLimit { limit: 5 }));
+    let mut text = stream.push("aaa!").unwrap();
+    text += &stream.finish().unwrap();
+    assert_eq!(text, filter.text("a%61aaaa!"));
+    assert_eq!(text, "[REDACTED:sample]!");
+}
+
+#[test]
+fn percent_pending_limit_can_apply_without_a_match() {
+    let filter = Redactor::builder()
+        .value("sample", "abjc")
+        .max_pending_bytes(8)
+        .build()
+        .unwrap();
+    let input = "%6A%6A%6A";
+    assert!(filter.scan(input).is_empty());
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(input), Err(Error::PendingLimit { limit: 8 }));
+    let mut text = stream.push(&format!("{input}!")).unwrap();
+    text += &stream.finish().unwrap();
+    assert_eq!(text, format!("{input}!"));
+}
+
+#[test]
 fn percent_stream_can_retry_after_a_chunk_replaces_the_whole_window() {
     let filter = Redactor::builder()
         .value("sample", "abc")
@@ -497,6 +549,21 @@ fn a_literal_escape_and_an_encoded_slash_are_distinct() {
     ] {
         assert_eq!(filter.text(text), expected);
         support::every_split(&filter, text, true).unwrap();
+    }
+}
+
+#[test]
+fn percent_registering_both_readings_covers_partially_escaped_text() {
+    let original = Redactor::builder()
+        .value("sample", "a%2Fb c")
+        .build()
+        .unwrap();
+    let mixed = "a%2Fb%20c";
+    assert_eq!(original.text(mixed), mixed);
+    let both = original.with_values([("sample", "a/b c")]).unwrap();
+    for input in ["a%2Fb c", "a%252Fb%20c", mixed] {
+        assert_eq!(both.text(input), "[REDACTED:sample]");
+        support::every_split(&both, input, true).unwrap();
     }
 }
 
