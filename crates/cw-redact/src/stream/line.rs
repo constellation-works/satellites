@@ -82,9 +82,9 @@ impl Line {
             hit.span.start -= cut;
             hit.span.end -= cut;
         }
-        let after_footer = self.pem.after_footer.saturating_sub(cut);
+        let after_delimiter = self.pem.after_delimiter.saturating_sub(cut);
         self.render(filter, out);
-        self.pem.after_footer = after_footer;
+        self.pem.after_delimiter = after_delimiter;
         self.pem.delimiter = candidate.map(|start| start - cut);
         self.input = tail;
         self.live = later;
@@ -97,8 +97,8 @@ impl Line {
 struct Pem {
     inside: bool,
     delimiter: Option<usize>,
-    // Closing hyphens belong to their block, even with more text on the same line.
-    after_footer: usize,
+    // Neither delimiter can lend its final hyphens to the next one.
+    after_delimiter: usize,
 }
 
 impl Pem {
@@ -116,7 +116,7 @@ impl Pem {
     }
 
     fn partial_start(&self, input: &str) -> Option<usize> {
-        let suffix = &input[self.after_footer..];
+        let suffix = &input[self.after_delimiter..];
         (1..Self::BEGIN.len())
             .rev()
             .find(|&len| suffix.ends_with(&Self::BEGIN[..len]))
@@ -126,9 +126,7 @@ impl Pem {
     fn step(&mut self, input: &str, ch: char) {
         if self.delimiter.is_some() {
             if input.ends_with("PRIVATE KEY-----") {
-                if self.inside {
-                    self.after_footer = input.len();
-                }
+                self.after_delimiter = input.len();
                 self.inside = !self.inside;
                 self.delimiter = None;
             } else if !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || matches!(ch, ' ' | '-')) {
@@ -140,7 +138,7 @@ impl Pem {
             } else {
                 Self::BEGIN
             };
-            if input[self.after_footer..].ends_with(prefix) {
+            if input[self.after_delimiter..].ends_with(prefix) {
                 self.delimiter = Some(input.len() - prefix.len());
             }
         }
