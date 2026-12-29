@@ -63,13 +63,8 @@ impl Line {
         if self.pem.inside {
             return;
         }
-        // A candidate header is still ordinary line data until the
-        // complete delimiter is seen. Never retain an endless label.
-        let candidate = self
-            .pem
-            .delimiter
-            .filter(|&start| self.input.len() - start < LINE_LIMIT);
-        let Some(mut cut) = candidate.or_else(|| Pem::partial_start(&self.input)) else {
+        let candidate = self.pem.candidate(&self.input);
+        let Some(mut cut) = candidate.or_else(|| self.pem.partial_start(&self.input)) else {
             self.render(filter, out);
             return;
         };
@@ -78,6 +73,7 @@ impl Line {
             cut = cut.min(hit.span.start);
         }
         if cut == 0 {
+            self.pem.delimiter = candidate;
             return;
         }
         let tail = self.input.split_off(cut);
@@ -86,7 +82,9 @@ impl Line {
             hit.span.start -= cut;
             hit.span.end -= cut;
         }
+        let after_footer = self.pem.after_footer.saturating_sub(cut);
         self.render(filter, out);
+        self.pem.after_footer = after_footer;
         self.pem.delimiter = candidate.map(|start| start - cut);
         self.input = tail;
         self.live = later;
@@ -99,23 +97,38 @@ impl Line {
 struct Pem {
     inside: bool,
     delimiter: Option<usize>,
+    // Closing hyphens belong to their block, even with more text on the same line.
+    after_footer: usize,
 }
 
 impl Pem {
-    fn partial_start(input: &str) -> Option<usize> {
-        const BEGIN: &str = "-----BEGIN ";
-        if input.ends_with("PRIVATE KEY-----") {
-            return None;
+    const BEGIN: &str = "-----BEGIN ";
+
+    fn candidate(&self, input: &str) -> Option<usize> {
+        let start = self.delimiter?;
+        if input.len() - start < LINE_LIMIT {
+            return Some(start);
         }
-        (1..BEGIN.len())
+        // The label is ASCII. Keep the earliest later header that still fits,
+        // even if a live match carried the line past the usual limit.
+        let from = input.len() - (LINE_LIMIT - 1);
+        input[from..].find(Self::BEGIN).map(|offset| from + offset)
+    }
+
+    fn partial_start(&self, input: &str) -> Option<usize> {
+        let suffix = &input[self.after_footer..];
+        (1..Self::BEGIN.len())
             .rev()
-            .find(|&len| input.ends_with(&BEGIN[..len]))
+            .find(|&len| suffix.ends_with(&Self::BEGIN[..len]))
             .map(|len| input.len() - len)
     }
 
     fn step(&mut self, input: &str, ch: char) {
         if self.delimiter.is_some() {
             if input.ends_with("PRIVATE KEY-----") {
+                if self.inside {
+                    self.after_footer = input.len();
+                }
                 self.inside = !self.inside;
                 self.delimiter = None;
             } else if !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || matches!(ch, ' ' | '-')) {
@@ -125,9 +138,9 @@ impl Pem {
             let prefix = if self.inside {
                 "-----END "
             } else {
-                "-----BEGIN "
+                Self::BEGIN
             };
-            if input.ends_with(prefix) {
+            if input[self.after_footer..].ends_with(prefix) {
                 self.delimiter = Some(input.len() - prefix.len());
             }
         }

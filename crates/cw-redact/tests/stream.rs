@@ -248,3 +248,161 @@ fn failed_chunk_does_not_consume_a_partial_match_or_emit_a_finished_line() {
     out += &stream.finish().unwrap();
     assert_eq!(out, filter.text(&input));
 }
+
+#[test]
+fn partial_pem_header_is_buffered_across_flush_and_line_cap() {
+    let filter = Redactor::builder().build().unwrap();
+    let body = "BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----\n";
+    let lead = "note PRIVATE KEY-----";
+    let whole = format!("{lead}{body}");
+    let expected = filter.text(&whole);
+    assert!(expected.contains("[REDACTED:private-key]"));
+    assert!(!expected.contains("synthetic"));
+
+    let mut stream = filter.stream();
+    let mut out = stream.push(lead).unwrap();
+    out += &stream.flush().unwrap();
+    assert_eq!(out, "note PRIVATE KEY");
+    out += &stream.push(body).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, expected);
+
+    let suffix = "PRIVATE KEY-----";
+    let pad = "z".repeat(8192 - suffix.len());
+    let lead = format!("{pad}{suffix}");
+    let whole = format!("{lead}{body}");
+    let expected = filter.text(&whole);
+    let mut stream = filter.stream();
+    let mut out = stream.push(&lead).unwrap();
+    out += &stream.flush().unwrap();
+    assert_eq!(out, format!("{pad}PRIVATE KEY"));
+    assert!(!out.contains("synthetic"));
+    out += &stream.push(body).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, expected);
+
+    let mut stream = filter.stream();
+    let mut out = stream.push("note PRIVATE KEY-----").unwrap();
+    out += &stream.flush().unwrap();
+    let dashes = "-".repeat(24_000);
+    let pushed = stream.push(&dashes).unwrap();
+    assert!(pushed.len() >= dashes.len() - 8192);
+    out += &pushed;
+    out += &stream.finish().unwrap();
+    assert_eq!(out, format!("note PRIVATE KEY-----{dashes}"));
+
+    let prefix = "note PRIVATE KEY-----";
+    let mut stream = filter.stream();
+    let mut out = stream.push(prefix).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, prefix);
+    assert_eq!(out, filter.text(prefix));
+
+    let mut stream = filter.stream();
+    let mut out = stream.push(&lead).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, lead);
+    assert_eq!(out, filter.text(&lead));
+}
+
+#[test]
+fn complete_private_key_block_releases_and_unclosed_block_masks_at_eof() {
+    let filter = Redactor::builder().build().unwrap();
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----";
+    let mut stream = filter.stream();
+    let mut out = stream.push(block).unwrap();
+    out += &stream.flush().unwrap();
+    assert_eq!(stream.finish().unwrap(), "");
+    assert_eq!(out, "[REDACTED:private-key]");
+    assert_eq!(out, filter.text(block));
+
+    let pad = "q".repeat(8192 - block.len());
+    let input = format!("{pad}{block}");
+    let mut stream = filter.stream();
+    let mut out = stream.push(&input).unwrap();
+    out += &stream.flush().unwrap();
+    assert_eq!(stream.finish().unwrap(), "");
+    assert_eq!(out, filter.text(&input));
+    assert!(!out.contains("synthetic"));
+
+    let open = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic";
+    let mut stream = filter.stream();
+    let mut out = stream.push(open).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, "[REDACTED:private-key]");
+    assert_eq!(out, filter.text(open));
+
+    let lead = "note PRIVATE KEY-----";
+    let open = "BEGIN RSA PRIVATE KEY-----\nsynthetic";
+    let whole = format!("{lead}{open}");
+    let mut stream = filter.stream();
+    let mut out = stream.push(lead).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push(open).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, "note PRIVATE KEY[REDACTED:private-key]");
+    assert_eq!(out, filter.text(&whole));
+    assert!(!out.contains("synthetic"));
+}
+
+#[test]
+fn completed_blocks_and_following_text_keep_their_own_boundaries() {
+    let filter = Redactor::builder().build().unwrap();
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----";
+    let marker = "[REDACTED:private-key]";
+    for split in 1..=5 {
+        let text = format!("{}ok\n", "-".repeat(split));
+        let cases = [
+            (block, marker, split),
+            (text.as_str(), text.as_str(), split),
+            ("Bar\n", "Bar\n", 1),
+        ];
+        for (suffix, expected, offset) in cases {
+            for at_cap in [false, true] {
+                let pad = if at_cap {
+                    "z".repeat(8192 - block.len() - offset)
+                } else {
+                    String::new()
+                };
+                let input = format!("{pad}{block}{suffix}");
+                let cut = pad.len() + block.len() + offset;
+                let mut stream = filter.stream();
+                let mut out = stream.push(&input[..cut]).unwrap();
+                if !at_cap {
+                    out += &stream.flush().unwrap();
+                }
+                out += &stream.push(&input[cut..]).unwrap();
+                out += &stream.finish().unwrap();
+                assert_eq!(out, format!("{pad}{marker}{expected}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_lines_after_a_complete_block_are_released_promptly() {
+    let filter = Redactor::builder().build().unwrap();
+    let input = concat!(
+        "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----",
+        "BEGIN RSA PRIVATE KEY-----\nordinary line\n",
+    );
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(input).unwrap(), filter.text(input));
+    assert_eq!(stream.finish().unwrap(), "");
+}
+
+#[test]
+fn a_long_label_preserves_a_later_header_at_the_line_cap() {
+    let filter = Redactor::builder().build().unwrap();
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----\n";
+    for split in ["-----BEGIN ".len(), "-----BEGIN RSA PRIVATE KEY----".len()] {
+        let mut lead = String::from("-----BEGIN ");
+        lead.push_str(&"A".repeat(8192 - lead.len() - split));
+        let mut stream = filter.stream();
+        let mut out = stream.push(&format!("{lead}{block}")).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, format!("{lead}[REDACTED:private-key]\n"));
+    }
+}
