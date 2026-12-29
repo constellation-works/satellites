@@ -45,7 +45,7 @@ help:
 	@echo "  make crate-keywords   Check keyword length before publishing to crates.io"
 	@echo "  make dependency-direction  Check which kit crates each crate may depend on"
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
-	@echo "  make source-style     STD-12 source style: singular names, blank lines, line width, use groups, item order"
+	@echo "  make source-style     STD-12 R1 singular names and offline layout/names checker tests (layout runs in standards-check)"
 	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + examples-test + fresh-project-test + downstream-test + hostile-env-test)"
 	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml). Pull requests"
 	@echo "                        outside main proven to change only unshipped prose Markdown, and agent-main"
@@ -218,16 +218,14 @@ dependency-direction:
 mcp-private-runtime:
 	sh scripts/check-mcp-private-runtime.sh
 
-# STD-12: singular names (R1) and the source style rustfmt cannot check on the
-# stable toolchain (R12 blank lines, R13 line width, R16 one module per `use`,
-# R19 `rustfmt::skip` reason, R21 a type beside its impls, R22 impl member
-# order, R26 no `super::super`, R27 `use` groups). The scripts are the
-# constellation template's, unchanged; no compile. The clippy lints (R14
-# one-letter names, R15 glob imports, R18 docs, R20 item order, R23 struct
-# literal order) run in clippy, under ci-lint.
+# STD-12: singular names (R1) and offline tests covering the shared layout
+# checker (run by standards-check via docs/standards/check.sh) and
+# check-singular-names.sh. No compile. The clippy lints (R14 one-letter names,
+# R15 glob imports, R18 docs, R20 item order, R23 struct literal order) run in
+# clippy, under ci-lint.
 source-style:
 	./scripts/check-singular-names.sh
-	./scripts/check-source-style.sh
+	python3 -I -B scripts/tests/source-style-test.py
 
 # Pre-handoff gate for agents: no workspace build; minimum-test runs offline
 # fixture compiles (cargo build --locked --workspace --tests in temp

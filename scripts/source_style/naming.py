@@ -1,12 +1,31 @@
 """R1: a module, source directory or source file name is singular."""
 
 import os
+import re
 
-from .blank_line import MOD_HEAD, strip_attributes
 from .lexer import lex
 
 
 ALLOWED_SINGULARS = {"macos", "process", "status"}
+MOD_HEAD = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+(r#)?([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
+
+
+def strip_attributes(code):
+    """The code after any outer attributes that open the line."""
+    rest = code.lstrip()
+    while rest.startswith("#[") or rest.startswith("#!["):
+        level = 0
+        for at, char in enumerate(rest):
+            if char == "[":
+                level += 1
+            elif char == "]":
+                level -= 1
+                if level == 0:
+                    rest = rest[at + 1 :].lstrip()
+                    break
+        else:
+            return ""
+    return rest
 
 
 def crate_root(path):
