@@ -1,6 +1,6 @@
 //! Compatibility cases use generated or visibly synthetic strings.
 
-use cw_redact::{Group, Marker, Redactor, Rule};
+use cw_redact::{Error, Group, Marker, Redactor, Rule};
 
 #[test]
 fn original_boundaries_and_inner_literals_survive_the_second_pass() {
@@ -400,4 +400,47 @@ fn exposed_right_boundary_keeps_the_original_interior() {
             .text(&format!("{token}λordinary"))
             .starts_with("sk-ab_")
     );
+}
+
+#[test]
+fn extended_mode_rules_may_end_in_a_line_comment() {
+    for pattern in [
+        r"(?x) \b id= (FIXTURE) \b # explanation",
+        "(?x) # heading\n \\b id= (FIXTURE) \\b # explanation",
+    ] {
+        let filter = Redactor::builder()
+            .rule(Rule::new("local", "fixture", pattern, 1))
+            .value("known", "prefix")
+            .build()
+            .unwrap();
+        assert_eq!(
+            filter.text("id=FIXTURE after"),
+            "id=[REDACTED:fixture] after"
+        );
+        assert_eq!(filter.text("id=FIXTURES"), "id=FIXTURES");
+        // The live value hides the boundary until the anchored second pass.
+        assert_eq!(
+            filter.text("prefixid=FIXTURE after"),
+            "[REDACTED:known]id=[REDACTED:fixture] after"
+        );
+    }
+}
+
+#[test]
+fn invalid_rules_are_refused() {
+    for (id, label, pattern, capture) in [
+        ("", "label", "FIXTURE", 0),
+        ("local", "", "FIXTURE", 0),
+        ("local", "label", "FIXTURE", 1),
+        ("local", "label", "(FIXTURE", 0),
+        ("local", "label", "FIXTURE)", 0),
+        ("local", "label", "(?x) (FIXTURE # )", 0),
+        ("local", "label", "(?x) # explanation", 0),
+        ("local", "label", "F*", 0),
+    ] {
+        let refused = Redactor::builder()
+            .rule(Rule::new(id, label, pattern, capture))
+            .build();
+        assert_eq!(refused.unwrap_err(), Error::InvalidRule, "{pattern}");
+    }
 }
