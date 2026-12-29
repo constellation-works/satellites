@@ -13,6 +13,9 @@ example into that project's `examples/` directory.
 cargo add cw-redact
 ```
 
+A credential assignment whose quoted value is still open when the input
+ends is masked to the end, including an unfinished escape.
+
 The maximum live-value length counts a single complete match, including
 base64 symbols shared with neighboring bytes. A fully percent-encoded
 value takes three times its byte length. Overlapping matches can form a
