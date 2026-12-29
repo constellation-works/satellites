@@ -20,10 +20,11 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
         rule.token = true;
         rules.push(rule);
     }
+    // End each label at its first complete delimiter, even on a shared line.
     rules.push(Rule::new(
         "private-key",
         "private-key",
-        r"(?s)-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 -]*PRIVATE KEY-----|\z)",
+        r"(?s)-----BEGIN [A-Z0-9 -]*?PRIVATE KEY-----.*?(?:-----END [A-Z0-9 -]*?PRIVATE KEY-----|\z)",
         0,
     ));
     for (id, pattern) in [
