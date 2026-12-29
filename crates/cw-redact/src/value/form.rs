@@ -1,4 +1,4 @@
-//! Canonical text forms and the base64 bits shared with adjacent bytes.
+//! Canonical text forms, base64 and boundary bits.
 
 use std::ops::Range;
 
@@ -75,19 +75,6 @@ pub(crate) fn visit(value: &str, mut add: impl FnMut(String, Edges)) -> Result<(
         format!("{value:?}"),
     ] {
         add(quoted[1..quoted.len() - 1].to_owned(), Edges::default());
-    }
-    for hex in [b"0123456789ABCDEF", b"0123456789abcdef"] {
-        let mut encoded = String::new();
-        for byte in value.bytes() {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                encoded.push(char::from(byte));
-            } else {
-                encoded.push('%');
-                encoded.push(char::from(hex[usize::from(byte >> 4)]));
-                encoded.push(char::from(hex[usize::from(byte & 15)]));
-            }
-        }
-        add(encoded, Edges::default());
     }
     for url in [false, true] {
         for offset in [0, 2, 4] {

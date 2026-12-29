@@ -1,5 +1,7 @@
 //! Original byte offsets, including all overlapping live-value matches.
 
+mod percent;
+
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::nfa::contiguous::NFA;
 use aho_corasick::{Anchored, MatchKind};
@@ -9,6 +11,9 @@ use std::ops::Range;
 use crate::Error;
 use crate::rule::Rules;
 use crate::value::{Edges, Values};
+use percent::Percent;
+
+pub(crate) use percent::{PercentState, Token};
 
 /// One contiguous union of overlapping matches in the original UTF-8 input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,12 +32,14 @@ pub struct Finding {
 struct Roles {
     live: BTreeMap<Edges, String>,
     rules: Vec<usize>,
+    percent: percent::Spellings,
 }
 
 pub(crate) struct Matcher {
     pub(crate) values: Values,
     index: NFA,
     pub(crate) start: StateID,
+    pub(crate) percent: Percent,
     prefixes: [usize; 256],
     roles: Vec<Roles>,
     unconditional: Vec<bool>,
@@ -42,7 +49,8 @@ pub(crate) struct Matcher {
 impl Matcher {
     pub(crate) fn new(values: Values, rules: &Rules) -> Result<Self, Error> {
         let mut by_pattern = BTreeMap::<&str, Roles>::new();
-        let mut longest = 0;
+        let percent = Percent::new(&values.raw, &mut by_pattern)?;
+        let mut longest = percent.longest();
         let mut prefixes = [0; 256];
         for (form, live) in &values.forms {
             for edges in live.keys() {
@@ -71,6 +79,7 @@ impl Matcher {
             values,
             index,
             start,
+            percent,
             prefixes,
             roles,
             unconditional,
@@ -84,12 +93,20 @@ impl Matcher {
 
     // Any future live span starts at a character boundary. Round up to
     // the first possible start when the bound falls inside a scalar.
-    pub(crate) fn safe(&self, text: &str) -> usize {
-        let width = text
-            .as_bytes()
-            .last()
-            .map_or(0, |&byte| self.prefixes[usize::from(byte)]);
-        let mut offset = text.len().saturating_sub(width);
+    pub(crate) fn safe(&self, text: &str, percent: &PercentState, waiting: usize) -> usize {
+        // A pending percent sign cannot continue a literal or base64 form
+        // unless a registered value itself contains a percent sign.
+        let width = if waiting != 0 && !self.percent.literal {
+            0
+        } else {
+            text.as_bytes()
+                .last()
+                .map_or(0, |&byte| self.prefixes[usize::from(byte)])
+        };
+        let mut offset = text
+            .len()
+            .saturating_sub(width)
+            .min(percent.safe(text.len()));
         while !text.is_char_boundary(offset) {
             offset += 1;
         }
@@ -139,18 +156,45 @@ impl Matcher {
     }
 
     pub(crate) fn find(&self, text: &str) -> (Vec<Finding>, Vec<bool>) {
+        if self.longest > 0 && text.as_bytes().contains(&b'%') {
+            self.collect::<true>(text)
+        } else {
+            self.collect::<false>(text)
+        }
+    }
+
+    fn collect<const ESCAPES: bool>(&self, text: &str) -> (Vec<Finding>, Vec<bool>) {
         let mut active = self.unconditional.clone();
         let mut found = Vec::new();
         let mut state = self.start;
-        for (offset, byte) in text.bytes().enumerate() {
+        let bytes = text.as_bytes();
+        let mut lane = PercentState::default();
+        let mut next = 0;
+        for (offset, &byte) in bytes.iter().enumerate() {
+            if ESCAPES && offset == next {
+                let token = Token::at(bytes, offset);
+                next = token.end;
+                lane.step(self, state, bytes, token, |span, name| {
+                    found.push(Finding {
+                        span,
+                        id: name.to_owned(),
+                        label: name.to_owned(),
+                        live: true,
+                    });
+                });
+            }
+            #[cfg(test)]
+            percent::count(0);
             state = self.advance(state, byte);
             for (length, roles) in self.matches(state) {
+                #[cfg(test)]
+                percent::count(3);
                 for &index in &roles.rules {
                     active[index] = true;
                 }
                 let end = offset + 1;
                 for (&edges, name) in &roles.live {
-                    if let Some(span) = edges.span(text.as_bytes(), end - length..end) {
+                    if let Some(span) = edges.span(bytes, end - length..end) {
                         found.push(Finding {
                             span,
                             id: name.clone(),
