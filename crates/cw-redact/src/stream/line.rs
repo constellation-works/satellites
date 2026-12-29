@@ -89,8 +89,11 @@ impl Line {
                 || (ch == '-' && self.input.ends_with('-')))
         {
             self.split(filter, out, cut, None);
+        } else if joined {
+            // The neighbor may continue the token itself.
+            self.split(filter, out, self.input.len(), None);
         } else {
-            self.segment(filter, out, Some(joined));
+            self.segment(filter, out, Some(false));
         }
     }
 
@@ -163,6 +166,31 @@ impl Line {
         mut cut: usize,
         candidate: Option<usize>,
     ) {
+        // A token can extend into the header prefix, and a live run can
+        // overlap that token. Merging first finds the whole connected span
+        // without repeatedly moving the cut back through individual hits.
+        let mut spans = self.candidates(filter);
+        spans.retain(|hit| filter.rules.token(hit));
+        spans.extend(self.live.iter().cloned());
+        let end = self.input.len();
+        let mut forced_split = false;
+        if let Some(hit) = crate::scan::merge(spans).into_iter().find(|hit| {
+            hit.span.start < cut && (hit.span.end > cut || cut == end && hit.span.end == end)
+        }) {
+            // A token filling the entire buffer cannot move to another
+            // segment. The live union still takes precedence over the cap.
+            if hit.span.start > 0 || end < LINE_LIMIT {
+                cut = hit.span.start;
+            } else {
+                // When a header prefix has to stay behind, its dashes are
+                // inside the matched token. Keep masking the complete prefix.
+                forced_split = true;
+            }
+        }
+        if cut == end {
+            self.segment(filter, out, Some(true));
+            return;
+        }
         let count = self.live.partition_point(|hit| hit.span.end <= cut);
         if let Some(hit) = self.live.get(count) {
             cut = cut.min(hit.span.start);
@@ -174,7 +202,8 @@ impl Line {
         let tail = self.input.split_off(cut);
         let mut later = self.live.split_off(count);
         let after_delimiter = self.pem.after_delimiter.saturating_sub(cut);
-        let joined = later.first().is_none_or(|hit| hit.span.start != cut)
+        let joined = !forced_split
+            && later.first().is_none_or(|hit| hit.span.start != cut)
             && tail
                 .chars()
                 .next()

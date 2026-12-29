@@ -531,7 +531,7 @@ fn a_token_ending_in_a_possible_header_at_the_cap_keeps_its_boundary() {
     for tail in ["-", "-----BE", "-----BEGIN"] {
         let token = format!("sk-{}{}", "A".repeat(25), tail);
         let line = format!("{}{token}", " ".repeat(8192 - token.len()));
-        for suffix in ["", "!", "é"] {
+        for suffix in ["", "!", "é", " "] {
             let mut stream = filter.stream();
             let mut out = stream.push(&line).unwrap();
             out += &stream.flush().unwrap();
@@ -552,8 +552,69 @@ fn a_possible_header_shifts_across_a_waiting_token_at_the_cap() {
     out += &stream.flush().unwrap();
     out += &stream.push("-BEGIN PRIVATE KEY-----\nfixture\n").unwrap();
     out += &stream.finish().unwrap();
-    assert!(out.ends_with("[REDACTED:private-key]"));
+    let input = format!("{line}-BEGIN PRIVATE KEY-----\nfixture\n");
     assert!(!out.contains("fixture"));
+    assert!(!out.contains("sk-"));
+    assert_eq!(out, filter.text(&input));
+}
+
+#[test]
+fn provider_tokens_and_pending_headers_stay_together() {
+    let filter = Redactor::builder().build().unwrap();
+    for width in [18, 25] {
+        let token = format!("sk-{}", "A".repeat(width));
+        for prefix in ["-----BEGIN ", "-----BEGIN RSA"] {
+            let first = format!("{token}{prefix}");
+            for tail in ["sample\n", " PRIVATE KEY-----\nfixture\n"] {
+                let input = format!("{first}{tail}");
+                let mut stream = filter.stream();
+                let mut out = stream.push(&first).unwrap();
+                out += &stream.flush().unwrap();
+                out += &stream.push(tail).unwrap();
+                out += &stream.finish().unwrap();
+                assert!(!out.contains("sk-"));
+                assert_eq!(out, filter.text(&input));
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_the_segment_edge_keeps_overlapping_live_runs_intact() {
+    let filter = Redactor::builder().value("live", "!sk-A").build().unwrap();
+    let first = format!("pad !sk-{}-----BEGIN RSA ", "A".repeat(25));
+    for tail in ["sample\n", "PRIVATE KEY-----\nfixture\n"] {
+        let mut stream = filter.stream();
+        let mut out = stream.push(&first).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(tail).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&format!("{first}{tail}")));
+        assert_eq!(out.matches("[REDACTED:live]").count(), 1);
+    }
+}
+
+#[test]
+fn a_token_can_continue_in_the_next_segment_within_the_line_budget() {
+    let filter = Redactor::builder().build().unwrap();
+    let token = format!("sk-{}", "A".repeat(50));
+    let pad = " ".repeat(8192 - 28);
+    for suffix in ["!", "é"] {
+        let input = format!("{pad}{token}{suffix}");
+        let mut stream = filter.stream();
+        let mut out = stream.push(&input[..8192]).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(&input[8192..]).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&input));
+    }
+
+    let mut stream = filter.stream();
+    let long = format!("{token}{}", "-".repeat(2 * 8192));
+    let mut out = stream.push(&long).unwrap();
+    assert!(!out.is_empty());
+    out += &stream.finish().unwrap();
+    assert!(!out.contains("sk-"));
 }
 
 #[test]
