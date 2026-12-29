@@ -40,8 +40,12 @@ impl<'a> Stream<'a> {
     }
 
     /// Render the unfinished line except for a pending live value or PEM
-    /// block. A shape split by a flush can go undetected, and a token cut
-    /// off from an adjoining identifier character can be masked instead.
+    /// block. A flush can split a shape or give a context rule a new line
+    /// start or word boundary. Separating a token from an identifier
+    /// character can expose it if that character suppressed the one-shot
+    /// match. An adjacent live match can already act as a delimiter.
+    /// For example, flushing after the `x` in `xBearer demo` makes the
+    /// bearer rule mask `demo` in the next segment.
     pub fn flush(&mut self) -> Result<String, Error> {
         Ok(self.line.flush(self.redactor))
     }
