@@ -42,7 +42,7 @@ Every detector reads the original text and produces findings. Findings merge. Th
 
 ```
 text ──┬─► live values (literal forms and percent spellings  ) ──┐
-       ├─► shape rules (keyword prefilter ► regex ► filter) ─────┼─► merge spans ─► render markers
+       ├─► shape rules (keyword gate, if any ► regex ► filter) ──┼─► merge spans ─► render markers
        └─► shape rules again over value-masked text ─────────────┘
 ```
 
@@ -101,13 +101,13 @@ A rule is data:
 | `id`, `label` | a stable id (`github-token`) and the label a marker shows |
 | `pattern` | a Rust `regex` |
 | `secret` | the capture group that is masked; the rest of the match is kept as written |
-| `keywords` | literals, one of which must be in the text before the pattern runs |
+| `keywords` | literals. A rule with keywords needs one of them in the text before its pattern runs. An empty list leaves the rule active on every text; `Rule::new` builds rules with an empty list |
 | `filter` | none, a checksum, or rarity — an upper token-efficiency cutoff ([section 3.3](#33-filters)) |
 | `profile` | `strict` or `wide` |
 | `group` | `credential`, or `ssh-identifier`, which a caller opts into |
 | `examples`, `counter_examples` | strings a test checks: each example must be found, each counter-example must not |
 
-The keywords of every rule share the automaton for literal forms. A rule's pattern runs only when one of its keywords was seen. The need is cost again: Orbit applies all 39 patterns to every string, one full pass each (`pattern.rs:448–457`). With a prefilter, a line with no keyword costs one automaton pass and no regex.
+The keywords of every keyword-gated rule share the automaton for literal forms. A gated rule's pattern runs only when one of its keywords was seen. A keyword-free rule adds no literal and is not gated: its pattern runs on every text, whether or not any keyword was seen. `Rule::new` builds keyword-free rules, so a rule a project adds that way stays active. The need is cost again: Orbit applies all 39 patterns to every string, one full pass each (`pattern.rs:448–457`). With a prefilter, a line with no keyword costs one automaton pass and no regex, but only in a configuration where every rule is gated. A keyword-free rule runs its regex on that line, so the no-regex cost holds only when every rule is gated.
 
 Enumerating a shape rule is not a single search. The pipeline needs every match a rule makes, with its `secret` capture group, as findings for [section 3.4](#34-spans) to merge, so a rule runs a full match iteration over the text (and again over value-masked text in the second pass of [section 3.4](#34-spans)), not one `find` or `captures`. In the locked `regex` 1.13.2 that distinction matters: a single search (`find`, `captures`) is `O(m * n)` — linear in the haystack length `n` for a fixed pattern size `m` — but the general bound for iterating over all matches (`find_iter`, `captures_iter`) is `O(m * n^2)`, because each match search can rescan the remaining haystack (for example, a greedy alternation branch that scans to the end before a later branch's early match is reported, repeated at each position). A compile-size limit bounds `m` only; by itself it does not make a full iteration linear. A tighter bound for shape-rule enumeration holds only under a stated qualification: a search API that restores it (the `regex-automata` meta iterators in earliest mode, which give up greedy match semantics — not assumed here), rule constraints that exclude the rescanning worst case, or an input limit bounding `n`. The keyword prefilter does none of these: it decides whether a pattern runs at all, and once it runs, iteration cost is the pattern's over the whole text.
 
