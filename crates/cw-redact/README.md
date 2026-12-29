@@ -44,8 +44,10 @@ The example splits a synthetic value between two calls.
 A stream keeps overlapping live matches together, even across a newline or
 an interactive `flush`. It checks credential shapes at newline, at an 8 KiB
 line boundary, on flush and at EOF. A shape split across these boundaries
-can be missed. A possible PEM header and an unfinished private-key block
-stay buffered separately. A missing footer masks the block through EOF.
+can be missed. A token cut off from an adjoining identifier character at a
+boundary can be masked instead. A possible PEM header and an unfinished
+private-key block stay buffered separately. A missing footer masks the
+block through EOF.
 
 `max_pending_bytes` limits the live bytes still undecided after a push
 (default 65,536). It excludes the current line and PEM buffer. Budget for

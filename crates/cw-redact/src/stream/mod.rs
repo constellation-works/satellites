@@ -40,7 +40,8 @@ impl<'a> Stream<'a> {
     }
 
     /// Render the unfinished line except for a pending live value or PEM
-    /// block. A shape split by a flush can go undetected.
+    /// block. A shape split by a flush can go undetected, and a token cut
+    /// off from an adjoining identifier character can be masked instead.
     pub fn flush(&mut self) -> Result<String, Error> {
         Ok(self.line.flush(self.redactor))
     }
