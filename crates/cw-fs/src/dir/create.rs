@@ -4,9 +4,12 @@ use std::path::Path;
 
 use crate::error::{Error, Result};
 
-/// Create `dir` and every missing parent, each new one `0700`. What exists
-/// already, `dir` or a directory above it, is left as it is, also when reached
-/// through a link, with whatever owner and mode it has.
+/// Create `dir` and every missing parent. On Unix this requests `0700` for
+/// each new directory. The umask can remove owner permissions. This function
+/// leaves the resulting mode in place. To refuse links and restore `0700`
+/// on new directories, see `dir::create_private_dir_no_follow` on Unix.
+///
+/// Existing directories keep their owner and mode, even through a link.
 /// [`inspect_dir`](crate::inspect_dir) checks `dir` alone;
 /// [`private_root`](super::private_root) checks the directories above it too.
 ///

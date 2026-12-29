@@ -1,9 +1,10 @@
 //! Checking entry types, ownership and permissions, using `error` for refusals.
 //!
-//! Everything this crate creates is owner-only (`0700` and `0600`), so state
-//! that is another user's, or open to any group or other permission bit, was
-//! changed by someone else and is refused, with the `chmod` that fixes it in
-//! the error. These checks fail closed. Once a directory is verified
+//! On Unix this crate requests no group or other permissions when creating
+//! files and directories. The umask can also remove owner permissions.
+//! Inspection refuses a different owner or any group or other permission bit.
+//! A permissions error names the `chmod` that restores the owner-only mode.
+//! These checks fail closed. Once a directory is verified
 //! owner-only, no other user can swap an entry in it between a check and the
 //! open that follows; a process of the same user is not a boundary. This holds
 //! by owner and mode: an access control list, which the mode does not show
