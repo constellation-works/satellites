@@ -95,8 +95,9 @@ Errors can leave directories behind. The helper does not flush parents.
   cannot sync a directory (`EINVAL`, `ENOTSUP`) is tolerated and the sync is skipped. On
   native Windows the directory sync is a no-op. In both of those cases the guarantee is the
   filesystem's own.
-- **Owner-only.** On Unix, `create_private_dir` requests `0700` for new directories and
-  file creation requests `0600`. The umask can remove owner permissions. For example,
+- **Owner-only.** On Unix, `create_private_dir` and `dir::private_root(path, true)`
+  request `0700` for new directories. File creation requests `0600`.
+  The umask can remove owner permissions. For example,
   a umask of `0777` can leave a new directory at `0000`. The opt-in
   `dir::create_private_dir_no_follow` restores `0700` on new directories or returns
   an error, subject to the platform limits above. `inspect_file`, `inspect_dir`,
