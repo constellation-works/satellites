@@ -41,7 +41,7 @@ mod unix {
 
     // Judge the fixture with std alone: asking private_root, which is under
     // test, would turn its wrong refusals into skips.
-    fn trusted_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    pub(super) fn trusted_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir_in("/tmp")?;
         set_permissions(dir.path(), Permissions::from_mode(0o700))?;
         let path = dir.path().canonicalize()?;
@@ -267,7 +267,8 @@ mod no_follow {
 
     #[test]
     fn links_are_refused_only_by_the_opt_in_creator() -> TestResult {
-        let temp = tempfile::tempdir()?;
+        // private_root checks ancestors before it inspects the final link.
+        let temp = super::unix::trusted_tempdir()?;
         let root = temp.path().canonicalize()?;
         let target = root.join("target");
         let link = root.join("link");
@@ -282,10 +283,8 @@ mod no_follow {
         assert!(!target.join("child").exists());
         create_private_dir(&link.join("child"))?;
         assert!(target.join("child").is_dir());
-        assert!(matches!(
-            private_root(&link, false),
-            Err(Error::Symlink { .. })
-        ));
+        let result = private_root(&link, false);
+        assert!(matches!(result, Err(Error::Symlink { .. })), "{result:?}");
         let dangling = root.join("dangling");
         symlink(root.join("missing"), &dangling)?;
         assert!(matches!(

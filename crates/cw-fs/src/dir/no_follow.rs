@@ -154,6 +154,8 @@ impl Entry<'_> {
 /// Create each missing directory with mode `0700`, restoring owner permissions
 /// removed by the umask. Refuse links at every component, including system
 /// links such as macOS's `/var`. Keep existing directories' modes and owners.
+/// Check the result with [`crate::inspect_dir`] if an existing destination
+/// must also be private. Mode checks do not inspect access control lists.
 /// Use [`super::create_private_dir`] for paths that may contain links.
 ///
 /// As elsewhere in this crate, callers supply trusted ancestors and trust
@@ -161,7 +163,8 @@ impl Entry<'_> {
 /// replacement before the first inspection cannot always be distinguished.
 /// Linux may need procfs to restore permissions. On macOS a new directory
 /// with mode `0200` or `0000` may require a no-follow update by name between
-/// identity checks. No parent directory is flushed.
+/// identity checks. Other Unix platforms may require read permission to
+/// open a directory for repair. No parent directory is flushed.
 ///
 /// # Errors
 ///

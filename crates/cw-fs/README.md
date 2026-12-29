@@ -81,6 +81,9 @@ shared. Use `inspect_dir` if the destination must itself be private.
   relative to the parent. A same-user replacement with a different real
   directory in that interval could receive the mode before the final check
   reports the change.
+- On other Unix platforms the helper opens directories for reading.
+  If the umask removes owner read permission, creation may return an
+  error and leave the directory in place.
 
 Errors can leave directories behind. The helper does not flush parents.
 
