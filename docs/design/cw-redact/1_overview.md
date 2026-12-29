@@ -2,18 +2,18 @@
 title: cw-redact — Overview
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-28
+updated_date: 2026-12-29
 status: Accepted
 feature: cw-redact
 doc_role: overview
 stage: building
-next: Verify B8 on the stage 2 stream before importing rules. Retire the §R14 identifier waiver on the STD-05 v5 sync and review the ordinary-word waiver at stage 3.
+next: Keep the stage 1 and 2 rules. Retire the §R14 identifier waiver on the STD-05 v5 sync. The ordinary-word waiver remains open.
 summary: A kit crate that masks secrets in text before it is stored or shown - the one redactor Orbit, scribe and canon each wrote separately - built on Orbit's engine, with detection measured against the leading open secret scanners on a public labelled corpus.
 ---
 
 # cw-redact — Overview
 
-The operator approved the [design](2_design.md) and [decisions](4_decisions.md) on 2026-12-28. The [stage 0 benchmark](references/benchmark.md) measures the starting point. Stages 1–3 follow in order. The [live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears) tracks STD-05 §R14 separately.
+The operator approved the [design](2_design.md) and [decisions](4_decisions.md) on 2026-12-28. The [stage 0 benchmark](references/benchmark.md) measures the starting point. The core and stream have landed. Stage 3 ended on 2026-12-29 because [neither trial](references/benchmark.md#stage-3-rule-trials) met both quality targets. The existing rules stay in place. The [live-value decision](4_decisions.md#a-live-value-is-masked-wherever-it-appears) tracks STD-05 §R14 separately.
 
 Facts about the three existing redactors were read on 2026-12-19 from each repository's `agent-main`: orbit at `bfd9364f64`, scribe at `7b528fd1e0`, canon at `5b9291cb19`.
 
@@ -92,14 +92,14 @@ Non-goals:
 
 ## 5. Who takes it
 
-scribe and canon already depend on the kit and take the crate at stage 1, each dropping its own copy in its own workspace. Orbit follows the path `cw-sandbox` set: it switches after Orbit 1.0.0, and its own redaction tests are the proof that the switch changed nothing it did not mean to. formation, limbus and the template take it when they first persist free text; none has a redactor today.
+scribe and canon already depend on the kit. Each needs a separate decision before replacing its redactor. Stage 3 authorizes neither switch. Orbit follows the path `cw-sandbox` set: it switches after Orbit 1.0.0, and its own redaction tests are the proof that the switch changed nothing it did not mean to. formation, limbus and the template take it when they first persist free text; none has a redactor today.
 
 ## 6. Risks
 
 - **A wrong mask reaches every project at once.** A rule that masks an ordinary word damages scribe's records and Orbit's logs in the same release. The clean corpus is the gate for that, and a project moves only when it bumps its pin.
 - **A missed secret is silent.** Nobody sees the token that was not masked. The corpus gate is the only evidence, and it measures a public corpus, not this operator's actual secrets.
 - **The benchmark corpus is imperfect.** CredData's credentials are obfuscated rather than real — by example values, whole example files, or generated strings ([design section 5.1](2_design.md#51-corpora)) — so that section scores C1 with checksum filters off, and the Betterleaks author, who benchmarked on it, puts its label noise at about ±0.05 in F1.
-- **Imported rules need upkeep.** Provider token formats change. The import is a script over a pinned upstream commit, so an update is a diff to review, but someone has to run it.
+- **Provider formats change.** The [decision to keep the existing rules](4_decisions.md#stage-3-keeps-the-existing-rules) leaves gaps in provider coverage. The measured recall floor still applies.
 
 ## Task References
 

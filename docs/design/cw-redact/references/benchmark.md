@@ -461,3 +461,61 @@ The provider-token subset is the union of these CredData tags. AWS Identifier, A
 - **B3** · strict precision ≥ **0.9800**. Retain the design's precision floor. The highest observed precision was 0.8773 (scribe). Treat 0.9800 as a target for strict rule selection.
 - **B4** · strict provider-token recall ≥ **0.4758** (orbit recall 0.4958 less 0.02).
 - **B5** · wide overall F1 ≥ **0.5709** (betterleaks F1 0.6209 less 0.05).
+
+## Stage 3 rule trials
+
+On 2026-12-29 the [rule search ended](../4_decisions.md#stage-3-keeps-the-existing-rules). Neither trial met B3 and B4 together. B3 requires 98% precision across all C1 labels. B4 requires at least 235 of 474 provider positives on the same configuration. A configuration can clear B4 while missing B3.
+
+Both trials used the CredData snapshot and three source revisions above. They measured combinations of label overlaps from the drivers, with checksums off. Each row counts once, including when several rules hit it. These are estimates for rule selection. Changing matching order could expose different hits. Neither trial ran an external scanner or evaluated C3.
+
+### Trial 1
+
+All three baselines reproduced on 11,565 files. The union detected 2,398 true and 1,249 false rows, including 239 provider positives. With four provider hits to spare, removing a high-cost rule could already break B4. Removing Orbit's URL rule alone would eliminate 461 unique false hits but leave only 234 provider hits.
+
+- Among combinations that retained at least 235 provider hits, the highest precision was 83.11% (2,136 true, 434 false). At that true count B3 allows 43 false hits.
+- Among combinations at or above 98% precision, the best provider result was 28 of 474 (28 true, zero false).
+
+### Trial 2
+
+We ordered the 337 repositories by the SHA-256 digest of a fixed prefix followed by each eight-character repository ID. We tuned on the first 225 and locked the selection before scoring the other 112. The earlier aggregate measurement covered all repositories. Each repository belongs to only one split.
+
+We tested 25 combinations of AWS identifier and URL checks. We kept the original AWS check and narrowed the URL check to varied credentials on remote, dotted, non-example hosts. We evaluated 397 rules with literal keywords and captures from Betterleaks v1.10.1, `config/betterleaks.toml` at `39d5bdcf34db54e944facac5cf6e8b03db5e2b99`. Of these, 77 component or suppressed rules were diagnostic only. We added six standalone rules one at a time, requiring at least 98% precision on newly detected rows and preferring additional provider hits.
+
+| Selection | True | False | Precision | Provider hits | Proportional floor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tuning, locked | 1,999 | 487 | 80.41% | 219/342 | 170 |
+| Held out, original union | 265 | 474 | 35.86% | 29/132 | 66 |
+| Held out, locked | 222 | 317 | 41.19% | 29/132 | 66 |
+| Held out, all 320 standalone rules with the tuned pair | 230 | 321 | 41.74% | 31/132 | 66 |
+| Combined, locked | 2,221 | 804 | 73.42% | 248/474 | 235 |
+
+The split floors round up the B4 rate for comparison. Only the combined row uses the full B4 denominator. On held-out repositories the URL change removed 157 false and 45 true hits. The six rules added 14 true hits including nine provider hits during tuning, then two true hits and no provider hits on held-out repositories. They added no false hits on either split. Even before counting AWS or URL matches, the other rules contributed 705 false hits overall. The locked result would need to lose 759 false hits at fixed true count to reach B3.
+
+## Stage 3 speed
+
+**The operator accepted the measured B7 result on 2026-12-29 as an exception to the best-copy floor.** On the log, `cw-redact` beat Orbit's `redact_all` at every registration count, but scribe and canon were faster at 20 values. In the dense case the crate masked the entire input in one span at every density. Other implementations' dense timings show cost only. They need not enumerate the same overlaps.
+
+The timed functions do different work. Scribe's `mask` replaces literal values in sequence before its shape pass. Canon's `mask_value` uses non-overlapping literal matches and skips values joined to word characters. Neither expands explicit values into the base64 alignments checked by `cw-redact` or collects every overlapping occurrence before choosing a marker. At 20 registrations the crate indexed 80 live strings with 140 forms. These differences explain what the comparison includes. The timings do not isolate the cost of any one check.
+
+We ran one local harness on macOS 27.3, Apple silicon, with Rust 1.98.1 in release mode. It timed the unmodified `Redactor::text` at satellites `e6dff21edcee7e76d92b0eb900ef9aee3d77dc5c`, Orbit `redact_all` at `daa3bc343821f60ffc7298b608958cdb05ce1618` and the text paths of the stage 0 scribe and canon revisions. Each case started in a fresh process with an empty environment and identical raw registrations. We report the median of five process medians, alternating ascending and descending counts. Each process warmed up each operation and measured 11 batches of at least 12 ms each.
+
+- **a1 and a2** use 180 lines. For zero-based index `i`, write `2026-12-29T02:00:00Z INFO worker={i%8} job=demo{i:04}x status=ok elapsed_ms={i%97}` and a newline. The first 20 values are the corresponding job IDs. In a1, register additional IDs with `idle` in place of `demo`. In a2, register the next job IDs as written. We checked every disjoint span against its job ID.
+- **b** uses 1,024 copies of the letter Q. Register runs of Q starting at length eight, increasing by one. We checked the exact sum of occurrences across lengths, the single merged interval covering all 1,024 bytes and the absence of any Q in the rendered output.
+- **Keys** counts distinct indexed live strings. **Forms** counts their distinct edge conditions, including shared base64 symbols. **Reports** counts accepted live matches before merging. A separate instrumented copy counted them using the matcher's edge checks and timed traversal alone. We checked its output against the timed crate. **Build** times `with_values` on a redactor with compiled rules, separately from text processing. All timings are microseconds per call.
+
+| Case | Values | Bytes | Keys | Forms | Reports | Spans | Build | Traversal | cw-redact | Orbit | scribe | canon |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a1 | 20 | 13120 | 80 | 140 | 20 | 20 | 841.9 | 26.1 | 229.6 | 336.7 | 110.7 | 95.0 |
+| a1 | 60 | 13120 | 240 | 420 | 20 | 20 | 1686.7 | 25.6 | 240.6 | 349.1 | 142.5 | 151.9 |
+| a1 | 100 | 13120 | 400 | 700 | 20 | 20 | 2590.2 | 25.9 | 228.8 | 354.3 | 142.1 | 212.1 |
+| a1 | 180 | 13120 | 720 | 1260 | 20 | 20 | 6492.3 | 26.9 | 278.1 | 550.4 | 193.5 | 361.6 |
+| a2 | 20 | 13120 | 80 | 140 | 20 | 20 | 1002.8 | 29.7 | 243.8 | 407.1 | 115.7 | 97.6 |
+| a2 | 60 | 13120 | 240 | 420 | 60 | 60 | 2067.8 | 32.1 | 264.6 | 466.9 | 215.2 | 234.9 |
+| a2 | 100 | 13120 | 400 | 700 | 100 | 100 | 2774.6 | 28.9 | 267.5 | 552.1 | 283.5 | 310.3 |
+| a2 | 180 | 13120 | 720 | 1260 | 180 | 180 | 4427.4 | 28.7 | 288.9 | 622.6 | 486.7 | 330.4 |
+| b | 2 | 1024 | 9 | 15 | 2033 | 1 | 381.1 | 3.0 | 77.1 | 39.0 | 12.8 | 3.5 |
+| b | 8 | 1024 | 37 | 61 | 8108 | 1 | 512.6 | 3.1 | 525.7 | 27.2 | 7.9 | 8.4 |
+| b | 16 | 1024 | 75 | 123 | 16152 | 1 | 876.0 | 3.8 | 1128.6 | 21.6 | 5.9 | 14.8 |
+| b | 32 | 1024 | 149 | 245 | 32048 | 1 | 1123.3 | 3.3 | 2229.2 | 16.1 | 5.8 | 32.9 |
+
+With a1, reports stayed at 20 and traversal ranged from 25.6 to 26.9 µs. Total time varied by more than traversal alone. With a2, 160 extra reports added 160 spans and 45.1 µs between endpoints, about 0.28 µs per extra span. Traversal ranged from 28.7 to 32.1 µs. With b, traversal stayed below 4 µs while reports rose from 2,033 to 32,048 and total time rose from 77.1 to 2,229.2 µs. The one output span hides that enumeration cost.

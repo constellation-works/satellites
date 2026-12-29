@@ -2,7 +2,7 @@
 title: cw-redact — Design
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-28
+updated_date: 2026-12-29
 status: Accepted
 feature: cw-redact
 doc_role: design
@@ -103,17 +103,18 @@ The keywords of every rule share the values' automaton. A rule's pattern runs on
 
 Enumerating a shape rule is not a single search. The pipeline needs every match a rule makes, with its `secret` capture group, as findings for [section 3.4](#34-spans) to merge, so a rule runs a full match iteration over the text (and again over value-masked text in the second pass of [section 3.4](#34-spans)), not one `find` or `captures`. In the locked `regex` 1.13.2 that distinction matters: a single search (`find`, `captures`) is `O(m * n)` — linear in the haystack length `n` for a fixed pattern size `m` — but the general bound for iterating over all matches (`find_iter`, `captures_iter`) is `O(m * n^2)`, because each match search can rescan the remaining haystack (for example, a greedy alternation branch that scans to the end before a later branch's early match is reported, repeated at each position). A compile-size limit bounds `m` only; by itself it does not make a full iteration linear. A tighter bound for shape-rule enumeration holds only under a stated qualification: a search API that restores it (the `regex-automata` meta iterators in earliest mode, which give up greedy match semantics — not assumed here), rule constraints that exclude the rescanning worst case, or an input limit bounding `n`. The keyword prefilter does none of these: it decides whether a pattern runs at all, and once it runs, iteration cost is the pattern's over the whole text.
 
-Rules come from three places.
+The strict profile keeps two sources of rules.
 
 1. **Context rules, ported from Orbit.** Header lines, JSON properties, `key=value` assignments, query `key=`, passwords in URLs. These carry the incident fixes and are kept as written.
 2. **Provider rules the copies already have.** Orbit's, scribe's PEM block, canon's `ASIA`. Where two copies disagree on a minimum length, the provider's documented format decides, and the row is recorded.
-3. **Imported provider rules.** Betterleaks' default rule file (MIT) at a pinned commit, converted by a script into a table checked into the crate. Betterleaks is the successor its author names for gitleaks, and Kingfisher imports the same rules. Only a rule with a literal keyword and a capture group enters `strict`; the generic rules enter `wide`. Betterleaks is written in Go, whose regular expressions have no lookaround, as Rust's `regex` has none, so the patterns are assumed to convert; that is not checked. The script fails on any pattern `regex` rejects and each failure is handled by hand. How many convert cleanly is not known until stage 3.
+
+Stage 3 tested Betterleaks provider rules as a third source. The [two trials](references/benchmark.md#stage-3-rule-trials) failed to meet B3 and B4 together. The [decision](4_decisions.md#stage-3-keeps-the-existing-rules) closes the search without importing any rules.
 
 ### 3.3 Filters
 
 A filter runs on the captured secret after the pattern matches, and can only remove a finding.
 
-- **Checksum.** Some token formats end in a checksum of the rest, so a string of the right shape that fails it is not a token. Kingfisher ships these as "offline checksums". Which formats to cover is settled at stage 3 from the providers' own documentation.
+- **Checksum.** Some token formats end in a checksum of the rest, so a string of the right shape that fails it is not a token. Kingfisher ships these as "offline checksums". Stage 3 added no checksum filters.
 - **Rarity.** A generic rule (`secret = "…"`) matches any quoted string, so it needs a test for "looks random". The current best published test is token efficiency: the length of a string divided by the number of byte-pair tokens it encodes to, with the `cl100k_base` vocabulary in the article's experiments. The direction is an **upper cutoff, not a floor**: English packs many characters into a token, so ordinary text has a high ratio; a rare, secret-like string encodes to many short tokens, so a *low* ratio is the credential-like signal. A candidate passes only when its ratio is on the low side of the cutoff — at or below (`<= 2.5`) in the extracted-values experiment below, and strictly below (`< threshold`, rejecting `>= threshold`) in the published end-to-end code.
 
 Three configurations in the February 2026 article ["Rare Not Random"](https://lookingatcomputer.substack.com/p/rare-not-random) must not be conflated. Stage 0 ([section 5.2](#52-reference-tools), [section 6](#6-the-stages), [references/benchmark.md](references/benchmark.md)) measures the third and only a ratio-only count split for the first; it does not reproduce configuration 1's full classification experiment, and the second is published context only.
@@ -381,7 +382,7 @@ The Betterleaks row above is the author's tuned end-to-end run, not the default-
 
 ### 5.3 The bars
 
-The [stage 0 report](references/benchmark.md) preserves the original proposals. The [approved bars](4_decisions.md#the-bars-are-set-from-a-measured-baseline) below add one constraint to every bar. **Never fall below the best of the three existing copies on that bar.** Use the same inputs and scoring, compare unrounded counts or ratios, and prefer lower damage and lower runtime. Record missing comparisons before claiming a pass.
+The [stage 0 report](references/benchmark.md) preserves the original proposals. The [approved bars](4_decisions.md#the-bars-are-set-from-a-measured-baseline) below add one constraint to every bar. **Never fall below the best of the three existing copies on that bar.** Use the same inputs and scoring, compare unrounded counts or ratios, and prefer lower damage and lower runtime. Record missing comparisons before claiming a pass. The only accepted exception is the [stage 3 B7 result](references/benchmark.md#stage-3-speed) for the measured implementation.
 
 | Bar | Corpus | Passing |
 | --- | --- | --- |
@@ -396,7 +397,7 @@ The [stage 0 report](references/benchmark.md) preserves the original proposals. 
 
 B1, B8, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`. B1 is runnable on the one-shot API at stage 1; B8 is the same values streamed, so it is runnable only at stage 2, once `Stream` exists. C1 and full C3 need the network and minutes of time; they run from `make redact-bench`, outside CI. Each run is recorded in `references/benchmark.md` with the commit and the tools' versions, and a change to the rule table re-runs it.
 
-**B7 speed verification plan.** Measure every workload below with the same harness and record input length, registered value/form count, reported-match count, merged-span count, and runtime in `references/benchmark.md` (exact numeric bounds are fixed once stage 0/3 measures the baseline):
+**B7 speed verification plan.** See the [measured results](references/benchmark.md#stage-3-speed). Measure every workload below with the same harness and record input length, registered value/form count, reported-match count, merged-span count, and runtime in `references/benchmark.md`:
 
 - *Representative log, fixed report count (a1):* run the fixed log sample with 20 live values against Orbit's current `redact_all` as the baseline, then add a growing number of registered forms that never match the sample. Record the observed reported-match count at each step and require it to stay unchanged — the count is checked, not assumed from the forms merely looking unrelated. With the input and the report count both fixed, reporting and merge cost are fixed too, so flat runtime (automaton build excluded and recorded separately) confirms text traversal remains a single pass, flat in registration count.
 - *Representative log, disjoint additions (a2):* separately add values whose forms match only at positions disjoint from every existing match. Each new occurrence adds a report and its own merged span even though overlap does not increase ([section 3.1](#31-live-values): `"ABC"` on `ABCDEF` reports once, adding `"DEF"` reports `0..3` and `3..6`), so record the reported-match and merged-span counts at each step and account for their change explicitly rather than expecting a fixed total. Expected total cost is single-pass traversal plus per-report and per-merge work linear in the added disjoint occurrences; verify runtime tracks that accounting and stays at least Orbit's current `redact_all` at the same registrations, with traversal itself still flat in registration count.
@@ -407,9 +408,9 @@ B1, B8, B2 on a checked-in sample, B6 and each rule's examples run in `make ci`.
 | Stage | Builds | Proved by |
 | --- | --- | --- |
 | 0, baseline | the harness; no crate code. Measures the three copies, Betterleaks (default rules) and Kingfisher on C1 and C3; records a ratio-only `cl100k_base` token-efficiency count split at 2.5 with equality in `At or above 2.5` ([section 3.3](#33-filters), configuration 1); full reproduction of configuration 1 remains unrun | `references/benchmark.md`; the bars in 5.3 become numbers |
-| 1, core | values and forms, the copies' rules, spans, `text`, `bytes`, `json`, `scan`, markers | B1, B6; scribe and canon switch, each in its own workspace |
+| 1, core | values and forms, the copies' rules, spans, `text`, `bytes`, `json`, `scan`, markers | B1, B6. Each adopter decides separately when to switch. |
 | 2, streams | `Stream` | B8 — B1 at every split |
-| 3, rules | the import script and table, the keyword prefilter, checksums | B2, B3, B4, B7 |
+| 3, rules | Search ended. Keep the core and stream unchanged. | No configuration met both B3 and B4. The operator accepted the [B7 exception](references/benchmark.md#stage-3-speed). No new full C3 run for B2. |
 | 4, wide | deferred pending a separate decision after stages 1–3 | B5 if commissioned |
 | 5, Orbit | Orbit switches, after Orbit 1.0.0 | Orbit's own redaction tests, with each difference listed in C2 |
 
@@ -423,7 +424,7 @@ Each stage's candidate gets a review against [STD-05](../../standards/STD-05-sec
 - Does a build-time refusal name the value that caused it?
 - Can crafted input make redaction slow enough to stall a log sink? Two enumeration costs must not be conflated. For live values, automaton text traversal is linear in the input length, but `find_overlapping_iter` in `aho-corasick` 1.1.5 reports every matching pattern at each match state before advancing, so enumeration is linear in input length **plus reported matches** and span merging runs over every reported match — growing linearly with each disjoint occurrence reported ([section 3.1](#31-live-values)) and with overlap density when multiple registered values or forms match the same positions, even if they merge into one span. For shape rules, the contract is different: [sections 3.2–3.4](#32-shape-rules) enumerate every match of each rule (with its `secret` capture group) over the whole text, and again over value-masked text, then merge the findings — a full match iteration, not a single search. In the locked `regex` 1.13.2 a single search (`find`, `captures`) is `O(m * n)`, linear in the haystack for a fixed pattern size `m`, but the general bound for `find_iter`/`captures_iter` is `O(m * n^2)` because each match search can rescan the remaining haystack; a compile-size limit bounds `m` only and does not by itself make iteration linear. The review therefore checks three things: that the rule table has no pattern whose size blows the compile limit; the regex match-iteration worst case on crafted inputs that pass the keyword prefilter and trigger rescanning (a greedy alternation branch scanning to the end before a later branch's early match, repeated per position), unless a tighter bound is qualified as in [section 3.2](#32-shape-rules) by the chosen search API (earliest mode restores `O(m * n)` only by giving up greedy match semantics, so adopting it is a match-semantics change, not a free fix), by rule constraints excluding that worst case, or by an input limit bounding `n`; and the dense-overlap behaviour measured under B7. None of this weakens the overlap-preserving live-value requirement or the complete-union contract: live values keep overlapping enumeration ([section 3.1](#31-live-values)), and shape enumeration keeps every match for the merge — no first-match-only shortcut and no non-overlapping thinning of either kind of finding. An open overlap run cannot grow for the life of a stream: `push` refuses a chunk whose post-finalization retained span would exceed `max_pending_bytes` ([section 3.6](#36-streams)), and the error does not carry the retained bytes.
 - Can crafted input make a marker that hides a later secret, or split a secret so that neither half matches?
-- Does the import script trust anything in the upstream file beyond patterns and literals?
+- If a future design reopens imports, what would its converter trust beyond patterns and literals?
 
 ## 8. Limits
 

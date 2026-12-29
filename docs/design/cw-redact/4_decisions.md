@@ -2,7 +2,7 @@
 title: cw-redact — Decisions
 owner: claude
 created_date: 2026-12-19
-updated_date: 2026-12-28
+updated_date: 2026-12-29
 status: Accepted
 feature: cw-redact
 doc_role: decisions
@@ -46,11 +46,11 @@ The alternative was to port Orbit's module as it stands and improve it afterward
 
 ### Decision
 
-Use the [stage 0 measurements](references/benchmark.md) and the margins in [section 5.3](2_design.md#53-the-bars). On every bar the candidate must also do at least as well as the best of Orbit, scribe and canon. Orbit detected 235 of 474 provider tokens, ahead of both reference scanners. The 0.02 margin alone would allow 226 detections. B4 requires at least 235.
+Use the [stage 0 measurements](references/benchmark.md) and the margins in [section 5.3](2_design.md#53-the-bars). The candidate must also do at least as well as the best of Orbit, scribe and canon on each bar, with one [stage 3 speed exception](#stage-3-keeps-the-existing-rules). Orbit detected 235 of 474 provider tokens, ahead of both reference scanners. The 0.02 margin alone would allow 226 detections. B4 requires at least 235.
 
 Measure B3 and B4 on the **same strict configuration**. Keep the copies’ rules and test additional provider patterns with their context, boundaries and counterexamples. Score the combined findings with checksum filters off on C1. Count a labelled row once even when rules overlap. B3 requires at least one true positive and at least 49 true positives for every false positive **overall**. B4 counts true positives on the provider subset only. For example, 235 total true positives, all on that subset, permit at most four false positives. The zero-damage check on C3 is separate.
 
-No baseline run meets both. The aggregate counts cannot show how the rules overlap. Record the joint counts for the stage 3 candidate. If either threshold fails, stop and return the evidence to the operator before changing a rule requirement or a bar.
+No baseline run met both bars. [Stage 3](references/benchmark.md#stage-3-rule-trials) counted overlaps and tested both bars on the same configurations. Neither trial met both. Both thresholds stand.
 
 The alternative was to adopt a rule set that is reputed to be good and call that the bar. It needs no harness, and it leaves every later rule change unmeasured.
 
@@ -59,29 +59,28 @@ The alternative was to adopt a rule set that is reputed to be good and call that
 - Stage 0 provides the comparison data. The proposed figures at the end of its report predate the additional floor.
 - A rule change that lowers a bar is visible in the diff of `references/benchmark.md`.
 
-## Provider rules are imported from Betterleaks' rule file
+## Stage 3 keeps the existing rules
 
-**Status:** accepted
+**Status:** accepted on 2026-12-29. Supersedes the 2026-12-28 plan to import Betterleaks provider rules.
 **Principles:** CP-4, CP-7.
 
 ### Context
 
-Orbit recognises about a dozen provider formats, scribe seven and canon fifteen. The maintained open rule sets cover hundreds, and they are where a new provider's format appears first. Kingfisher, the leading Rust scanner, takes its rules from Betterleaks, Veles and its own.
+The original plan would have converted Betterleaks' default rules at a pinned commit into a table alongside the three copies' own rules. The [two trials](references/benchmark.md#stage-3-rule-trials) tested whether the extra coverage could meet the precision requirement.
+
+At the provider floor, the first trial reached only 83.11% precision. In the second, six rules selected on 225 repositories added nine provider hits there and none on the other 112. The combined result cleared B4 with 248 of 474 provider hits, but precision reached only 73.42%. At 2,221 true hits B3 allows 45 false hits. The rules outside the two families being tuned already produced 705.
 
 ### Decision
 
-A script converts Betterleaks' default rule file (MIT) at a pinned commit into a table checked into the crate. The imported table supplements the rules retained from all three copies. The crate matches with its own engine. An update is a pin bump, a regenerated table and a benchmark run, reviewed as a diff.
+End the search. Keep the rules shipped in stages 1 and 2. Import no Betterleaks rules and do no further tuning. Neither a precision gain on its own nor provider recall on its own qualifies a configuration.
 
-Two alternatives were weighed.
-
-- **Depend on `kingfisher-scanner`.** It is a Rust crate with the rules, checksums and engine already built. It brings Vectorscan and with it a C++ toolchain, CMake and Boost in every project's build, a validation feature that must be kept off, and an engine shaped for scanning files, not for masking a line in a log sink with live values and chunk boundaries. The crate would still need its own value matching and stream code.
-- **Write and maintain the rules by hand.** It is what the three copies do. It is why they cover a dozen formats.
+The operator accepted the measured B7 result as an exception to the best-copy floor on 2026-12-29. With 20 live values on a1, the median time per log was 229.6 µs for `cw-redact`, 336.7 µs for Orbit, 110.7 µs for scribe and 95.0 µs for canon. This closes stage 3 without further speed work. The exception leaves B3 and B4 unchanged.
 
 ### Consequences
 
-- The crate carries a notice for the imported rules.
-- How many rules convert and survive the clean corpus is unknown until stage 3. If most do not, this entry is reopened.
-- Someone has to bump the pin. A routine for that is not designed here.
+- The crate gains no imported table, update script or new dependency.
+- The [speed measurement](references/benchmark.md#stage-3-speed) covers the landed code. It cannot offset a missed quality target.
+- No adopter switches as part of this decision. A wider profile still requires a separate decision.
 
 ## A live value is masked wherever it appears
 
@@ -109,7 +108,7 @@ The operator approved these two exceptions on 2026-12-28. Both apply only to `cw
 
 **Ordinary identifiers.** Mask an eligible live value even inside an identifier such as `my_<value>_id`. Requiring a boundary could expose a secret concatenated with other text. This exception ends when this repository syncs [STD-05 v5](https://github.com/constellation-works/constellation-hub/commit/eff7c8b55af01617f1c460001053064ebcb80030), which distinguishes live values from credential shapes. Remove the identifier waiver in that sync. The repository still adopts v3.
 
-**Ordinary words.** A secret-named variable may contain an ordinary word that passes the character and digit checks and falls outside the 25 excluded words. Mask it wherever it occurs. A leak is worse than losing an ordinary word in the output. The fixed list cannot guarantee that every ordinary word survives. This exception remains necessary under v5. Review it with the stage 3 measurements, including the clean-corpus damage results, and record whether to retain, narrow or retire it. The exception leaves the quality thresholds unchanged.
+**Ordinary words.** A secret-named variable may contain an ordinary word that passes the character and digit checks and falls outside the 25 excluded words. Mask it wherever it occurs. A leak is worse than losing an ordinary word in the output. The fixed list cannot guarantee that every ordinary word survives. This exception remains necessary under v5. The stage 3 trials measured shapes on C1. They supplied no new clean-corpus evidence about ordinary live values, so this review remains open. The exception leaves the quality thresholds unchanged.
 
 ### Consequences
 
