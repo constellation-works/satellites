@@ -1,5 +1,7 @@
 //! Compatibility cases use generated or visibly synthetic strings.
 
+mod support;
+
 use cw_redact::{Error, Group, Marker, Redactor, Rule};
 
 #[test]
@@ -159,6 +161,32 @@ fn private_key_blocks_fail_closed_and_ssh_identifiers_are_optional() {
         assert_eq!(filter.text(line), line);
         assert!(!ssh.text(line).contains("example.invalid"));
     }
+}
+
+#[test]
+fn adjoining_private_key_blocks_have_distinct_spans() {
+    let filter = Redactor::builder().build().unwrap();
+    let first = "-----BEGIN RSA PRIVATE KEY-----\nfirst\n-----END RSA PRIVATE KEY-----";
+    let second = "-----BEGIN EC PRIVATE KEY-----\nsecond\n-----END EC PRIVATE KEY-----";
+    let marker = "[REDACTED:private-key]";
+    for gap in ["", "\n", " BETWEEN "] {
+        let input = format!("{first}{gap}{second}");
+        let hits = filter.scan(&input);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].span, 0..first.len());
+        assert_eq!(hits[1].span, first.len() + gap.len()..input.len());
+        assert_eq!(filter.text(&input), format!("{marker}{gap}{marker}"));
+        support::every_split(&filter, &input, false).unwrap();
+        support::every_split(&filter, &input, true).unwrap();
+    }
+}
+
+#[test]
+fn private_key_on_one_line_preserves_following_text() {
+    let filter = Redactor::builder().build().unwrap();
+    let input = "-----BEGIN TEST PRIVATE KEY-----ABC-----END TEST PRIVATE KEY----- ordinary";
+    assert_eq!(filter.text(input), "[REDACTED:private-key] ordinary");
+    support::every_split(&filter, input, true).unwrap();
 }
 
 #[test]
