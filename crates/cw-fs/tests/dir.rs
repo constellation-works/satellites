@@ -205,9 +205,39 @@ mod no_follow {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
     use std::path::Path;
-    use std::process::Command;
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
 
     use super::TestResult;
+
+    struct UmaskChild(Child);
+
+    impl UmaskChild {
+        fn check(mut self, mask: &str) -> TestResult {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = self.0.try_wait()? {
+                    assert!(
+                        status.success(),
+                        "child failed under umask {mask} with {status}"
+                    );
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!("child timed out under umask {mask}").into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for UmaskChild {
+        fn drop(&mut self) {
+            // Also runs on timeout, a failed liveness check or a panic.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
     #[test]
     fn restrictive_umasks_leave_every_new_directory_private_and_usable() -> TestResult {
@@ -216,7 +246,8 @@ mod no_follow {
         for mask in ["000", "477", "177", "377", "577", "777"] {
             let case = root.join(mask);
             fs::create_dir(&case)?;
-            let status = Command::new("/bin/sh")
+            let mut command = Command::new("/bin/sh");
+            command
                 .env_clear()
                 .current_dir(&case)
                 .env("CW_FS_UMASK_TEST_ROOT", &case)
@@ -227,9 +258,8 @@ mod no_follow {
                     mask,
                 ])
                 .arg(std::env::current_exe()?)
-                .args(["--ignored", "--exact", "no_follow::create_in_child"])
-                .status()?;
-            assert!(status.success(), "child failed under umask {mask}");
+                .args(["--ignored", "--exact", "no_follow::create_in_child"]);
+            UmaskChild(command.spawn()?).check(mask)?;
             for path in [case.join("new"), case.join("new/child")] {
                 assert_eq!(fs::symlink_metadata(&path)?.mode() & 0o7777, 0o700);
             }
