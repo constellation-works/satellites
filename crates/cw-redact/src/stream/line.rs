@@ -65,11 +65,18 @@ impl Line {
         }
         // A candidate header is still ordinary line data until the
         // complete delimiter is seen. Never retain an endless label.
+        // Closing hyphens of a recognized footer stay with that block.
+        // The same suffix after ordinary text can still open a header.
         let candidate = self
             .pem
             .delimiter
             .filter(|&start| self.input.len() - start < LINE_LIMIT);
-        let Some(mut cut) = candidate.or_else(|| Pem::partial_start(&self.input)) else {
+        let partial = if self.pem.footer {
+            None
+        } else {
+            Pem::partial_start(&self.input)
+        };
+        let Some(mut cut) = candidate.or(partial) else {
             self.render(filter, out);
             return;
         };
@@ -99,14 +106,13 @@ impl Line {
 struct Pem {
     inside: bool,
     delimiter: Option<usize>,
+    // True only on the step that recognized a private-key footer.
+    footer: bool,
 }
 
 impl Pem {
     fn partial_start(input: &str) -> Option<usize> {
         const BEGIN: &str = "-----BEGIN ";
-        if input.ends_with("PRIVATE KEY-----") {
-            return None;
-        }
         (1..BEGIN.len())
             .rev()
             .find(|&len| input.ends_with(&BEGIN[..len]))
@@ -116,12 +122,18 @@ impl Pem {
     fn step(&mut self, input: &str, ch: char) {
         if self.delimiter.is_some() {
             if input.ends_with("PRIVATE KEY-----") {
+                let closing = self.inside;
                 self.inside = !self.inside;
                 self.delimiter = None;
-            } else if !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || matches!(ch, ' ' | '-')) {
-                self.delimiter = None;
+                self.footer = closing;
+            } else {
+                self.footer = false;
+                if !(ch.is_ascii_uppercase() || ch.is_ascii_digit() || matches!(ch, ' ' | '-')) {
+                    self.delimiter = None;
+                }
             }
         } else {
+            self.footer = false;
             let prefix = if self.inside {
                 "-----END "
             } else {
