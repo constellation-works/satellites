@@ -1,6 +1,6 @@
 //! Failures carry no pattern, candidate value or rendered marker.
 
-/// A refused redactor configuration.
+/// A refused configuration or stream chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// An explicit value was empty.
@@ -21,6 +21,12 @@ pub enum Error {
     /// A sampled marker failed the context or repeat-render check.
     #[error("unsafe redaction marker")]
     Marker,
+    /// Accepting the chunk would exceed the live-value holdback budget.
+    #[error("stream pending byte limit exceeded ({limit})")]
+    PendingLimit {
+        /// Configured maximum, in bytes.
+        limit: usize,
+    },
 }
 
 impl Error {

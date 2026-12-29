@@ -1,0 +1,250 @@
+//! Streaming through the public interface, with synthetic input only.
+
+mod support;
+
+use cw_redact::{Error, Redactor};
+
+#[test]
+fn overlapping_values_remain_one_run_across_flush() {
+    for (values, input, expected) in [
+        (
+            vec![
+                ("alpha", "ABCDEF"),
+                ("beta", "DEFGHI"),
+                ("gamma", "GHIJKL"),
+                ("delta", "JKLMNO"),
+            ],
+            "xABCDEFGHIJKLMNOy",
+            "x[REDACTED:alpha]y",
+        ),
+        (
+            vec![("inner", "CDEF"), ("outer", "BCDEFG")],
+            "ABCDEFG",
+            "A[REDACTED:outer]",
+        ),
+        (
+            vec![("left", "AB"), ("right", "EF"), ("bridge", "ABCDEFGH")],
+            "ABCDEFGH",
+            "[REDACTED:bridge]",
+        ),
+        (
+            vec![("short", "DEF"), ("long", "ABCDEF")],
+            "ABCDEF",
+            "[REDACTED:long]",
+        ),
+        (
+            vec![("first", "ABCDEF"), ("second", "GHIJKL")],
+            "ABCDEFGHIJKL",
+            "[REDACTED:first][REDACTED:second]",
+        ),
+        (
+            vec![("zzz", "猫\n🐾"), ("aaa", "猫\n🐾")],
+            "é猫\n🐾!",
+            "é[REDACTED:aaa]!",
+        ),
+    ] {
+        for reverse in [false, true] {
+            let mut pairs = values.clone();
+            if reverse {
+                pairs.reverse();
+            }
+            let filter = Redactor::builder()
+                .build()
+                .unwrap()
+                .with_values(pairs)
+                .unwrap();
+            assert_eq!(filter.text(input), expected);
+            support::every_split(&filter, input, true).unwrap();
+            let mut stream = filter.stream();
+            let mut out = String::new();
+            for ch in input.chars() {
+                out += &stream.push(ch.encode_utf8(&mut [0; 4])).unwrap();
+                out += &stream.flush().unwrap();
+            }
+            out += &stream.finish().unwrap();
+            assert_eq!(out, expected);
+        }
+    }
+}
+
+#[test]
+fn refusal_is_atomic_and_retry_can_finalize() {
+    let filter = Redactor::builder()
+        .max_pending_bytes(32)
+        .build()
+        .unwrap()
+        .with_values([("pair", "aa")])
+        .unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(&"a".repeat(32)).unwrap(), "");
+    for _ in 0..2 {
+        assert_eq!(stream.push("a"), Err(Error::PendingLimit { limit: 32 }));
+    }
+    assert_eq!(stream.flush().unwrap(), "");
+    let trailer = "q".repeat(48);
+    let mut out = stream.push(&trailer).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, filter.text(&format!("{}{trailer}", "a".repeat(32))));
+    let mut stream = filter.stream();
+    let rejected = format!("line\n{}", "a".repeat(33));
+    assert_eq!(
+        stream.push(&rejected),
+        Err(Error::PendingLimit { limit: 32 })
+    );
+    let mut out = stream.push(&rejected[..rejected.len() - 1]).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, "line\n[REDACTED:pair]");
+}
+
+#[test]
+fn long_runs_are_not_split_at_the_line_limit() {
+    let filter = Redactor::builder().value("pair", "aa").build().unwrap();
+    let mut stream = filter.stream();
+    for _ in 0..9000 {
+        assert_eq!(stream.push("a").unwrap(), "");
+        assert_eq!(stream.flush().unwrap(), "");
+    }
+    assert_eq!(stream.finish().unwrap(), "[REDACTED:pair]");
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(&"a".repeat(65536)).unwrap(), "");
+    let err = stream.push("a").unwrap_err();
+    assert_eq!(err, Error::PendingLimit { limit: 65536 });
+    assert_eq!(err.kind(), cw_base::Kind::Refused);
+    for msg in [err.to_string(), format!("{err:?}")] {
+        assert!(msg.contains("65536"));
+        assert!(!msg.contains("aa") && !msg.contains("pair"));
+    }
+    assert_eq!(stream.finish().unwrap(), "[REDACTED:pair]");
+}
+
+#[test]
+fn interactive_prefix_and_line_boundaries() {
+    for (value, visible) in [("ABCDEF", "password: "), (" value", "password:")] {
+        let filter = Redactor::builder().value("test", value).build().unwrap();
+        let mut stream = filter.stream();
+        assert_eq!(stream.push("password: ").unwrap(), "");
+        assert_eq!(stream.flush().unwrap(), visible);
+        assert_eq!(
+            format!("{visible}{}", stream.finish().unwrap()),
+            "password: "
+        );
+    }
+    let filter = Redactor::builder().max_pending_bytes(0).build().unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push("abc\nxyz").unwrap(), "abc\n");
+    assert_eq!(stream.flush().unwrap(), "xyz");
+    assert_eq!(stream.finish().unwrap(), "");
+}
+
+#[test]
+fn private_blocks_and_shapes_are_rendered_only_when_ready() {
+    let filter = Redactor::builder()
+        .value("live", "DEMO1234")
+        .build()
+        .unwrap();
+    for text in [
+        "Authorization: Bearer DEMO1234tail\n",
+        "Bearer DEMO1234\nnext\n",
+        "-----BEGIN PRIVATE KEY-----\nmock\n-----END PRIVATE KEY-----\nafter",
+        "-----BEGIN PRIVATE KEY-----\nmock\n",
+    ] {
+        support::every_split(&filter, text, false).unwrap();
+    }
+    let filter = Redactor::builder().build().unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push("-----BEGIN PRIVATE KEY-----\n").unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "");
+    assert_eq!(stream.push(&"x".repeat(9000)).unwrap(), "");
+    assert_eq!(
+        stream.push("\n-----END PRIVATE KEY-----\n").unwrap(),
+        "[REDACTED:private-key]\n"
+    );
+    assert_eq!(stream.finish().unwrap(), "");
+}
+
+#[test]
+fn a_closed_block_flushes_without_a_newline_and_plain_dashes_are_bounded() {
+    let filter = Redactor::builder().build().unwrap();
+    let mut stream = filter.stream();
+    let block = "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----";
+    let mut out = stream.push(block).unwrap();
+    out += &stream.flush().unwrap();
+    assert_eq!(out, filter.text(block));
+    let dashes = "-".repeat(24000);
+    let mut out = stream.push(&dashes).unwrap();
+    assert!(out.len() >= dashes.len() - 8192);
+    out += &stream.finish().unwrap();
+    assert_eq!(out, dashes);
+}
+
+#[test]
+fn a_tiny_budget_can_reject_a_prefix_and_accept_the_complete_value() {
+    let filter = Redactor::builder()
+        .value("test", "ABCDEF")
+        .max_pending_bytes(0)
+        .build()
+        .unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push("ABC"), Err(Error::PendingLimit { limit: 0 }));
+    assert_eq!(stream.push("ABCDEF!\n").unwrap(), "[REDACTED:test]!\n");
+    assert_eq!(stream.finish().unwrap(), "");
+}
+
+#[test]
+fn live_union_crosses_the_line_cap_and_newline() {
+    let value = "abcd\nefgh";
+    let filter = Redactor::builder().value("line", value).build().unwrap();
+    let mut stream = filter.stream();
+    let text = format!("{}{}!\n", "z".repeat(8188), value);
+    let mut out = stream.push(&text[..8192]).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push(&text[8192..]).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, filter.text(&text));
+}
+
+#[test]
+fn partial_header_is_bounded_and_complete_header_can_cross_the_line_limit() {
+    let filter = Redactor::builder().build().unwrap();
+    let mut stream = filter.stream();
+    let input = format!("-----BEGIN {}", "A".repeat(20_000));
+    let mut out = stream.push(&input).unwrap();
+    assert!(out.len() >= input.len() - 8192);
+    out += &stream.finish().unwrap();
+    assert_eq!(out, input);
+
+    let block = "-----BEGIN RSA PRIVATE KEY-----\nmock\n-----END RSA PRIVATE KEY-----\n";
+    for before in [8169, 8190] {
+        let input = format!("{}{block}", "z".repeat(before));
+        let mut stream = filter.stream();
+        let mut out = stream.push(&input[..8192]).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(&input[8192..]).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&input));
+    }
+}
+
+#[test]
+fn failed_chunk_does_not_consume_a_partial_match_or_emit_a_finished_line() {
+    let filter = Redactor::builder()
+        .value("long", "ABCDEF")
+        .value("pair", "aa")
+        .max_pending_bytes(12)
+        .build()
+        .unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push("before ABC").unwrap(), "");
+    assert_eq!(
+        stream.push("xyz\naccount\naaaaaaaaaaaaa"),
+        Err(Error::PendingLimit { limit: 12 })
+    );
+    let mut out = stream.push("DEF!\n").unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, "before [REDACTED:long]!\n");
+    let mut stream = filter.stream();
+    let input = format!("{}{}", "a".repeat(100), "!".repeat(15));
+    let mut out = stream.push(&input).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, filter.text(&input));
+}

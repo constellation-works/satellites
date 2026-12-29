@@ -7,6 +7,7 @@ mod error;
 mod render;
 mod rule;
 mod scan;
+mod stream;
 mod value;
 
 use std::fmt;
@@ -18,6 +19,7 @@ pub use render::Keys;
 pub use render::Marker;
 pub use rule::{Group, Profile, Rule};
 pub use scan::Finding;
+pub use stream::Stream;
 pub use value::{Eligibility, secret_name};
 
 /// Accumulates registrations locally. No registration reads the environment.
@@ -27,6 +29,7 @@ pub struct Builder {
     extra: Vec<Rule>,
     marker: Marker,
     ssh: bool,
+    max_pending: Option<usize>,
 }
 
 impl Builder {
@@ -40,6 +43,7 @@ impl Builder {
             values,
             Arc::new(rule::Rules::compile(self.extra, self.ssh)?),
             self.marker,
+            self.max_pending.unwrap_or(65_536),
         )
     }
 
@@ -54,6 +58,13 @@ impl Builder {
     /// Select a pure marker callback.
     pub fn marker(mut self, marker: Marker) -> Self {
         self.marker = marker;
+        self
+    }
+
+    /// Limit original bytes retained for unfinished live matches after each push.
+    /// Defaults to 65,536. Zero is valid. Line and PEM buffers are separate.
+    pub fn max_pending_bytes(mut self, limit: usize) -> Self {
+        self.max_pending = Some(limit);
         self
     }
 
@@ -98,14 +109,21 @@ pub struct Redactor {
     matcher: Arc<scan::Matcher>,
     rules: Arc<rule::Rules>,
     marker: Marker,
+    max_pending: usize,
 }
 
 impl Redactor {
-    fn new(values: value::Values, rules: Arc<rule::Rules>, marker: Marker) -> Result<Self, Error> {
+    fn new(
+        values: value::Values,
+        rules: Arc<rule::Rules>,
+        marker: Marker,
+        max_pending: usize,
+    ) -> Result<Self, Error> {
         let built = Self {
             matcher: Arc::new(scan::Matcher::new(values, &rules)?),
             rules,
             marker,
+            max_pending,
         };
         built.check_markers()?;
         Ok(built)
@@ -125,7 +143,12 @@ impl Redactor {
         for (name, raw) in pairs {
             values.add(name.as_ref(), raw.as_ref())?;
         }
-        Self::new(values, Arc::clone(&self.rules), self.marker.clone())
+        Self::new(
+            values,
+            Arc::clone(&self.rules),
+            self.marker.clone(),
+            self.max_pending,
+        )
     }
 
     /// Preserve invalid bytes and redact every contiguous valid UTF-8 region.
@@ -152,8 +175,24 @@ impl Redactor {
     /// Find merged spans in original byte coordinates without copying secret text.
     pub fn scan(&self, input: &str) -> Vec<Finding> {
         let (live, active) = self.matcher.find(input);
+        self.shapes(input, live, &active)
+    }
+
+    /// Start a new independent UTF-8 stream using this redactor.
+    pub fn stream(&self) -> Stream<'_> {
+        Stream::new(self)
+    }
+
+    /// Render one marker per merged span.
+    pub fn text(&self, input: &str) -> String {
+        let mut output = String::with_capacity(input.len());
+        self.render(input, self.scan(input), &mut output);
+        output
+    }
+
+    fn shapes(&self, input: &str, live: Vec<Finding>, active: &[bool]) -> Vec<Finding> {
         let mut hits = Vec::new();
-        self.rules.find(input, &active, &live, &mut hits);
+        self.rules.find(input, active, &live, &mut hits);
         if !live.is_empty() {
             // A delimiter of equal byte width preserves source offsets while
             // exposing a token immediately following a known secret.
@@ -162,10 +201,10 @@ impl Redactor {
                 masked.replace_range(hit.span.clone(), &"\0".repeat(hit.span.len()));
             }
             let mut extra = Vec::new();
-            self.rules.find(&masked, &active, &[], &mut extra);
+            self.rules.find(&masked, active, &[], &mut extra);
             for hit in &live {
                 self.rules
-                    .exposed(input, hit.span.end, &active, &live, &mut hits);
+                    .exposed(input, hit.span.end, active, &live, &mut hits);
             }
             // Original context must never extend past a delimiter hidden
             // by an overlapping registration. Only take fresh boundaries
@@ -181,17 +220,14 @@ impl Redactor {
         scan::merge(hits)
     }
 
-    /// Render one marker per merged span.
-    pub fn text(&self, input: &str) -> String {
-        let mut output = String::with_capacity(input.len());
+    fn render(&self, input: &str, hits: Vec<Finding>, output: &mut String) {
         let mut cursor = 0;
-        for hit in self.scan(input) {
+        for hit in hits {
             output.push_str(&input[cursor..hit.span.start]);
             output.push_str(&self.marker.render(&hit.label, hit.span.len()));
             cursor = hit.span.end;
         }
         output.push_str(&input[cursor..]);
-        output
     }
 }
 

@@ -22,6 +22,28 @@ impl Edges {
         interior + usize::from(self.left.is_some()) + usize::from(self.right.is_some())
     }
 
+    pub(crate) fn needs_right(self) -> bool {
+        self.right.is_some()
+    }
+
+    // Bound the length of a proper prefix ending in each possible byte.
+    // Include mixed leading sextets and exclude the form's final symbol.
+    pub(crate) fn prefixes(self, interior: &[u8], lengths: &mut [usize; 256]) {
+        if self.left.is_some() {
+            for &byte in if self.url { URL } else { STANDARD } {
+                lengths[usize::from(byte)] = lengths[usize::from(byte)].max(1);
+            }
+        }
+        let width = self.span_len(interior.len());
+        for (index, &byte) in interior.iter().enumerate() {
+            let length = index + 1 + usize::from(self.left.is_some());
+            if length < width {
+                let slot = &mut lengths[usize::from(byte)];
+                *slot = (*slot).max(length);
+            }
+        }
+    }
+
     pub(crate) fn span(self, input: &[u8], mut span: Range<usize>) -> Option<Range<usize>> {
         let alphabet = if self.url { URL } else { STANDARD };
         let matches = |byte: u8, (mask, required): (u8, u8)| {

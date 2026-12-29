@@ -1,4 +1,6 @@
-//! Public one-shot live-value and overlap contract.
+//! Public one-shot and streaming live-value and overlap contract.
+
+mod support;
 
 use cw_redact::{Eligibility, Error, Marker, Redactor, Rule, secret_name};
 use proptest::prelude::*;
@@ -220,6 +222,7 @@ proptest! {
             let bytes=[&left[..prefix],secret.as_bytes(),right.as_slice()].concat();
             for url in [false,true] {
                 let input=encoded(&bytes,url);
+                support::every_split(&filter, &input, true).unwrap();
                 let span=prefix*8/6..((prefix+secret.len())*8).div_ceil(6);
                 prop_assert!(span.len() <= filter.max_live_value_len());
                 let found=filter.scan(&input);
@@ -229,6 +232,7 @@ proptest! {
                 prop_assert_eq!(filter.text(&output),output);
                 if right.is_empty() {
                     let padded = format!("{input}{}", "=".repeat((4 - input.len()%4)%4));
+                    support::every_split(&filter, &padded, true).unwrap();
                     prop_assert!(filter.scan(&padded).iter().any(|hit|
                         hit.span.start<=span.start && hit.span.end>=span.end));
                 }
@@ -260,6 +264,7 @@ proptest! {
             format!("demo{name}%0A%22%5C%2B%2F%00%3D"),
             format!("demo{name}%0a%22%5c%2b%2f%00%3d"),
         ] {
+            support::every_split(&forward, &format!("{left}{form}{right}"), true).unwrap();
             let input = format!("{left}{form}{right} {token} api_key=[REDACTED:alpha]");
             let expected = format!(
                 "{left}[REDACTED:alpha]{right} [REDACTED:first] api_key=[REDACTED:alpha]"
