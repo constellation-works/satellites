@@ -5,6 +5,7 @@ mod line;
 use aho_corasick::automaton::StateID;
 use std::ops::Range;
 
+use crate::value::PercentState;
 use crate::{Error, Redactor};
 
 /// A UTF-8 redaction stream. Concatenate the results of each successful call,
@@ -12,6 +13,7 @@ use crate::{Error, Redactor};
 pub struct Stream<'a> {
     redactor: &'a Redactor,
     state: StateID,
+    percent: PercentState,
     pending: String,
     runs: Vec<Run<'a>>,
     line: line::Line,
@@ -22,6 +24,7 @@ impl<'a> Stream<'a> {
         Self {
             redactor,
             state: redactor.matcher.start,
+            percent: PercentState::default(),
             pending: String::new(),
             runs: Vec::new(),
             line: line::Line::default(),
@@ -36,15 +39,17 @@ impl<'a> Stream<'a> {
         self.pending.push_str(chunk);
         let bytes = self.pending.as_bytes();
         let mut state = self.state;
+        let mut percent = self.percent.clone();
         let mut runs = self.runs.clone();
         for offset in start..bytes.len() {
             let mut record = |span, name| Run::insert(&mut runs, span, name);
             matcher.live_at(state, bytes, offset, true, &mut record);
             state = matcher.advance(state, bytes[offset]);
-            matcher.live_at(state, bytes, offset + 1, false, record);
+            matcher.live_at(state, bytes, offset + 1, false, &mut record);
+            matcher.step_percent(&mut percent, bytes, offset, record);
         }
 
-        let safe = matcher.safe(&self.pending);
+        let safe = matcher.safe(&self.pending, &percent);
         let count = runs.partition_point(|run| run.span.end <= safe);
         let cut = runs.get(count).map_or(safe, |run| safe.min(run.span.start));
         let limit = self.redactor.max_pending;
@@ -57,6 +62,7 @@ impl<'a> Stream<'a> {
         }
 
         self.state = state;
+        self.percent = percent;
         self.runs = runs;
         Ok(self.release(count, cut))
     }
@@ -91,7 +97,11 @@ impl<'a> Stream<'a> {
         self.line
             .append(self.redactor, &self.pending[start..cut], None, &mut out);
         // State IDs survive commits. Offsets are relative to the retained bytes.
+        let len = self.pending.len();
         self.pending.drain(..cut);
+        self.redactor
+            .matcher
+            .release_percent(&mut self.percent, len, cut, self.pending.as_bytes());
         for run in &mut self.runs {
             run.span.start -= cut;
             run.span.end -= cut;

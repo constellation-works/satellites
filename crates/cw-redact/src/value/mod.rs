@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::Error;
 
-pub(crate) use form::Edges;
+pub(crate) use form::{Edges, PercentMatcher, PercentState};
 
 const ORDINARY: [&str; 25] = [
     "user",
@@ -62,6 +62,7 @@ impl Default for Eligibility {
 #[derive(Clone, Default)]
 pub(crate) struct Values {
     pub(crate) forms: BTreeMap<String, BTreeMap<Edges, String>>,
+    pub(crate) raw: BTreeMap<String, String>,
 }
 
 impl Values {
@@ -71,6 +72,13 @@ impl Values {
         }
         if value.is_empty() {
             return Err(Error::EmptyValue);
+        }
+        let raw_winner = self
+            .raw
+            .entry(value.to_owned())
+            .or_insert_with(|| name.to_owned());
+        if name < raw_winner.as_str() {
+            name.clone_into(raw_winner);
         }
         form::visit(value, |spelling, edges| {
             let winner = self

@@ -22,7 +22,7 @@ fn aliases_and_transitive_overlaps_are_order_independent() {
             builder = builder.value(label, value);
         }
         let filter = builder.build().unwrap();
-        assert_eq!(filter.max_live_value_len(), 9);
+        assert_eq!(filter.max_live_value_len(), 18);
         let hits = filter.scan("éABCDEFGHIJKL!");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].span, 2..14);
@@ -289,16 +289,139 @@ fn a_shared_keyword_keeps_both_the_live_and_shape_roles() {
 
 #[test]
 fn longest_live_form_includes_shared_base64_symbols() {
-    for (value, longest) in [("ABC", 5), ("ABCDEF", 9)] {
+    for (value, b64_longest, pct_longest) in [("ABC", 5, 9), ("ABCDEF", 9, 18)] {
         let filter = Redactor::builder().value("sample", value).build().unwrap();
         for prefix in ["x", "yz"] {
             let text = encoded(format!("{prefix}{value}!").as_bytes(), false);
             let start = prefix.len() * 8 / 6;
             let hits = filter.scan(&text);
-            assert_eq!(hits[0].span, start..start + longest);
-            assert_eq!(filter.max_live_value_len(), longest);
+            assert_eq!(hits[0].span, start..start + b64_longest);
+            assert_eq!(filter.max_live_value_len(), pct_longest);
         }
+        let all_percent: String = value.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        assert_eq!(filter.scan(&all_percent)[0].span, 0..pct_longest);
     }
+}
+
+#[test]
+fn equivalent_percent_encodings_match_with_exact_spans_and_preserve_prose() {
+    let value = "demo.v1-a_b~+/=";
+    let filter = Redactor::builder().value("fixture", value).build().unwrap();
+    let variants = [
+        "demo.v1-a_b~%2B%2F%3D",
+        "demo.v1-a_b~%2b%2f%3d",
+        "demo.v1-a_b~%2b%2F%3d",
+        "demo%2ev1-a_b~%2B%2f%3D",
+        "demo%2Ev1%2Da%5Fb%7E%2b%2F%3d",
+        "%64%65%6d%6F%2e%76%31%2D%61%5f%62%7e%2B%2f%3D",
+    ];
+    for encoded in variants {
+        let input = format!("é?k={encoded}&ok=50%");
+        let start = "é?k=".len();
+        let end = start + encoded.len();
+        let hits = filter.scan(&input);
+        assert_eq!(hits.len(), 1, "{encoded}");
+        assert_eq!(hits[0].span, start..end, "{encoded}");
+        assert_eq!(hits[0].id, "fixture", "{encoded}");
+        assert_eq!(filter.text(&input), "é?k=[REDACTED:fixture]&ok=50%");
+        support::every_split(&filter, &input, false).unwrap();
+        support::every_split(&filter, &input, true).unwrap();
+    }
+
+    let raw_bytes = [&[0xff][..], b"k=demo%2ev1-a_b~%2b%2F%3d!", &[0x80]].concat();
+    assert_eq!(filter.bytes(&raw_bytes), b"\xffk=[REDACTED:fixture]!\x80");
+
+    // Ordinary percent-like prose and non-equivalent sequences stay untouched.
+    let prose = concat!(
+        "50% off, 100% done, %, %2, %ZZ, %2g, ",
+        "demo%20v1-a_b~%2b%2f%3d, demo.v1-a_b~%252b%2f%3d"
+    );
+    assert_eq!(filter.text(prose), prose);
+    assert!(filter.scan(prose).is_empty());
+    support::every_split(&filter, prose, true).unwrap();
+
+    // Literal '%' encodes once as %25, never double-encoded as %2525.
+    let pct_filter = Redactor::builder().value("pct", "a%b").build().unwrap();
+    assert_eq!(pct_filter.text("a%b"), "[REDACTED:pct]");
+    assert_eq!(pct_filter.text("a%25b"), "[REDACTED:pct]");
+    assert_eq!(pct_filter.text("%61%25%62"), "[REDACTED:pct]");
+    assert_eq!(pct_filter.text("a%2525b"), "a%2525b");
+    support::every_split(&pct_filter, "x%61%25%62y", true).unwrap();
+
+    // Multibyte UTF-8 bytes match mixed-case percent-encoded octets.
+    let utf8_filter = Redactor::builder().value("uni", "aé").build().unwrap();
+    assert_eq!(utf8_filter.scan("x%61%c3%A9y")[0].span, 1..10);
+    assert_eq!(utf8_filter.text("x%61%C3%a9y"), "x[REDACTED:uni]y");
+    support::every_split(&utf8_filter, "x%61%c3%A9y", true).unwrap();
+
+    // Overlapping percent-encoded values merge across exact byte coordinates.
+    let overlap_pairs = [("alpha", "a.b/c"), ("beta", "/c-d")];
+    for reverse in [false, true] {
+        let mut pairs = overlap_pairs;
+        if reverse {
+            pairs.reverse();
+        }
+        let mut builder = Redactor::builder();
+        for (name, secret) in pairs {
+            builder = builder.value(name, secret);
+        }
+        let merged = builder.build().unwrap();
+        let input = "z=a%2eb%2Fc%2d%64!";
+        let hits = merged.scan(input);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].span, 2..17);
+        assert_eq!(hits[0].id, "alpha");
+        assert_eq!(merged.text(input), "z=[REDACTED:alpha]!");
+        support::every_split(&merged, input, true).unwrap();
+    }
+
+    // Equal decoded span tie-breaks by bytewise smallest name independent of order.
+    let tie_pairs = [("alpha", "a.b"), ("beta", "a%2eb")];
+    for reverse in [false, true] {
+        let mut pairs = tie_pairs;
+        if reverse {
+            pairs.reverse();
+        }
+        let mut builder = Redactor::builder();
+        for (name, secret) in pairs {
+            builder = builder.value(name, secret);
+        }
+        let tied = builder.build().unwrap();
+        let hits = tied.scan("a%2eb");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].span, 0..5);
+        assert_eq!(hits[0].id, "alpha");
+        assert_eq!(tied.text("a%2eb"), "[REDACTED:alpha]");
+        support::every_split(&tied, "a%2eb", true).unwrap();
+    }
+
+    // Streaming releases unrelated percent-like prose on flush and refuses
+    // an open percent match that exceeds max_pending_bytes transactionally.
+    let bounded = Redactor::builder()
+        .value("fixture", "a.b")
+        .max_pending_bytes(3)
+        .build()
+        .unwrap();
+    let mut stream = bounded.stream();
+    assert_eq!(stream.push("50% off ").unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "50% off ");
+    assert_eq!(stream.push("a%2").unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "");
+    assert_eq!(stream.push("e"), Err(Error::PendingLimit { limit: 3 }));
+    let mut tail = stream.push("eb!").unwrap();
+    tail += &stream.finish().unwrap();
+    assert_eq!(tail, "[REDACTED:fixture]!");
+
+    // Percent holdback keeps "%6" (high nibble of 'a' = 0x61) but does not keep
+    // "%9" (no value byte starts with 0x9_); only '9' waits for shifted base64.
+    let mut stream = bounded.stream();
+    assert_eq!(stream.push("ok%9").unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "ok%");
+    assert_eq!(stream.finish().unwrap(), "9");
+    let mut stream = bounded.stream();
+    assert_eq!(stream.push("ok%6").unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), "ok");
+    assert_eq!(stream.finish().unwrap(), "%6");
 }
 
 #[test]
