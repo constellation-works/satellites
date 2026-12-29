@@ -39,11 +39,13 @@ impl<'a> Stream<'a> {
         self.accept(chunk, false)
     }
 
-    /// Render the unfinished line except for a pending live value or PEM
-    /// block. A flush can split a shape or give a context rule a new line
-    /// start or word boundary. Separating a token from an identifier
-    /// character can expose it if that character suppressed the one-shot
-    /// match. An adjacent live match can already act as a delimiter.
+    /// Render the unfinished line subject to live and PEM holdback. A
+    /// trailing provider token can keep the segment buffered until its
+    /// identifier boundary is known. A neighboring live match can act as
+    /// a delimiter. Call [Self::finish] to resolve the final segment.
+    ///
+    /// A flush can split a shape or give a context rule a new line start
+    /// or word boundary.
     /// For example, flushing after the `x` in `xBearer demo` makes the
     /// bearer rule mask `demo` in the next segment.
     pub fn flush(&mut self) -> Result<String, Error> {

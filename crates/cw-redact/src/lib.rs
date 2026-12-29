@@ -182,7 +182,9 @@ impl Redactor {
     /// Find merged spans in original byte coordinates without copying secret text.
     pub fn scan(&self, input: &str) -> Vec<Finding> {
         let (live, active) = self.matcher.find(input);
-        self.shapes(input, live, &active)
+        let mut hits = self.candidates(input, &live, &active);
+        hits.extend(live);
+        scan::merge(hits)
     }
 
     /// Start a new independent UTF-8 stream using this redactor.
@@ -197,21 +199,21 @@ impl Redactor {
         output
     }
 
-    fn shapes(&self, input: &str, live: Vec<Finding>, active: &[bool]) -> Vec<Finding> {
+    fn candidates(&self, input: &str, live: &[Finding], active: &[bool]) -> Vec<Finding> {
         let mut hits = Vec::new();
-        self.rules.find(input, active, &live, &mut hits);
+        self.rules.find(input, active, live, &mut hits);
         if !live.is_empty() {
             // A delimiter of equal byte width preserves source offsets while
             // exposing a token immediately following a known secret.
             let mut masked = input.to_owned();
-            for hit in &live {
+            for hit in live {
                 masked.replace_range(hit.span.clone(), &"\0".repeat(hit.span.len()));
             }
             let mut extra = Vec::new();
             self.rules.find(&masked, active, &[], &mut extra);
-            for hit in &live {
+            for hit in live {
                 self.rules
-                    .exposed(input, hit.span.end, active, &live, &mut hits);
+                    .exposed(input, hit.span.end, active, live, &mut hits);
             }
             // Original context must never extend past a delimiter hidden
             // by an overlapping registration. Only take fresh boundaries
@@ -223,8 +225,7 @@ impl Redactor {
                 }
             }
         }
-        hits.extend(live);
-        scan::merge(hits)
+        hits
     }
 
     fn render(&self, input: &str, hits: Vec<Finding>, output: &mut String) {

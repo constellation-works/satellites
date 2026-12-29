@@ -44,10 +44,14 @@ The example splits a synthetic value between two calls.
 A stream keeps overlapping live matches together, even across a newline or
 an interactive `flush`. It checks credential shapes at newline, at an 8 KiB
 line boundary, on flush and at EOF. A shape split across these boundaries
-can be missed. A boundary can expose a token if it separates the token
-from an identifier character that would otherwise suppress the match.
-For example, plain `é` beside a complete `sk-` token suppresses it.
-If `é` is a live match, even one-shot redaction can mask both separately.
+can be missed. A complete provider token keeps its identifier checks on
+both sides of a segment boundary. Plain `é` next to a complete `sk-` token
+suppresses it. If `é` is a live match, both can be masked separately.
+
+A segment ending in a possible token can stay buffered across flushes.
+The stream needs the next finalized character or EOF to decide the token’s
+right boundary. A continuation can extend the token within the line limit.
+At the limit a longer shape can still split. Always collect `finish()`.
 
 A context rule can also see a new line
 start or word boundary. For example, flushing after the `x` in
