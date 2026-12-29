@@ -72,8 +72,12 @@ impl Rules {
             {
                 return Err(Error::InvalidRule);
             }
-            let anchored =
-                Regex::new(&format!(r"\A(?:{})", rule.pattern)).map_err(|_| Error::InvalidRule)?;
+            let anchored = Regex::new(&format!(r"\A(?:{})", rule.pattern))
+                // A trailing extended-mode comment swallows the closing
+                // parenthesis. End it with a newline only on that failure:
+                // outside extended mode the newline would match literally.
+                .or_else(|_| Regex::new(&format!("\\A(?:{}\n)", rule.pattern)))
+                .map_err(|_| Error::InvalidRule)?;
             rules.push((rule, pattern, anchored));
         }
         Ok(Self {
