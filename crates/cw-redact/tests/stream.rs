@@ -406,3 +406,39 @@ fn a_long_label_preserves_a_later_header_at_the_line_cap() {
         assert_eq!(out, format!("{lead}[REDACTED:private-key]\n"));
     }
 }
+
+#[test]
+fn flush_can_hide_a_straddling_shape_and_expose_a_glued_token() {
+    let filter = Redactor::builder().build().unwrap();
+    let token = format!("sk-{}", "A".repeat(25));
+    assert_eq!(filter.text(&token), "[REDACTED:api-key]");
+
+    // Hide: no finalized segment holds the whole shape, so the stream
+    // misses what one-shot finds.
+    let mut stream = filter.stream();
+    let mut out = stream.push(&token[..13]).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push(&token[13..]).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, token);
+
+    // Expose: the flush cuts the token off from the identifier character
+    // that makes one-shot leave it alone, so the stream masks it.
+    let glued = format!("abc{token}");
+    assert_eq!(filter.text(&glued), glued);
+    let mut stream = filter.stream();
+    let mut out = stream.push("abc").unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push(&token).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, "abc[REDACTED:api-key]");
+
+    let glued = format!("{token}_éx");
+    assert_eq!(filter.text(&glued), glued);
+    let mut stream = filter.stream();
+    let mut out = stream.push(&token).unwrap();
+    out += &stream.flush().unwrap();
+    out += &stream.push("_éx").unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, "[REDACTED:api-key]_éx");
+}
