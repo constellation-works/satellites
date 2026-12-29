@@ -34,7 +34,9 @@ pub struct Builder {
 
 impl Builder {
     /// Compile all rules and forms and validate samples of each marker.
-    /// Returns [Error::Matcher] if the full set cannot be compiled.
+    /// Rule compilation or validation failures return [Error::InvalidRule] or
+    /// [Error::DuplicateRule]. [Error::Matcher] is returned when matcher
+    /// construction fails after the rules have compiled.
     /// Suppress affected output until the complete configuration builds.
     pub fn build(self) -> Result<Redactor, Error> {
         let mut values = value::Values::default();
