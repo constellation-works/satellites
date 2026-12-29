@@ -33,7 +33,7 @@ pub(crate) struct Matcher {
     pub(crate) values: Values,
     index: NFA,
     pub(crate) start: StateID,
-    percent: PercentMatcher,
+    pub(crate) percent: PercentMatcher,
     prefixes: [usize; 256],
     roles: Vec<Roles>,
     unconditional: Vec<bool>,
@@ -42,7 +42,7 @@ pub(crate) struct Matcher {
 
 impl Matcher {
     pub(crate) fn new(values: Values, rules: &Rules) -> Result<Self, Error> {
-        let percent = PercentMatcher::new(&values.raw);
+        let percent = PercentMatcher::new(&values.raw)?;
         let mut by_pattern = BTreeMap::<&str, Roles>::new();
         let mut longest = percent.longest();
         let mut prefixes = [0; 256];
@@ -102,26 +102,6 @@ impl Matcher {
         offset
     }
 
-    pub(crate) fn release_percent(
-        &self,
-        percent: &mut PercentState,
-        len: usize,
-        cut: usize,
-        bytes: &[u8],
-    ) {
-        self.percent.release(percent, len, cut, bytes);
-    }
-
-    pub(crate) fn step_percent<'a>(
-        &'a self,
-        percent: &mut PercentState,
-        bytes: &[u8],
-        offset: usize,
-        visit: impl FnMut(Range<usize>, &'a str),
-    ) {
-        self.percent.step(percent, bytes, offset, visit);
-    }
-
     pub(crate) fn advance(&self, state: StateID, byte: u8) -> StateID {
         self.index.next_state(Anchored::No, state, byte)
     }
@@ -168,7 +148,6 @@ impl Matcher {
         let mut active = self.unconditional.clone();
         let mut found = Vec::new();
         let mut state = self.start;
-        let mut percent = PercentState::default();
         let bytes = text.as_bytes();
         for (offset, &byte) in bytes.iter().enumerate() {
             state = self.advance(state, byte);
@@ -188,16 +167,15 @@ impl Matcher {
                     }
                 }
             }
-            self.percent
-                .step(&mut percent, bytes, offset, |span, name| {
-                    found.push(Finding {
-                        span,
-                        id: name.to_owned(),
-                        label: name.to_owned(),
-                        live: true,
-                    });
-                });
         }
+        self.percent.find(bytes, |span, name| {
+            found.push(Finding {
+                span,
+                id: name.to_owned(),
+                label: name.to_owned(),
+                live: true,
+            });
+        });
         (merge(found), active)
     }
 

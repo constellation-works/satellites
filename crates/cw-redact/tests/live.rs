@@ -442,3 +442,81 @@ fn public_names_are_required_even_with_a_constant_marker() {
     assert!(debug.contains("fixture") && debug.contains("example-rule"));
     assert!(!debug.contains("example-value"));
 }
+
+#[test]
+fn percent_tokens_allow_literal_digits_and_literal_triples() {
+    let filter = Redactor::builder()
+        .value("first", "61tail")
+        .value("second", "1tail")
+        .value("literal", "x%61tail")
+        .value("other", "aZ")
+        .value("upper", "AZ")
+        .build()
+        .unwrap();
+    for (input, expected) in [
+        ("é%61%74ail!", "é%[REDACTED:first]!"),
+        ("é%31%74ail!", "é[REDACTED:second]!"),
+        ("é%41%74ail!", "é%4[REDACTED:second]!"),
+        ("x%61%74ail!", "[REDACTED:literal]!"),
+        ("x%2561%74ail!", "[REDACTED:literal]!"),
+        ("%61Z", "[REDACTED:other]"),
+    ] {
+        assert_eq!(filter.text(input), expected);
+        support::every_split(&filter, input, true).unwrap();
+    }
+}
+
+#[test]
+fn percent_stream_can_retry_after_a_chunk_replaces_the_whole_window() {
+    let filter = Redactor::builder()
+        .value("sample", "abc")
+        .max_pending_bytes(3)
+        .build()
+        .unwrap();
+    let mut stream = filter.stream();
+    assert_eq!(stream.push("a%6").unwrap(), "");
+    assert_eq!(
+        stream.push("2c unrelated line\n%61%62"),
+        Err(Error::PendingLimit { limit: 3 })
+    );
+    let mut text = stream.push("2c!").unwrap();
+    text += &stream.finish().unwrap();
+    assert_eq!(text, "[REDACTED:sample]!");
+}
+
+#[test]
+fn percent_table_accepts_its_exact_budget_and_refuses_the_next_row() {
+    // 63 ordinary symbols and a reset column. No spelling starts with a
+    // hex digit or contains a literal escape, so there is one row per trie node.
+    let alphabet = "zABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy0123456789%";
+    let input = alphabet.repeat(65_536_usize.div_ceil(alphabet.len()));
+    let value = &input[..65_535];
+    let base = Redactor::builder().build().unwrap();
+    let full = base.with_values([("fixture", value)]).unwrap();
+    assert_eq!(
+        full.text(&format!("%7A{}", &value[1..])),
+        "[REDACTED:fixture]"
+    );
+    drop(full);
+    assert!(matches!(
+        base.with_values([("fixture", &input[..65_536])]),
+        Err(Error::Matcher)
+    ));
+}
+
+#[test]
+fn conditional_suffix_limit_counts_simultaneous_candidates_only() {
+    let mut builder = Redactor::builder();
+    for length in 1..=64 {
+        builder = builder.value("suffix", &format!("1{}", "g".repeat(length)));
+    }
+    let full = builder.build().unwrap();
+    let text = format!("%61{}", "%67".repeat(64));
+    assert_eq!(full.text(&text), "%6[REDACTED:suffix]");
+    assert!(full.with_values([("disjoint", "1unrelated")]).is_ok());
+    let next = format!("1{}", "g".repeat(65));
+    assert!(matches!(
+        full.with_values([("over", next)]),
+        Err(Error::Matcher)
+    ));
+}

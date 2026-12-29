@@ -34,6 +34,8 @@ pub struct Builder {
 
 impl Builder {
     /// Compile all rules and forms and validate samples of each marker.
+    /// Returns [Error::Matcher] if the full set exceeds the matcher budget.
+    /// Suppress affected output until the complete configuration builds.
     pub fn build(self) -> Result<Redactor, Error> {
         let mut values = value::Values::default();
         for (name, raw) in self.pairs {
@@ -135,6 +137,8 @@ impl Redactor {
     }
 
     /// Add explicit values to a new instance, sharing the compiled rule set.
+    /// On [Error::Matcher] the original instance cannot protect the added values.
+    /// Suppress affected output until the expanded configuration builds.
     pub fn with_values<N: AsRef<str>, V: AsRef<str>>(
         &self,
         pairs: impl IntoIterator<Item = (N, V)>,
@@ -167,6 +171,7 @@ impl Redactor {
     }
 
     /// Maximum byte span of one live form, including shared base64 symbols.
+    /// A fully percent-encoded spelling takes three bytes per original byte.
     /// Returns zero without live values. Overlapping unions can be longer.
     pub fn max_live_value_len(&self) -> usize {
         self.matcher.longest()

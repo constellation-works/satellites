@@ -1,12 +1,14 @@
 //! Eligibility of discovered values and their compiled spellings.
 
 mod form;
+mod percent;
 
 use std::collections::BTreeMap;
 
 use crate::Error;
 
-pub(crate) use form::{Edges, PercentMatcher, PercentState};
+pub(crate) use form::Edges;
+pub(crate) use percent::{PercentMatcher, PercentState};
 
 const ORDINARY: [&str; 25] = [
     "user",
