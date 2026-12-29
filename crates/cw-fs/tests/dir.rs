@@ -41,7 +41,7 @@ mod unix {
 
     // Judge the fixture with std alone: asking private_root, which is under
     // test, would turn its wrong refusals into skips.
-    fn trusted_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    pub(super) fn trusted_tempdir() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir_in("/tmp")?;
         set_permissions(dir.path(), Permissions::from_mode(0o700))?;
         let path = dir.path().canonicalize()?;
@@ -194,6 +194,103 @@ mod unix {
             assert_refused_with_fix(result, &root, 0o700 | bit, "700")?;
         }
         assert!(inspect_dir(&root)?);
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+mod no_follow {
+    use cw_fs::Error;
+    use cw_fs::dir::{create_private_dir, create_private_dir_no_follow, private_root};
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::TestResult;
+
+    #[test]
+    fn restrictive_umasks_leave_every_new_directory_private_and_usable() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        for mask in ["000", "477", "177", "377", "577", "777"] {
+            let case = root.join(mask);
+            fs::create_dir(&case)?;
+            let status = Command::new("/bin/sh")
+                .env_clear()
+                .current_dir(&case)
+                .env("CW_FS_UMASK_TEST_ROOT", &case)
+                .args([
+                    "-c",
+                    "umask \"$1\" || exit 1; shift; exec \"$@\"",
+                    "sh",
+                    mask,
+                ])
+                .arg(std::env::current_exe()?)
+                .args(["--ignored", "--exact", "no_follow::create_in_child"])
+                .status()?;
+            assert!(status.success(), "child failed under umask {mask}");
+            for path in [case.join("new"), case.join("new/child")] {
+                assert_eq!(fs::symlink_metadata(&path)?.mode() & 0o7777, 0o700);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "run only in the temporary directory of the umask subprocess"]
+    fn create_in_child() -> TestResult {
+        let root = std::env::var_os("CW_FS_UMASK_TEST_ROOT").ok_or("missing temporary root")?;
+        assert_eq!(std::env::current_dir()?, Path::new(&root));
+        create_private_dir_no_follow(Path::new("new/child"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn existing_directories_keep_their_modes_and_files_are_refused() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let parent = root.join("existing");
+        fs::create_dir(&parent)?;
+        fs::set_permissions(&parent, Permissions::from_mode(0o750))?;
+        create_private_dir_no_follow(&parent)?;
+        create_private_dir_no_follow(&parent.join("new"))?;
+        assert_eq!(fs::metadata(&parent)?.mode() & 0o7777, 0o750);
+        let file = parent.join("file");
+        fs::write(&file, b"unchanged")?;
+        assert!(create_private_dir_no_follow(&file).is_err());
+        assert_eq!(fs::read(&file)?, b"unchanged");
+        assert!(create_private_dir_no_follow(&root.join("unused/../other")).is_err());
+        assert!(!root.join("unused").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn links_are_refused_only_by_the_opt_in_creator() -> TestResult {
+        // private_root checks ancestors before it inspects the final link.
+        let temp = super::unix::trusted_tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let target = root.join("target");
+        let link = root.join("link");
+        create_private_dir(&target)?;
+        symlink(&target, &link)?;
+        for path in [link.clone(), link.join("child"), root.join("link/")] {
+            assert!(matches!(
+                create_private_dir_no_follow(&path),
+                Err(Error::Symlink { .. })
+            ));
+        }
+        assert!(!target.join("child").exists());
+        create_private_dir(&link.join("child"))?;
+        assert!(target.join("child").is_dir());
+        let result = private_root(&link, false);
+        assert!(matches!(result, Err(Error::Symlink { .. })), "{result:?}");
+        let dangling = root.join("dangling");
+        symlink(root.join("missing"), &dangling)?;
+        assert!(matches!(
+            create_private_dir_no_follow(&dangling),
+            Err(Error::Symlink { .. })
+        ));
         Ok(())
     }
 }

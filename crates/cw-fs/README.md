@@ -13,7 +13,8 @@ no record and no file name.
 | `read_tail(path, Cap)` | The last `Cap` bytes, however large the file; may start mid-line; opened and checked as `read` |
 | `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out; interrupted work's leftovers are listed |
 | `remove(path)` | Remove a regular file and sync the directory |
-| `create_private_dir(path)` | `0700`, each new component |
+| `create_private_dir(path)` | Request `0700` for each new component, subject to the umask |
+| `dir::create_private_dir_no_follow(path)` | Unix only. Refuse links and restore `0700` on each new component even under a restrictive umask |
 | `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
@@ -38,6 +39,7 @@ judge only what this table names, on Unix by owner and mode:
 | `stage_copy`, `StagedDir::publish` | The live directory, its parent and every entry in the tree, for `publish` the staged one |
 | `write_atomic`, `create_new` | Neither the directory nor an existing file: the first replaces a file or link of that name, the second refuses any |
 | `create_private_dir` | Nothing that exists |
+| `dir::create_private_dir_no_follow` | Every component must be a real directory. Existing directories retain their owner and mode |
 | `dir::private_root` | The directory, and every directory above it for being stable |
 
 - **Links above a path.** `stage_copy` and `read_consistent` refuse them. Resolve the path
@@ -54,6 +56,36 @@ judge only what this table names, on Unix by owner and mode:
   itself nor by entries that new files inherit from a directory above.
 - **Processes of the same user.** They are trusted: nothing here protects the data from
   them.
+
+### Creating a link-free path on Unix
+
+Use `cw_fs::dir::create_private_dir_no_follow` with a trusted absolute path or
+a path relative to a trusted working directory. It rejects empty paths, `..`
+and symbolic links, including macOS's `/var`. Use a known link-free spelling
+such as `/private/var` when appropriate. The existing `create_private_dir` and
+`dir::private_root` keep their link policies.
+
+The helper walks from an open directory descriptor. It restores owner
+permissions only after a successful `mkdirat`, then reopens the name and
+checks the directory identity and mode. An existing directory may be
+shared. Use `inspect_dir` if the destination must itself be private.
+
+- POSIX `mkdirat` returns no descriptor. The helper cannot rule out a
+  replacement by another process of the same user before the first check.
+- Linux uses the observed mode because a default POSIX access control list
+  can supersede the umask. A new directory already at `0700` needs no change.
+  Repair through an `O_PATH` descriptor requires a working `/proc/self/fd`
+  on procfs. If it is unavailable the helper returns an error.
+- On macOS, when neither search nor read access is available (`0200` or
+  `0000`), the helper checks the entry and uses a no-follow mode change
+  relative to the parent. A same-user replacement with a different real
+  directory in that interval could receive the mode before the final check
+  reports the change.
+- On other Unix platforms the helper opens directories for reading.
+  If the umask removes owner read permission, creation may return an
+  error and leave the directory in place.
+
+Errors can leave directories behind. The helper does not flush parents.
 
 ## Guarantees
 
