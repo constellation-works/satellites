@@ -475,3 +475,33 @@ fn flush_can_hide_a_straddling_shape_and_expose_a_glued_token() {
     out += &stream.finish().unwrap();
     assert_eq!(out, "[REDACTED:api-key]_éx");
 }
+
+#[test]
+fn flush_can_create_a_word_boundary_or_line_start_for_context_rules() {
+    let filter = Redactor::builder().build().unwrap();
+    for (prefix, rest, whole, flushed) in [
+        (
+            "x",
+            "Bearer demo",
+            "xBearer demo",
+            "xBearer [REDACTED:bearer]",
+        ),
+        (
+            "see ",
+            "x-api-key: demo tail",
+            "see x-api-key: [REDACTED:assignment] tail",
+            "see x-api-key: [REDACTED:header]",
+        ),
+    ] {
+        let input = format!("{prefix}{rest}");
+        assert_eq!(filter.text(&input), whole);
+        support::every_split(&filter, &input, false).unwrap();
+
+        let mut stream = filter.stream();
+        let mut out = stream.push(prefix).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(rest).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, flushed);
+    }
+}

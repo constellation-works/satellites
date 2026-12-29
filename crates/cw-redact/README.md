@@ -45,9 +45,13 @@ A stream keeps overlapping live matches together, even across a newline or
 an interactive `flush`. It checks credential shapes at newline, at an 8 KiB
 line boundary, on flush and at EOF. A shape split across these boundaries
 can be missed. A token cut off from an adjoining identifier character at a
-boundary can be masked instead. A possible PEM header and an unfinished
-private-key block stay buffered separately. A missing footer masks the
-block through EOF.
+boundary can be masked instead. A context rule can also see a new line
+start or word boundary. For example, flushing after the `x` in
+`xBearer demo` makes the stream mask `demo`. Splitting the same text
+across two calls to `push` without flushing leaves it unchanged.
+
+A possible PEM header and an unfinished private-key block stay buffered
+separately. A missing footer masks the block through EOF.
 
 `max_pending_bytes` limits the live bytes still undecided after a push
 (default 65,536). It excludes the current line and PEM buffer. Budget for
