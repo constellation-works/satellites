@@ -205,6 +205,7 @@ The three projects' formats are in their stored data already and are each a cont
 - A caller whose callback varies with length must keep it a fixed point at its own output length: a marker that prints the length it was given is refused at build, and would churn if it were accepted. A caller that adds value names later through `with_values` gets the same sampled check for the new labels.
 
 ## Match the original value and one percent-decoded reading
+<!-- Exact matching and one layer of percent decoding. Wording changes require operator approval. -->
 
 **Status:** accepted on 2026-12-29.
 **Principles:** CP-1, CP-3.
@@ -218,6 +219,7 @@ Keep exact matches and interpret each complete `%HH` escape once in a second rea
 A spelling that preserves a literal escape while encoding other bytes can have a different meaning after decoding. Register both forms when both are sensitive. For example, registering `a%2Fb c` and `a/b c` covers `a%2Fb%20c` as well as the original. This also masks the plain text `a/b c`. The matcher neither recursively decodes input nor treats a plus sign as a space.
 
 ## Count rejected candidates in the traversal cost
+<!-- Traversal cost includes rejected candidates. Wording changes require operator approval. -->
 
 **Status:** accepted on 2026-12-29.
 **Principles:** CP-4, CP-5.
