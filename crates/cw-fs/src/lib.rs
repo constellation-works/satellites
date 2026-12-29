@@ -9,6 +9,8 @@
 //! - [`file`](mod@file): [`write_atomic`], [`create_new`], [`append`],
 //!   [`read`] and [`read_tail`] with a [`Cap`], [`remove`].
 //! - [`dir`]: [`list`], [`create_private_dir`], [`stage_copy`] and [`read_consistent`].
+//!   On Unix, `dir::create_private_dir_no_follow` also refuses links and
+//!   restores owner permissions on each new directory.
 //! - [`inspect`]: [`inspect_file`], [`inspect_dir`], which refuse state that
 //!   is a link, another user's, or open to any group or other permission
 //!   bit. [`read`] and [`Lock`] apply the same checks to what they open.
