@@ -14,7 +14,7 @@ no record and no file name.
 | `list(dir)` | Sorted names; an absent directory is empty; `.DS_Store` and `._*` left out; interrupted work's leftovers are listed |
 | `remove(path)` | Remove a regular file and sync the directory |
 | `create_private_dir(path)` | Request `0700` for each new component, subject to the umask |
-| `dir::create_private_dir_no_follow(path)` | Unix only. Refuse links and restore `0700` on each new component even under a restrictive umask |
+| `dir::create_private_dir_no_follow(path)` | Unix only. Refuse links and restore `0700` on each new component on success, subject to the platform limits below |
 | `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
@@ -95,7 +95,11 @@ Errors can leave directories behind. The helper does not flush parents.
   cannot sync a directory (`EINVAL`, `ENOTSUP`) is tolerated and the sync is skipped. On
   native Windows the directory sync is a no-op. In both of those cases the guarantee is the
   filesystem's own.
-- **Owner-only.** Everything is created `0700` or `0600`. `inspect_file`, `inspect_dir`,
+- **Owner-only.** On Unix, `create_private_dir` requests `0700` for new directories and
+  file creation requests `0600`. The umask can remove owner permissions. For example,
+  a umask of `0777` can leave a new directory at `0000`. The opt-in
+  `dir::create_private_dir_no_follow` restores `0700` on new directories or returns
+  an error, subject to the platform limits above. `inspect_file`, `inspect_dir`,
   `read`, `append` and `Lock::acquire` refuse state owned by another user, or with any group
   or other permission bit, and the error names the `chmod` that fixes it, with the path
   quoted for the shell. A symbolic link to a directory is refused like any other link.

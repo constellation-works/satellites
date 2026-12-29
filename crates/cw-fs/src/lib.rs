@@ -18,7 +18,10 @@
 //!   never deleted.
 //! - [`error`]: the typed [`Error`] all of them fail with.
 //!
-//! Everything is created owner-only (`0700` directories, `0600` files).
+//! On Unix, [`create_private_dir`] requests `0700` for new directories and
+//! file creation requests `0600`. The umask can remove owner permissions.
+//! On success, `dir::create_private_dir_no_follow` restores `0700` on each
+//! new directory. See its platform requirements before using it.
 //! Owner-only means the owner and the mode bits: an access control list, which
 //! the mode does not show everywhere (not on macOS, for one), is neither read
 //! nor removed.
