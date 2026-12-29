@@ -14,17 +14,16 @@ cargo add cw-redact
 ```
 
 The maximum live-value length counts a single complete match, including
-base64 symbols shared with neighboring bytes. Each value byte may be raw
-or percent encoded once with either hex case, including unreserved bytes.
-A fully escaped value takes three times its byte length. Overlapping matches
-can form a longer span.
+base64 symbols shared with neighboring bytes. A fully percent-encoded
+value takes three times its byte length. Overlapping matches can form a
+longer span.
 
-Construction can return `Error::Matcher` for large or ambiguous dictionaries.
-The matcher limits simultaneous suffixes requiring a leading digit check to
-64 and the table for values containing a literal percent sign to 4,194,304
-weighted slots. Stop the operation or suppress its output until the complete
-set compiles. Never pass through unmasked text or use a previous redactor
-for newly added values.
+The matcher checks the exact original value and a single percent-decoded
+reading. Hex digits can use either case, including escapes for unreserved
+bytes. If the value itself contains the literal characters `%2F`, its raw
+form matches. When escaping other bytes, write that percent sign as `%25`
+to preserve the three literal characters. Leaving `%2F` inside an otherwise
+escaped spelling decodes it to a slash. Plus signs stay literal.
 
 The default profile detects credential shapes. Explicit values bypass the
 length and ordinary-word filters. Eligibility is checked after trimming. Matching uses

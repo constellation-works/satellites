@@ -34,7 +34,7 @@ pub struct Builder {
 
 impl Builder {
     /// Compile all rules and forms and validate samples of each marker.
-    /// Returns [Error::Matcher] if the full set exceeds the matcher budget.
+    /// Returns [Error::Matcher] if the full set cannot be compiled.
     /// Suppress affected output until the complete configuration builds.
     pub fn build(self) -> Result<Redactor, Error> {
         let mut values = value::Values::default();

@@ -457,7 +457,7 @@ fn percent_tokens_allow_literal_digits_and_literal_triples() {
         ("é%61%74ail!", "é%[REDACTED:first]!"),
         ("é%31%74ail!", "é[REDACTED:second]!"),
         ("é%41%74ail!", "é%4[REDACTED:second]!"),
-        ("x%61%74ail!", "[REDACTED:literal]!"),
+        ("x%61%74ail!", "x%[REDACTED:first]!"),
         ("x%2561%74ail!", "[REDACTED:literal]!"),
         ("%61Z", "[REDACTED:other]"),
     ] {
@@ -485,38 +485,74 @@ fn percent_stream_can_retry_after_a_chunk_replaces_the_whole_window() {
 }
 
 #[test]
-fn percent_table_accepts_its_exact_budget_and_refuses_the_next_row() {
-    // 63 ordinary symbols and a reset column. No spelling starts with a
-    // hex digit or contains a literal escape, so there is one row per trie node.
-    let alphabet = "zABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy0123456789%";
-    let input = alphabet.repeat(65_536_usize.div_ceil(alphabet.len()));
-    let value = &input[..65_535];
-    let base = Redactor::builder().build().unwrap();
-    let full = base.with_values([("fixture", value)]).unwrap();
-    assert_eq!(
-        full.text(&format!("%7A{}", &value[1..])),
-        "[REDACTED:fixture]"
-    );
-    drop(full);
-    assert!(matches!(
-        base.with_values([("fixture", &input[..65_536])]),
-        Err(Error::Matcher)
-    ));
+fn a_literal_escape_and_an_encoded_slash_are_distinct() {
+    let filter = Redactor::builder()
+        .value("literal", "a%2Fb")
+        .build()
+        .unwrap();
+    for (text, expected) in [
+        ("a%2Fb", "[REDACTED:literal]"),
+        ("%61%252Fb", "[REDACTED:literal]"),
+        ("%61%2Fb", "%61%2Fb"),
+    ] {
+        assert_eq!(filter.text(text), expected);
+        support::every_split(&filter, text, true).unwrap();
+    }
 }
 
-#[test]
-fn conditional_suffix_limit_counts_simultaneous_candidates_only() {
-    let mut builder = Redactor::builder();
-    for length in 1..=64 {
-        builder = builder.value("suffix", &format!("1{}", "g".repeat(length)));
+// Independent reference. Try every original start, reading either the entire
+// literal or a single decoding. No shared automaton or token history.
+fn reference_end(text: &[u8], value: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    for &want in value {
+        let mut byte = *text.get(at)?;
+        at += 1;
+        if byte == b'%'
+            && let Some(digits) = text.get(at..at + 2)
+            && digits.iter().all(u8::is_ascii_hexdigit)
+        {
+            byte = u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+            at += 2;
+        }
+        if byte != want {
+            return None;
+        }
     }
-    let full = builder.build().unwrap();
-    let text = format!("%61{}", "%67".repeat(64));
-    assert_eq!(full.text(&text), "%6[REDACTED:suffix]");
-    assert!(full.with_values([("disjoint", "1unrelated")]).is_ok());
-    let next = format!("1{}", "g".repeat(65));
-    assert!(matches!(
-        full.with_values([("over", next)]),
-        Err(Error::Matcher)
-    ));
+    Some(at)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48,
+        failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn percent_reference_at_every_split(
+        tail in "[a16F%.g/]{5,8}", choices in any::<[u8; 12]>(), leading in 0..4usize,
+    ) {
+        let value = format!("{}{tail}", ["61", "1", "a%2F", "g"][leading]);
+        let filter = Redactor::builder().value("sample", &value).build().unwrap();
+        let mut input = String::from("é%61");
+        for (byte, choice) in value.bytes().zip(choices) {
+            match choice % 3 {
+                0 => input.push(char::from(byte)),
+                1 => input.push_str(&format!("%{byte:02x}")),
+                _ => input.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        input.push_str(&format!("!%61{tail}%6"));
+        let mut spans = Vec::<std::ops::Range<usize>>::new();
+        for start in 0..input.len() {
+            let text = &input.as_bytes()[start..];
+            let raw = text.starts_with(value.as_bytes()).then_some(value.len());
+            if let Some(width) = raw.max(reference_end(text, value.as_bytes())) {
+                if let Some(last) = spans.last_mut().filter(|span| start < span.end) {
+                    last.end = last.end.max(start + width);
+                } else {
+                    spans.push(start..start + width);
+                }
+            }
+        }
+        let observed: Vec<_> = filter.scan(&input).into_iter().map(|hit| hit.span).collect();
+        prop_assert_eq!(observed, spans);
+        support::every_split(&filter, &input, true).unwrap();
+    }
 }
