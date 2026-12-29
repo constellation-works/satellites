@@ -348,6 +348,39 @@ fn complete_private_key_block_releases_and_unclosed_block_masks_at_eof() {
 }
 
 #[test]
+fn a_private_key_delimiter_consumes_its_whole_span() {
+    let filter = Redactor::builder().build().unwrap();
+    let header = "-----BEGIN RSA PRIVATE KEY-----";
+    let marker = "[REDACTED:private-key]";
+    for extra in 0..5 {
+        let line = format!("{header}{}END RSA PRIVATE KEY-----", "-".repeat(extra));
+        for separator in ["", "\n"] {
+            let input = format!("{line}{separator}synthetic body");
+            assert_eq!(filter.text(&input), marker);
+
+            let mut stream = filter.stream();
+            assert_eq!(stream.push(&input).unwrap(), "");
+            assert_eq!(stream.finish().unwrap(), marker);
+
+            for split in header.len()..=line.len() {
+                let mut stream = filter.stream();
+                assert_eq!(stream.push(&input[..split]).unwrap(), "");
+                assert_eq!(stream.flush().unwrap(), "", "extra {extra}, split {split}");
+                assert_eq!(stream.push(&input[split..]).unwrap(), "");
+                assert_eq!(stream.finish().unwrap(), marker);
+            }
+        }
+    }
+
+    // Five fresh hyphens start a complete footer, even for an empty body.
+    let complete = format!("{header}-----END RSA PRIVATE KEY-----");
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(&complete).unwrap(), "");
+    assert_eq!(stream.flush().unwrap(), marker);
+    assert_eq!(stream.finish().unwrap(), "");
+}
+
+#[test]
 fn completed_blocks_and_following_text_keep_their_own_boundaries() {
     let filter = Redactor::builder().build().unwrap();
     let block = "-----BEGIN RSA PRIVATE KEY-----\nsynthetic\n-----END RSA PRIVATE KEY-----";
