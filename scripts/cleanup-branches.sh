@@ -8,8 +8,8 @@
 #   eligible for removal.
 # - Primary and invoking checkouts, main, agent-main, and their checked-out
 #   branches are always protected.
-# - Unowned, ambiguous, unreadable, locked, missing, changed, staged, or
-#   ignored targets are kept and reported, never removed.
+# - Unowned, ambiguous, unreadable, locked, missing, changed, staged, ignored,
+#   or unrecoverable targets are kept and reported, never removed.
 # - A branch in use by a retained worktree's in-progress rebase (detached in
 #   porcelain, named by its rebase head-name) is kept at its tip and reported.
 # - Never runs `git worktree prune`; missing registrations are kept and reported.
@@ -60,9 +60,12 @@ Modes:
   -h, --help              Show this help and exit.
 
 Never runs `git worktree prune`. Missing registrations are kept and reported.
-Staged or ignored files keep the worktree in preview and apply. File changes
-since planning make a removal stale. Stop writers to the worktrees during
-cleanup; the final check and removal cannot be atomic.
+Staged or ignored files keep the worktree in preview and apply. Cleanup
+replays the recovery patch against HEAD and verifies raw file bytes. It
+keeps worktrees when Git filters or line ending conversion omit local bytes,
+even if Git reports no changes. File changes since planning make a removal
+stale. Stop writers to the worktrees during cleanup; the final check and
+removal cannot be atomic.
 Do not run with --confirm on a host where an Orbit drain is in progress.
 EOF
 }
@@ -334,6 +337,65 @@ is_protected_branch() {
 # by --no-ext-diff.
 patch_diff_opts=(--no-ext-diff --no-textconv --no-color --no-renames --full-index --src-prefix=a/ --dst-prefix=b/)
 
+# Do not follow a checkout path through a symlinked parent directory.
+check_checkout_parents() {
+    local dir=$1 parent=$2
+    while [[ "$parent" == */* ]]; do
+        parent=${parent%/*}
+        [[ ! -L "$dir/$parent" ]] || return 1
+    done
+}
+
+# Replay into a scratch index and object store, including for an empty
+# patch. Git diff can omit changes through clean filters, line ending
+# normalization or index flags. Compare the resulting blobs to the raw
+# checkout bytes without consulting those conversions or stat shortcuts.
+check_recovered_files() (
+    local dir=$1 base=$2 patch_file=$3
+    local objects=""
+    objects=$(git -C "$dir" rev-parse --git-path objects </dev/null && printf '\001') || return 1
+    objects=${objects%$'\n\001'}
+    [[ "$objects" == /* ]] || objects="$dir/$objects"
+    # Git parses alternates as a colon-separated list with C-style quoting.
+    objects=${objects//\\/\\\\}
+    objects=${objects//\"/\\\"}
+    export GIT_ALTERNATE_OBJECT_DIRECTORIES="\"$objects\"${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
+    export GIT_INDEX_FILE="$inventory_dir/recovery-index"
+    export GIT_OBJECT_DIRECTORY="$inventory_dir/recovery-objects"
+    mkdir -p "$GIT_OBJECT_DIRECTORY" || return 1
+    local -a recovery_git=(git -C "$dir" -c core.splitIndex=false -c core.fsmonitor=false -c core.sparseCheckout=false)
+    "${recovery_git[@]}" read-tree --reset "$base" </dev/null || return 1
+    if [[ -n "$patch_file" && -s "$patch_file" ]]; then
+        "${recovery_git[@]}" apply --cached --whitespace=nowarn "$patch_file" </dev/null || return 1
+    fi
+
+    # Every checkout path must be in the replayed index. No excludes: ignored
+    # paths and tracked paths omitted by the replay would also be lost.
+    "${recovery_git[@]}" ls-files --others -z </dev/null >"$inventory_dir/recovery-others" || return 1
+    [[ ! -s "$inventory_dir/recovery-others" ]] || return 1
+    "${recovery_git[@]}" ls-files --stage -z </dev/null >"$inventory_dir/recovery-entries" || return 1
+
+    local entry="" mode="" rest="" expected="" rel_path="" path="" actual="" target=""
+    while IFS= read -r -d '' entry; do
+        mode=${entry%% *}
+        [[ "$mode" != 160000 ]] || continue # Initialized submodules are checked separately.
+        rest=${entry#* }
+        expected=${rest%% *}
+        rel_path=${entry#*$'\t'}
+        path="$dir/$rel_path"
+        check_checkout_parents "$dir" "$rel_path" || return 1
+        if [[ "$mode" == 120000 ]]; then
+            [[ -L "$path" ]] || return 1
+            target=$(readlink "$path" && printf '\001') || return 1
+            actual=$(printf '%s' "${target%$'\n\001'}" | git -C "$dir" hash-object --stdin) || return 1
+        else
+            [[ -f "$path" && ! -L "$path" ]] || return 1
+            actual=$(git -C "$dir" hash-object --no-filters -- "$path" </dev/null) || return 1
+        fi
+        [[ "$actual" == "$expected" ]] || return 1
+    done <"$inventory_dir/recovery-entries"
+)
+
 # A worktree patch records a submodule only as a gitlink: uncommitted bytes
 # inside an initialized submodule, its new commits and its ignored files are not
 # in it, and force-removing the worktree deletes them (STD-03 R29, R30). Succeed
@@ -359,17 +421,28 @@ check_submodules_captured() {
     done <"$index_list"
     rm -f "$index_list"
 
-    local entry="" status_out="" head_oid=""
+    local entry="" status_out="" head_oid="" sub_entries=""
     for entry in "${gitlinks[@]+"${gitlinks[@]}"}"; do
         sha=${entry%%$'\t'*}
         rel_path=${entry#*$'\t'}
         sub="$dir/$rel_path"
-        if [[ -L "$sub" ]]; then
-            worktree_keep_reason="SUBMODULE: submodule path is a symlink"
+        if [[ -L "$sub" ]] || ! check_checkout_parents "$dir" "$rel_path"; then
+            worktree_keep_reason="SUBMODULE: submodule path crosses a symlink"
             return 1
         fi
-        # An uninitialized submodule has no checkout of its own to lose.
-        [[ -e "$sub/.git" ]] || continue
+        # Git's untracked-file listing skips paths registered as gitlinks,
+        # even when there is no submodule repository to recover their bytes.
+        if [[ ! -e "$sub/.git" ]]; then
+            if [[ -e "$sub" ]] && {
+                [[ ! -d "$sub" ]] ||
+                ! sub_entries=$(find "$sub/." ! -name . -prune -print </dev/null) ||
+                [[ -n "$sub_entries" ]]
+            }; then
+                worktree_keep_reason="SUBMODULE: cannot verify that the uninitialized submodule path is empty"
+                return 1
+            fi
+            continue
+        fi
         if ! status_out=$(GIT_OPTIONAL_LOCKS=0 git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
             worktree_keep_reason="UNREADABLE: failed to read submodule status"
             return 1
@@ -380,6 +453,10 @@ check_submodules_captured() {
         fi
         if ! head_oid=$(git -C "$sub" rev-parse --verify -q HEAD </dev/null 2>/dev/null) || [[ "$head_oid" != "$sha" ]]; then
             worktree_keep_reason="SUBMODULE: submodule is not at the recorded commit"
+            return 1
+        fi
+        if ! check_recovered_files "$sub" "$sha" ""; then
+            worktree_keep_reason="SUBMODULE: cannot verify checkout bytes against the recorded commit"
             return 1
         fi
         if ! check_submodules_captured "$sub"; then
@@ -420,8 +497,8 @@ write_worktree_patch() {
     return 0
 }
 
-# Capture the same bytes for planning, validation, and recovery. An empty
-# patch represents a clean worktree. Unsafe states have a shared keep reason.
+# Capture the same bytes for planning, validation, and recovery. Even an
+# empty patch must account for the checkout. Unsafe states share a keep reason.
 capture_worktree_files() {
     local wt_path=$1
     local base=$2
@@ -443,9 +520,13 @@ capture_worktree_files() {
         return 1
     fi
     check_submodules_captured "$wt_path" 2>/dev/null || return 1
-    if ! write_worktree_patch "$wt_path" "$base" "$worktree_patch" 2>/dev/null ||
-        ! worktree_patch_hash=$(git hash-object --stdin <"$worktree_patch"); then
+    if ! write_worktree_patch "$wt_path" "$base" "$worktree_patch" 2>/dev/null; then
         worktree_keep_reason="UNRECOVERABLE: failed to capture worktree files as a patch"
+        return 1
+    fi
+    if ! check_recovered_files "$wt_path" "$base" "$worktree_patch" 2>/dev/null ||
+        ! worktree_patch_hash=$(git hash-object --stdin <"$worktree_patch"); then
+        worktree_keep_reason="UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes"
         return 1
     fi
 }
