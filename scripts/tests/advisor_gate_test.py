@@ -121,15 +121,32 @@ class AdvisorGateTest(unittest.TestCase):
         self.assertEqual(len(self.created), 1)
 
     def test_distinct_pinned_team_and_roster_before_any_write(self):
-        self.listing = []
-        for team, members, approved in [
-            (72, {51}, {51}), (71, set(), set()), (71, {51, 99}, {51}),
-            (71, {1}, {1}), (71, {2}, {2}),
-        ]:
-            self.members = members
-            with self.subTest(team=team, members=members), self.assertRaises(gate.GateError):
-                gate.reconcile(team, approved, install=True)
-        self.assertFalse(self.created)
+        examples = ("example-ci", "example-nested")
+        with patch.object(gate, "verify_examples") as verify_examples:
+            for team, members, approved, reason in [
+                (72, {51}, {51}, "Expected write permission for team .* with ID 72"),
+                (71, set(), set(), "does not match the approved roster"),
+                (71, {51, 99}, {51}, "does not match the approved roster"),
+                (71, {1}, {1}, "Installer and repository admins cannot be advisor identities"),
+                (71, {2}, {2}, "Installer and repository admins cannot be advisor identities"),
+            ]:
+                self.listing = []
+                self.created.clear()
+                verify_examples.reset_mock()
+                self.members = members
+                with self.subTest(team=team, members=members):
+                    with self.assertRaisesRegex(gate.GateError, reason):
+                        gate.reconcile(team, approved, install=True, examples=examples)
+                    verify_examples.assert_not_called()
+                    self.assertFalse(self.created)
+
+            self.listing = []
+            self.created.clear()
+            verify_examples.reset_mock()
+            self.members = {51}
+            self.assertEqual(gate.reconcile(71, {51}, install=True, examples=examples), 9)
+            verify_examples.assert_called_once_with(71, {51}, examples)
+            self.assertEqual(self.created, [gate.policy(71)])
 
     def test_untagged_changes_require_the_advisor_across_both_branches(self):
         refs = self.ruleset["conditions"]["ref_name"]

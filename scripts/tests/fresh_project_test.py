@@ -1,4 +1,4 @@
-"""Regression tests for the `fresh-project-test` recipe and script CLI."""
+"""Offline fixtures for the example checkers and the `fresh-project-test` recipe."""
 
 import io
 import os
@@ -14,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FRESH_PROJECT = ROOT / "scripts" / "tests" / "fresh_project.py"
+EXAMPLES = ROOT / "scripts" / "tests" / "examples.py"
+INVENTORY = ROOT / "scripts" / "tests" / "example_inventory.py"
 MAKEFILE = ROOT / "Makefile"
 
 STUB_CARGO = """\
@@ -42,6 +44,7 @@ STUB_PROJECT_CARGO = """\
 #!/bin/sh
 set -eu
 case "$1:${3:-}" in
+    metadata:*) exec "$REAL_CARGO" "$@" ;;
     add:--path) step=add-path ;;
     add:*) step=add-registry ;;
     check:*) step=check ;;
@@ -57,19 +60,39 @@ if [ "$step" = "$STUB_FAIL_STEP" ]; then
     fi
     exit 42
 fi
+if [ "$step" = check ] && [ -n "$STUB_EXAMPLE_NAME" ]; then
+    test -f "$STUB_EXAMPLE_PATH"
+    expected=$(printf 'name = "%s"' "$STUB_EXAMPLE_NAME")
+    while IFS= read -r line; do
+        if [ "$line" = "$expected" ]; then
+            exit 0
+        fi
+    done < Cargo.toml
+    exit 98
+fi
 """
 
 
-def write_crate_archive(path, name, version, *, readme=None):
-    """Write a minimal `.crate` tarball, with one example when given a README."""
-    stem = f"{name}-{version}"
+def crate_files(name, version, manifest_tail, examples):
     manifest = (
         f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2024"\n'
+        f"{manifest_tail}"
     ).encode("utf-8")
-    files = {"Cargo.toml": manifest, "src/lib.rs": b""}
+    return {
+        "Cargo.toml": manifest,
+        "src/lib.rs": b"",
+        **{path: b"fn main() {}\n" for path in examples},
+    }
+
+
+def write_crate_archive(path, name, version, *, readme=None, manifest_tail="", examples=None):
+    """Write a minimal `.crate` tarball with the given Cargo example layout."""
+    stem = f"{name}-{version}"
+    if examples is None:
+        examples = ("examples/demo.rs",) if readme is not None else ()
+    files = crate_files(name, version, manifest_tail, examples)
     if readme is not None:
         files["README.md"] = readme.encode("utf-8")
-        files["examples/demo.rs"] = b"fn main() {}\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path, "w:gz") as archive:
         for rel_name, payload in files.items():
@@ -92,6 +115,7 @@ class FreshProjectTest(unittest.TestCase):
         )
         shutil.copy2(MAKEFILE, self.workspace / "Makefile")
         shutil.copy2(FRESH_PROJECT, self.workspace / "scripts" / "tests" / "fresh_project.py")
+        shutil.copy2(INVENTORY, self.workspace / "scripts" / "tests")
 
         self.stub = self.root / "stub-cargo"
         self.stub.write_text(STUB_CARGO, encoding="utf-8")
@@ -112,7 +136,8 @@ class FreshProjectTest(unittest.TestCase):
             check=False,
         )
 
-    def run_project(self, *, failure="", diagnostic="", terminate=False):
+    def run_project(self, *, failure="", diagnostic="", terminate=False, manifest_tail="",
+                    examples=None, expected_name="", expected_path=""):
         with tempfile.TemporaryDirectory(dir=self.root) as scratch:
             project_root = Path(scratch)
             stub = project_root / "cargo"
@@ -123,6 +148,7 @@ class FreshProjectTest(unittest.TestCase):
             write_crate_archive(
                 project_root / "demo-0.1.0.crate", "demo", "0.1.0",
                 readme="cargo add demo registry-dependency\ncargo add later-dependency\n",
+                manifest_tail=manifest_tail, examples=examples,
             )
             done = subprocess.run(
                 [sys.executable, "-I", "-B", str(FRESH_PROJECT), str(project_root)],
@@ -135,12 +161,45 @@ class FreshProjectTest(unittest.TestCase):
                     "STUB_FAIL_STEP": failure,
                     "STUB_DIAGNOSTIC": diagnostic,
                     "STUB_TERMINATE": "1" if terminate else "0",
+                    "STUB_EXAMPLE_NAME": expected_name,
+                    "STUB_EXAMPLE_PATH": expected_path,
+                    "REAL_CARGO": shutil.which("cargo"),
+                    "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
                 },
                 capture_output=True,
                 text=True,
                 check=False,
             )
             return done, log.read_text(encoding="utf-8").splitlines()
+
+    def test_fresh_project_checks_cargo_example_names_and_layouts(self):
+        for name, source, manifest_tail in (
+            ("nested", "examples/nested/main.rs", ""),
+            ("chosen", "examples/actual.rs",
+             'autoexamples = false\n[[example]]\nname = "chosen"\npath = "examples/actual.rs"\n'),
+        ):
+            with self.subTest(name=name):
+                done, calls = self.run_project(
+                    manifest_tail=manifest_tail, examples=(source,),
+                    expected_name=name, expected_path=source,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(
+                    done.stdout, "fresh project: 1 examples of 1 packed crates compile\n"
+                )
+                self.assertEqual(calls, ["add-path", "add-registry", "add-registry", "check"])
+
+    def test_fresh_project_rejects_examples_outside_examples_directory(self):
+        source = "demo/entry.rs"
+        done, calls = self.run_project(
+            manifest_tail=f'[[example]]\nname = "custom"\npath = "{source}"\n',
+            examples=(source,),
+        )
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn(
+            "demo: example custom has a source outside examples/: demo/entry.rs", done.stderr
+        )
+        self.assertEqual(calls, [])
 
     def test_script_rejects_silent_cargo_failures(self):
         steps = ["add-path", "add-registry", "add-registry", "check"]
@@ -223,6 +282,78 @@ class FreshProjectTest(unittest.TestCase):
         done = self.run_make(new_crate, extra_env={"STUB_EXIT_CODE": "42"})
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(list((self.workspace / "target" / "packages").glob("run.*")), [])
+
+
+class ExamplesTest(unittest.TestCase):
+    def run_examples(self, packages, run=(), left_out=()):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            scripts = root / "scripts" / "tests"
+            scripts.mkdir(parents=True)
+            shutil.copy2(EXAMPLES, scripts)
+            shutil.copy2(INVENTORY, scripts)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n', encoding="utf-8"
+            )
+            for name, manifest_tail, paths in packages:
+                for path, payload in crate_files(name, "0.1.0", manifest_tail, paths).items():
+                    target = root / "crates" / name / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(payload)
+
+            # Exercise the entry point with a fixture-sized RUN / LEFT_OUT policy.
+            built = root / "built"
+            built.mkdir()
+            for _, name in run:
+                program = built / name
+                program.write_text("#!/bin/sh\nprintf 'fixture output\\n'\n", encoding="utf-8")
+                program.chmod(0o700)
+            entry = (
+                "import runpy, sys; "
+                "main = runpy.run_path(sys.argv.pop(1))['main']; "
+                f"main.__globals__.update(RUN={dict.fromkeys(run, ([], '', 'fixture output'))!r}, "
+                f"LEFT_OUT={set(left_out)!r}); main()"
+            )
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", entry, str(scripts / EXAMPLES.name), str(built)],
+                cwd=root,
+                env={
+                    "PATH": os.environ["PATH"],
+                    "HOME": str(root),
+                    "CARGO_HOME": str(root / "cargo"),
+                    "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
+                },
+                capture_output=True, text=True, check=False,
+            )
+
+    def test_runtime_inventory_runs_nested_and_explicit_examples_by_cargo_name(self):
+        examples = (
+            ("demo", '[[example]]\nname = "chosen"\npath = "demo/entry.rs"\n',
+             ("examples/nested/main.rs", "demo/entry.rs", "examples/disabled.rs")),
+        )
+        done = self.run_examples(
+            examples, run=(("demo", "nested"), ("demo", "chosen")), left_out=(("demo", "disabled"),)
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "examples: 2 ran under 2 umasks\n")
+
+    def test_runtime_inventory_requires_an_entry_for_nested_and_explicit_examples(self):
+        done = self.run_examples((
+            ("demo", '[[example]]\nname = "chosen"\npath = "demo/entry.rs"\n',
+             ("examples/nested/main.rs", "demo/entry.rs")),
+        ))
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("demo: nested is not named", done.stderr)
+        self.assertIn("demo: chosen is not named", done.stderr)
+
+    def test_runtime_inventory_rejects_duplicate_cargo_names(self):
+        done = self.run_examples((
+            ("first", "", ("examples/shared/main.rs",)),
+            ("second", '[[example]]\nname = "shared"\npath = "demo/entry.rs"\n',
+             ("demo/entry.rs",)),
+        ), left_out=(("first", "shared"), ("second", "shared")))
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("two examples are named shared", done.stderr)
 
 
 if __name__ == "__main__":

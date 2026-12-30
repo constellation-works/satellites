@@ -1144,10 +1144,25 @@ for case_name in sub-file sub-untracked sub-commit sub-normalized sub-uninitiali
         sub-clean) ;;
     esac
     rc=0
-    (cd "$repo" && "$script" --confirm) >"$fixture/$case_name.log" 2>&1 || rc=$?
+    log="$fixture/$case_name.log"
+    (cd "$repo" && "$script" --confirm) >"$log" 2>&1 || rc=$?
     if [[ "$case_name" == sub-clean ]]; then
-        # A clean submodule is still refused by git's own removal guard, never silently lost.
-        [[ "$rc" -ne 0 || ! -d "$wt" ]]
+        # Git may refuse removal of an initialized submodule. Either outcome
+        # must preserve the outer edit and report the matching status.
+        if [[ -d "$wt" ]]; then
+            [[ "$rc" -eq 1 ]]
+            grep -Fq "failed to remove worktree: $wt" "$log"
+            [[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+            git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+            cmp "$wt/a" <(printf 'outer-edit\n')
+        else
+            [[ "$rc" -eq 0 ]]
+            assert_removed candidate
+            patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$log")
+            [[ -s "$patch" ]]
+            git -C "$repo" apply -- "$patch"
+            cmp "$repo/a" <(printf 'outer-edit\n')
+        fi
         continue
     fi
     [[ "$rc" -ne 0 ]]
