@@ -189,9 +189,11 @@ pub struct Limits {
     pub operation: Duration,
     /// How long a peer has to deliver its whole request, counted from the
     /// moment a worker takes the connection, not from when it was queued.
+    /// Any duration is accepted: [`Duration::MAX`] in effect sets no limit.
     pub request: Duration,
     /// How long a connection that arrives before [`Server::anchor`] waits
-    /// for it.
+    /// for it. Any duration is accepted: [`Duration::MAX`] in effect sets no
+    /// limit. Connections are taken one at a time, so later ones wait too.
     pub anchor_wait: Duration,
     /// The calls that run at once: the number of worker threads. Must be from
     /// 1 through [`Self::MAX_IN_FLIGHT`].
@@ -489,7 +491,7 @@ impl AnchorSlot {
     }
 
     fn wait(&self, timeout: Duration) -> Option<Arc<Anchor>> {
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
         let mut state = self.state.lock().ok()?;
         loop {
             match &*state {
@@ -497,7 +499,7 @@ impl AnchorSlot {
                 AnchorState::Closed => return None,
                 AnchorState::Pending => {}
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
+            let remaining = time_left(started, timeout);
             if remaining.is_zero() {
                 return None;
             }
@@ -678,7 +680,8 @@ impl Worker {
         let mut reader = RequestReader {
             stream: &mut stream,
             stop: &self.stop,
-            deadline: Instant::now() + self.limits.request,
+            started: Instant::now(),
+            limit: self.limits.request,
         };
         let body = match read_frame(&mut reader, self.limits.request_cap) {
             Ok(body) => body,
@@ -787,11 +790,12 @@ impl Drop for Finish<'_> {
 }
 
 /// Bounds every socket read of a request, including reads that keep making
-/// progress: one deadline covers the length and the body.
+/// progress: one limit, counted from `started`, covers the length and the body.
 struct RequestReader<'a> {
     stream: &'a mut UnixStream,
     stop: &'a AtomicBool,
-    deadline: Instant,
+    started: Instant,
+    limit: Duration,
 }
 
 impl RequestReader<'_> {
@@ -802,7 +806,7 @@ impl RequestReader<'_> {
                 "broker stopped",
             ));
         }
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let remaining = time_left(self.started, self.limit);
         if remaining.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -835,6 +839,13 @@ impl Read for RequestReader<'_> {
             }
         }
     }
+}
+
+/// What is left of a wait of `limit` that began at `started`. Counted from
+/// the elapsed time: `started + limit` panics for a limit the clock cannot
+/// represent, and the caller may set any.
+fn time_left(started: Instant, limit: Duration) -> Duration {
+    limit.saturating_sub(started.elapsed())
 }
 
 /// [`POLL`] as `poll` takes it.
