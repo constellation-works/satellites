@@ -15,6 +15,10 @@ cargo add cw-redact
 
 A credential assignment whose quoted value is still open when the input
 ends is masked to the end, including an unfinished escape.
+If a single-quoted value ends in a literal backslash, the one-shot
+redactor keeps the closing quote and any adjacent pipe or redirection
+operator. A later closing quote on the same line can instead make the
+first quote part of the value.
 
 The maximum live-value length counts a single complete match, including
 base64 symbols shared with neighboring bytes. A fully percent-encoded
