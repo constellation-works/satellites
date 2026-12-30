@@ -1,9 +1,11 @@
 """Tests of scripts/downstream.py on a small program that uses cw-base."""
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,8 @@ MANIFEST = """\
 name = "program"
 version = "0.1.0"
 edition = "2024"
+
+[workspace]
 
 [dependencies]
 {dependency}
@@ -60,6 +64,16 @@ class DownstreamTest(unittest.TestCase):
         git(self.checkout, "add", "--all")
         git(self.checkout, "commit", "--quiet", "--message", "program")
 
+    def other_crate(self, version):
+        crate = self.checkout / "other"
+        (crate / "src").mkdir(parents=True)
+        (crate / "src" / "lib.rs").write_text("")
+        (crate / "Cargo.toml").write_text(
+            f'[package]\nname = "cw-base"\nversion = "{version}"\nedition = "2024"\n'
+        )
+        git(self.checkout, "add", "other")
+        git(self.checkout, "commit", "--quiet", "--message", "other crate")
+
     def state(self):
         files = {
             path.relative_to(self.checkout): path.read_bytes()
@@ -89,6 +103,15 @@ class DownstreamTest(unittest.TestCase):
             check=False,
         )
 
+    def assert_refused(self, diagnosis):
+        before = self.state()
+        done = self.run_script(sys.executable, "-c", 'print("downstream command ran")')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn(diagnosis, done.stderr)
+        self.assertNotIn("downstream command ran", done.stdout)
+        self.assertEqual(self.state(), before)
+        return done
+
     def test_moves_an_old_pin_runs_the_tests_and_leaves_the_checkout_alone(self):
         self.program('cw-base = "=0.1.0"', WORKS)
         # Uncommitted work is neither tested nor touched.
@@ -108,16 +131,56 @@ class DownstreamTest(unittest.TestCase):
         self.assertIn("NoSuchItem", done.stderr)
 
     def test_runs_another_command_in_the_copy_with_a_settled_lock_file(self):
-        self.program('cw-base = "0.1"', WORKS)
+        self.program(
+            'cw-base = { workspace = true }\n\n'
+            '[workspace.dependencies]\ncw-base = "=0.1.0"\n\n'
+            '[package.metadata]\ncw-base = "=0.1.0"\n'
+            "example = '''\n[dependencies]\ncw-base = \"=0.1.0\"\n'''",
+            WORKS,
+        )
         done = self.run_script("cargo", "metadata", "--locked", "--format-version", "1")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(str(ROOT / "crates" / "cw-base"), done.stdout)
+        graph = json.loads(done.stdout.splitlines()[-1])
+        crate = next(package for package in graph["packages"] if package["name"] == "cw-base")
+        self.assertIsNone(crate["source"])
+        self.assertEqual(Path(crate["manifest_path"]), ROOT / "crates" / "cw-base" / "Cargo.toml")
+        program = next(package for package in graph["packages"] if package["name"] == "program")
+        node = next(node for node in graph["resolve"]["nodes"] if node["id"] == program["id"])
+        self.assertIn(crate["id"], node["dependencies"])
+        self.assertEqual(program["metadata"]["cw-base"], "=0.1.0")
+        self.assertEqual(
+            program["metadata"]["example"], '[dependencies]\ncw-base = "=0.1.0"\n'
+        )
 
     def test_a_program_without_the_crates_cannot_be_prepared(self):
         self.program("", "")
-        done = self.run_script()
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("names none of these crates", done.stderr)
+        self.assert_refused("the resolved graph contains no dependency from this checkout")
+
+    def test_an_unused_workspace_pin_cannot_be_prepared(self):
+        self.program('\n[workspace.dependencies]\ncw-base = "=0.1.0"', "")
+        self.assert_refused("the resolved graph contains no dependency from this checkout")
+
+    def test_matching_metadata_is_not_a_dependency(self):
+        self.program('\n[package.metadata]\ncw-base = "=0.1.0"', "")
+        self.assert_refused("the resolved graph contains no dependency from this checkout")
+
+    def test_a_different_path_package_with_the_same_version_is_refused(self):
+        manifest = tomllib.loads((ROOT / "crates" / "cw-base" / "Cargo.toml").read_text())
+        version = manifest["package"]["version"]
+        self.program(f'cw-base = {{ path = "other", version = "={version}" }}', "")
+        self.other_crate(version)
+        done = self.assert_refused(f"cw-base {version} from ")
+        self.assertIn("/other/Cargo.toml", done.stderr)
+        self.assertIn(f"expected {version} at {ROOT / 'crates/cw-base/Cargo.toml'}", done.stderr)
+
+    def test_a_local_patch_cannot_mask_a_different_path_package(self):
+        self.program(
+            'cw-base = "=0.1.0"\nother-base = { package = "cw-base", path = "other" }',
+            "",
+        )
+        self.other_crate("0.0.1")
+        done = self.assert_refused("cw-base 0.0.1 from ")
+        self.assertIn("/other/Cargo.toml", done.stderr)
 
 
 if __name__ == "__main__":

@@ -68,10 +68,13 @@ or a successful branch push gives no macOS evidence. Repeat if the commit change
 
 Before a release, `make downstream CHECKOUT=<path>` shows what the change breaks in a program
 that uses the crates, also when their new versions are not published yet. It clones the
-program's last commit into a temporary directory, moves its pins to the versions here and runs
-its tests; the checkout is only read. For another command, such as the program's own gates, call
-`python3 -I scripts/downstream.py <path> make ci`. It exits 2 when the program could not be
-prepared, for example because another crate it uses asks for an older version.
+program's last commit into a temporary directory and updates single-line crates.io version
+requirements in package, target and workspace dependency tables. Before running tests, it
+requires Cargo to resolve at least one dependency from this checkout and checks the manifest
+path of every resolved package with a matching name. The program's checkout is only read.
+For another command, such as the program's own gates, call
+`python3 -I scripts/downstream.py <path> make ci`. It exits 2 if preparation fails, including
+when a matching package resolves to a different source or path.
 
 The Linux release checks on stable Rust are:
 
