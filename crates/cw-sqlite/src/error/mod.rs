@@ -386,7 +386,7 @@ pub(crate) fn is_wal_unreadable(error: &rusqlite::Error) -> bool {
 pub(crate) fn needs_rollback(error: &rusqlite::Error) -> bool {
     error
         .sqlite_error()
-        .is_some_and(|error| error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+        .is_some_and(|error| error.extended_code.get() == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
 }
 
 /// SQLite used up its own retries for a WAL read mark.

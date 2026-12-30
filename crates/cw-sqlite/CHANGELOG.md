@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Breaking
+
+- The re-exported `rusqlite` is now 0.44. Custom `ToSql` implementations must
+  migrate from returning `ToSqlOutput` to assigning their value to the `Assign`
+  destination passed to `to_sql`. SQLite errors also expose `extended_code` as
+  `NonZeroI32`; use `.get()` where an `i32` is needed. See the [upstream definition](https://github.com/rusqlite/rusqlite/blob/v0.44.0/src/types/to_sql.rs).
+
+### Changed
+
+- Bundled SQLite is now 3.55.0.
+
 ### Documentation
 
 - Clarified that `Db::write` and migration steps are checked for SQLite autocommit mode after

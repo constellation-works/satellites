@@ -498,7 +498,7 @@ fn a_failing_step_preserves_sqlite_lock_and_corruption_classifications() -> Test
             }
         };
         assert_eq!(
-            source.sqlite_error().map(|error| error.extended_code),
+            source.sqlite_error().map(|error| error.extended_code.get()),
             Some(code)
         );
     }
