@@ -1,0 +1,36 @@
+# Manual portability inventory. This workflow is separate from required CI.
+name: Windows compile
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1
+        with:
+          toolchain: "1.96.0"
+          targets: x86_64-pc-windows-msvc
+      - name: Check all workspace targets
+        id: compile
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo check --locked --workspace --all-targets --keep-going \
+            --target x86_64-pc-windows-msvc --color never 2>&1 | tee windows-compile.log
+      - name: Keep compiler output even when Cargo fails
+        if: ${{ !cancelled() && steps.compile.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-compile
+          path: windows-compile.log
+          if-no-files-found: error
+          retention-days: 14
