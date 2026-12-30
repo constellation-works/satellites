@@ -1,8 +1,9 @@
-"""Regression tests for the Makefile `fresh-project-test` recipe."""
+"""Regression tests for the `fresh-project-test` recipe and script CLI."""
 
 import io
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -37,21 +38,42 @@ mkdir -p "$target_dir/package"
 cp "$STUB_CRATE" "$target_dir/package/"
 """
 
+STUB_PROJECT_CARGO = """\
+#!/bin/sh
+set -eu
+case "$1:${3:-}" in
+    add:--path) step=add-path ;;
+    add:*) step=add-registry ;;
+    check:*) step=check ;;
+    *) exit 99 ;;
+esac
+printf '%s\\n' "$step" >> "$STUB_LOG"
+if [ "$step" = "$STUB_FAIL_STEP" ]; then
+    if [ -n "$STUB_DIAGNOSTIC" ]; then
+        printf '%s\\n' "$STUB_DIAGNOSTIC" >&2
+    fi
+    if [ "$STUB_TERMINATE" = 1 ]; then
+        kill -TERM "$$"
+    fi
+    exit 42
+fi
+"""
 
-def write_crate_archive(path, name, version):
-    """Write a minimal valid `.crate` tarball with no examples."""
+
+def write_crate_archive(path, name, version, *, readme=None):
+    """Write a minimal `.crate` tarball, with one example when given a README."""
     stem = f"{name}-{version}"
     manifest = (
         f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2024"\n'
     ).encode("utf-8")
-    source = b""
+    files = {"Cargo.toml": manifest, "src/lib.rs": b""}
+    if readme is not None:
+        files["README.md"] = readme.encode("utf-8")
+        files["examples/demo.rs"] = b"fn main() {}\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path, "w:gz") as archive:
-        for rel_name, payload in (
-            (f"{stem}/Cargo.toml", manifest),
-            (f"{stem}/src/lib.rs", source),
-        ):
-            info = tarfile.TarInfo(rel_name)
+        for rel_name, payload in files.items():
+            info = tarfile.TarInfo(f"{stem}/{rel_name}")
             info.size = len(payload)
             archive.addfile(info, io.BytesIO(payload))
 
@@ -89,6 +111,73 @@ class FreshProjectTest(unittest.TestCase):
             text=True,
             check=False,
         )
+
+    def run_project(self, *, failure="", diagnostic="", terminate=False):
+        with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+            project_root = Path(scratch)
+            stub = project_root / "cargo"
+            stub.write_text(STUB_PROJECT_CARGO, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            log = project_root / "cargo.log"
+            log.touch()
+            write_crate_archive(
+                project_root / "demo-0.1.0.crate", "demo", "0.1.0",
+                readme="cargo add demo registry-dependency\ncargo add later-dependency\n",
+            )
+            done = subprocess.run(
+                [sys.executable, "-I", "-B", str(FRESH_PROJECT), str(project_root)],
+                cwd=project_root,
+                env={
+                    "HOME": str(project_root),
+                    "TMPDIR": str(project_root),
+                    "PATH": str(project_root),
+                    "STUB_LOG": str(log),
+                    "STUB_FAIL_STEP": failure,
+                    "STUB_DIAGNOSTIC": diagnostic,
+                    "STUB_TERMINATE": "1" if terminate else "0",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return done, log.read_text(encoding="utf-8").splitlines()
+
+    def test_script_rejects_silent_cargo_failures(self):
+        steps = ["add-path", "add-registry", "add-registry", "check"]
+        for failure, command, attempted in (
+            ("add-path", "cargo add --quiet --path", steps[:1]),
+            ("add-registry", "cargo add --quiet registry-dependency", steps[:2]),
+            ("check", "cargo check --quiet --examples", steps),
+        ):
+            with self.subTest(failure=failure):
+                done, calls = self.run_project(failure=failure)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertEqual(done.stdout, "")
+                self.assertIn(f"demo: {command}", done.stderr)
+                self.assertIn("exit status 42", done.stderr)
+                self.assertEqual(calls, attempted)
+
+    def test_script_preserves_cargo_diagnostics(self):
+        done, _calls = self.run_project(failure="check", diagnostic="example failed to compile")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("demo: cargo check --quiet --examples", done.stderr)
+        self.assertIn("exit status 42", done.stderr)
+        self.assertIn("example failed to compile", done.stderr)
+
+    def test_script_reports_cargo_signal(self):
+        done, _calls = self.run_project(failure="check", terminate=True)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("demo: cargo check --quiet --examples", done.stderr)
+        self.assertIn(f"signal {signal.SIGTERM.value}", done.stderr)
+
+    def test_script_reports_success_after_cargo_check(self):
+        done, calls = self.run_project()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, "")
+        self.assertEqual(done.stdout, "fresh project: 1 examples of 1 packed crates compile\n")
+        self.assertEqual(calls, ["add-path", "add-registry", "add-registry", "check"])
 
     def test_fresh_project_script_rejects_duplicate_versions(self):
         package_dir = self.root / "dup"
