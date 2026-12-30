@@ -34,6 +34,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "test-support")]
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -196,6 +198,13 @@ impl Running {
     /// Name `sandbox` as the one peers must be inside.
     fn anchor(&self, sandbox: &Sandboxed) {
         let anchor = Anchor::for_sandbox(sandbox.pid()).expect("anchor the sandbox");
+        self.server.anchor(anchor);
+    }
+
+    /// Name this test process, so that it can be its own peer.
+    #[cfg(feature = "test-support")]
+    fn anchor_self(&self) {
+        let anchor = Anchor::for_ancestor(std::process::id()).expect("test process");
         self.server.anchor(anchor);
     }
 }
@@ -496,6 +505,24 @@ fn trickle(socket: &Path) -> String {
     format!("{seen}|{}", started.elapsed().as_millis())
 }
 
+/// Ask an anchored server with these limits twice, then once more after it
+/// was told to refuse all.
+#[cfg(feature = "test-support")]
+fn serves_twice_then_refuses(limits: Limits) {
+    let running = Running::start(limits);
+    running.anchor_self();
+    let socket = running.server.socket();
+
+    assert_eq!(ask(socket, b"first"), "echo:first");
+    assert_eq!(ask(socket, b"second"), "echo:second");
+    assert_eq!(running.handler.closed(), []);
+
+    running.server.refuse_all();
+    assert_eq!(ask(socket, b"refused"), "closed");
+    assert_eq!(running.handler.closed(), [Closed::NoAnchor]);
+    assert_eq!(running.handler.bodies(), ["first", "second"]);
+}
+
 /// The peer's half of every test here. Run on its own it has nothing to do.
 #[test]
 #[ignore = "the peer half of these tests: it runs inside the sandbox they start"]
@@ -651,6 +678,104 @@ fn test_ancestor_serves_the_test_process_but_refuses_it_under_another_anchor() {
         Anchor::for_ancestor(child.id()),
         Err(Error::Anchor { pid: gone, .. }) if gone == child.id()
     ));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_serves_with_the_longest_anchor_wait() {
+    serves_twice_then_refuses(limits(|limits| limits.anchor_wait = Duration::MAX));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_serves_with_the_longest_request_wait() {
+    serves_twice_then_refuses(limits(|limits| limits.request = Duration::MAX));
+}
+
+/// The shutdown ends both a read that waits for the rest of its request and
+/// the wait of a connection that has no anchor.
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_shutdown_interrupts_the_longest_waits() {
+    let reading = Running::start(limits(|limits| {
+        limits.request = Duration::MAX;
+        limits.in_flight = 1;
+        limits.queued = 0;
+    }));
+    reading.anchor_self();
+    let mut partial = connect(reading.server.socket());
+    partial
+        .write_all(&64u32.to_be_bytes())
+        .expect("send part of a request");
+    // The one place is taken, so the connection above was admitted.
+    assert_eq!(ask(reading.server.socket(), b"second"), "busy");
+
+    let unanchored = Running::start(limits(|limits| limits.anchor_wait = Duration::MAX));
+    let mut early = connect(unanchored.server.socket());
+    send(&mut early, b"early");
+
+    for (running, mut pending) in [(reading, partial), (unanchored, early)] {
+        let Running {
+            server,
+            handler,
+            root: _root,
+        } = running;
+        let (done, stopped) = mpsc::channel();
+        std::thread::spawn(move || done.send(server.shutdown()));
+        stopped
+            .recv_timeout(SETTLE)
+            .expect("shutdown must interrupt the wait")
+            .expect("shut the server down");
+        assert_eq!(reply(&mut pending), "closed");
+        assert_eq!(handler.bodies(), [""; 0]);
+        let closed = handler.closed();
+        assert!(
+            !closed
+                .iter()
+                .any(|closed| matches!(closed, Closed::HandlerPanicked { .. })),
+            "no handler ran: {closed:?}"
+        );
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_request_that_keeps_arriving_is_closed_at_its_deadline() {
+    let running = Running::start(limits(|limits| limits.request = REQUEST));
+    running.anchor_self();
+
+    let outcome = trickle(running.server.socket());
+
+    let (seen, elapsed) = outcome.split_once('|').expect("an answer and a time");
+    assert_eq!(seen, "closed", "a frame still arriving must expire");
+    let elapsed = Duration::from_millis(elapsed.parse().expect("milliseconds"));
+    assert!(
+        elapsed >= REQUEST - Duration::from_millis(25) && elapsed < SETTLE,
+        "progress must neither shorten nor extend the request: {elapsed:?}"
+    );
+    assert_eq!(running.handler.bodies(), [""; 0]);
+}
+
+/// A wait of zero has ended when it starts: an anchor that is already set is
+/// still used, and no request is read.
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_zero_waits_end_at_once() {
+    let running = Running::start(limits(|limits| limits.anchor_wait = Duration::ZERO));
+    assert_eq!(ask(running.server.socket(), b"early"), "closed");
+    assert_eq!(running.handler.closed(), [Closed::NoAnchor]);
+    running.anchor_self();
+    assert_eq!(ask(running.server.socket(), b"anchored"), "echo:anchored");
+
+    let running = Running::start(limits(|limits| limits.request = Duration::ZERO));
+    running.anchor_self();
+    assert_eq!(ask(running.server.socket(), b"late"), "closed");
+    let pid = std::process::id();
+    assert_eq!(
+        running.handler.closed(),
+        [Closed::IncompleteRequest { pid }]
+    );
+    assert_eq!(running.handler.bodies(), [""; 0]);
 }
 
 #[test]

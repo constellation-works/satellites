@@ -252,7 +252,7 @@ patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$fix
 git -C "$repo" apply "$patch"
 [[ $(cat "$repo/a") == 'recover this' ]]
 cmp -s "$fixture/recover-expected" "$repo/$recover_file"
-[[ $(readlink "$repo/link" && printf '.') == "$recover_target"$'\n.' ]]
+readlink -n "$repo/link" | cmp - <(printf '%s' "$recover_target")
 
 # Git's patch can stay identical while conversion hides an edit. Run both a
 # lossy clean filter and LF normalization against empty and nonempty patches.
@@ -278,7 +278,7 @@ for conversion in filter eol; do
     (cd "$repo" && "$script" "${claim_opts[@]}") >/dev/null
     head_before=$(git -C "$wt" rev-parse HEAD)
     objects_before=$(git -C "$repo" count-objects)
-    reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes'
+    reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes and executable status'
 
     for visible in base changed; do
         plan="$log-$visible.plan"
@@ -328,39 +328,44 @@ for conversion in filter eol; do
     cmp "$log-expected" "$repo/a"
 done
 
-# Index flags can hide an executable-bit edit from the patch too. Verify that
-# stale saved plans and both confirmation paths keep the worktree and branch.
-repo="$fixture/mode-flag"
-wt="$fixture/mode-flag-wt"
-init_repo "$repo" main
-git -C "$repo" worktree add -qb candidate "$wt"
-(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
-plan="$fixture/mode-flag.plan"
-(cd "$repo" && "$script" --write-plan "$plan" && "$script" --plan "$plan") >"$fixture/mode-flag-plan.log" 2>&1
-grep -Fq "  $wt  [FRESH]" "$fixture/mode-flag-plan.log"
-head_before=$(git -C "$wt" rev-parse HEAD)
-git -C "$wt" update-index --assume-unchanged a
-chmod u+x "$wt/a"
-touch "$fixture/mode-flag-empty.patch"
-git -C "$wt" diff --binary HEAD >"$fixture/mode-flag-diff.patch"
-cmp "$fixture/mode-flag-empty.patch" "$fixture/mode-flag-diff.patch"
-cp "$wt/a" "$fixture/mode-flag-expected"
-reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes'
-rc=0
-(cd "$repo" && "$script" --plan "$plan") >"$fixture/mode-flag-validate.log" 2>&1 || rc=$?
-[[ "$rc" -ne 0 ]]
-grep -F "$wt" "$fixture/mode-flag-validate.log" | grep -Fq "$reason"
-rc=0
-(cd "$repo" && "$script" --confirm --plan "$plan") >"$fixture/mode-flag-saved-confirm.log" 2>&1 || rc=$?
-[[ "$rc" -ne 0 ]]
-grep -F "$wt" "$fixture/mode-flag-saved-confirm.log" | grep -Fq "$reason"
-assert_file_keep "$wt" "$reason" "$fixture/mode-flag-keep"
-cmp "$fixture/mode-flag-expected" "$wt/a"
-[[ -x "$wt/a" ]]
-[[ $(git -C "$wt" rev-parse HEAD) == "$head_before" ]]
-[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
-git -C "$repo" show-ref --verify --quiet refs/heads/candidate
-assert_private "$fixture/mode-flag-"*.log "$fixture/mode-flag.plan"
+# A mode-only edit can disappear from Git's patch in either direction.
+for direction in add remove; do
+    repo="$fixture/mode-$direction"
+    wt="$repo-wt"
+    log="$fixture/mode-$direction"
+    init_repo "$repo" main
+    if [[ "$direction" == remove ]]; then
+        git -C "$repo" update-index --chmod=+x a
+        git -C "$repo" commit -qm executable
+    fi
+    git -C "$repo" worktree add -qb candidate "$wt"
+    git -C "$repo" config --local core.fileMode false
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+    plan="$log-before.plan"
+    (cd "$repo" && "$script" --write-plan "$plan" && "$script" --plan "$plan") >"$log-before.log" 2>&1
+    grep -Fq "  $wt  [FRESH]" "$log-before.log"
+    if [[ "$direction" == add ]]; then
+        [[ ! -x "$wt/a" ]]
+        chmod +x "$wt/a"
+    else
+        [[ -x "$wt/a" ]]
+        chmod -x "$wt/a"
+    fi
+    git -C "$wt" diff --quiet HEAD -- a
+    reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes and executable status'
+    rc=0
+    (cd "$repo" && "$script" --confirm --plan "$plan") >"$log-stale.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    grep -Fq "$reason" "$log-stale.log"
+    assert_file_keep "$wt" "$reason" "$log-kept"
+    [[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+    cmp "$wt/a" <(printf 'base\n')
+    if [[ "$direction" == add ]]; then
+        [[ -x "$wt/a" ]]
+    else
+        [[ ! -x "$wt/a" ]]
+    fi
+done
 
 # Change each kind of protected state after capture, on the next worktree
 # inventory. The shim runs synchronously so this does not depend on timing.
@@ -372,20 +377,26 @@ if [[ ${1:-} == worktree && ${2:-} == list && ! -e "$RACE_MARKER" ]] &&
     compgen -G "$RACE_GITDIR/cleanup-branches-patches.*/*.patch" >/dev/null; then
     : >"$RACE_MARKER"
     case "$RACE_KIND" in
+        gitlink) printf 'private-fixture-content\n' >"$RACE_WT/dep/local" ;;
         tracked) printf 'late edit\n' >"$RACE_WT/a" ;;
         ignored) printf 'private-fixture-content\n' >"$RACE_WT/local-only" ;;
         index) "$REAL_GIT" -C "$RACE_WT" add a ;;
+        index-flags)
+            "$REAL_GIT" -C "$RACE_WT" update-index --skip-worktree hidden || exit 1
+            printf 'private-fixture-content\n' >"$RACE_WT/hidden"
+            ;;
     esac
 fi
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$fixture/git-shim/git"
-for kind in tracked ignored index; do
+for kind in tracked ignored index index-flags; do
     repo="$fixture/race-$kind"
     wt="$fixture/race-$kind-wt"
     init_repo "$repo"
     printf 'local-only\n' >"$repo/.gitignore"
-    git -C "$repo" add .gitignore
+    printf 'base\n' >"$repo/hidden"
+    git -C "$repo" add .gitignore hidden
     git -C "$repo" commit -qm ignore
     git -C "$repo" worktree add -qb candidate "$wt"
     (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
@@ -403,6 +414,11 @@ for kind in tracked ignored index; do
         tracked) [[ $(cat "$wt/a") == 'late edit' ]] ;;
         ignored) [[ $(cat "$wt/local-only") == private-fixture-content ]]; assert_private "$fixture/race-$kind.log" ;;
         index) [[ $(git -C "$wt" show :a) == 'captured edit' ]] ;;
+        index-flags)
+            grep -Fq 'INDEX FLAGS:' "$fixture/race-$kind.log"
+            cmp -s "$wt/hidden" <(printf 'private-fixture-content\n')
+            assert_private "$fixture/race-$kind.log"
+            ;;
     esac
 done
 
@@ -977,7 +993,118 @@ done
 #      submodule beside an outer edit stays recoverable from the patch.
 sub_src="$fixture/sub-src"
 init_repo "$sub_src" main
-printf 'a text eol=lf\n' >"$sub_src/.gitattributes"
+
+# Uninitialized gitlinks can hide local entries from both Git status and
+# the recovery patch. Cover a late addition after planning plus empty and
+# missing directory controls that remain recoverable.
+repo="$fixture/uninitialized"
+init_repo "$repo"
+git -C "$repo" update-index --add --cacheinfo "160000,$(git -C "$sub_src" rev-parse HEAD),dep"
+git -C "$repo" commit -qm gitlink
+# Match an ordinary checkout of the base when replaying the recovery patches.
+mkdir "$repo/dep"
+for branch in candidate empty absent; do
+    wt="$fixture/uninitialized-$branch-wt"
+    git -C "$repo" worktree add -qb "$branch" "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch "$branch") >/dev/null
+    printf 'outer-%s\n' "$branch" >"$wt/outer-$branch"
+done
+wt="$fixture/uninitialized-candidate-wt"
+mkdir -p "$wt/dep" "$fixture/uninitialized-empty-wt/dep"
+if [[ -d "$fixture/uninitialized-absent-wt/dep" ]]; then
+    rmdir "$fixture/uninitialized-absent-wt/dep"
+fi
+plan="$fixture/uninitialized.plan"
+(cd "$repo" && "$script" --write-plan "$plan") >"$fixture/uninitialized-write.log" 2>&1
+(cd "$repo" && "$script" --plan "$plan") >"$fixture/uninitialized-before.log" 2>&1
+grep -Fq "  $wt  [FRESH]" "$fixture/uninitialized-before.log"
+
+printf 'private-fixture-content\000\377\n' >"$fixture/uninitialized-expected"
+cp "$fixture/uninitialized-expected" "$wt/dep/.local"
+reason='SUBMODULE: uninitialized submodule directory contains local entries'
+rc=0
+(cd "$repo" && "$script" --plan "$plan") >"$fixture/uninitialized-stale.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -F "  $wt  [STALE:" "$fixture/uninitialized-stale.log" | grep -Fq "$reason"
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$plan") >"$fixture/uninitialized-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -F "keeping worktree: $wt" "$fixture/uninitialized-apply.log" | grep -Fq "$reason"
+cmp -s "$wt/dep/.local" "$fixture/uninitialized-expected"
+git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+for branch in empty absent; do
+    control="$fixture/uninitialized-$branch-wt"
+    grep -Fq "  $control  [FRESH]" "$fixture/uninitialized-stale.log"
+    [[ ! -e "$control" ]]
+    assert_removed "$branch"
+    patch=$(sed -n "s/^Saved dirty worktree patch: \(.*\) (worktree: .*branch: $branch)$/\1/p" "$fixture/uninitialized-apply.log")
+    git -C "$repo" apply "$patch"
+    cmp -s "$repo/outer-$branch" <(printf 'outer-%s\n' "$branch")
+done
+assert_file_keep "$wt" "$reason" "$fixture/uninitialized-kept"
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+cmp -s "$wt/dep/.local" "$fixture/uninitialized-expected"
+cmp -s "$wt/outer-candidate" <(printf 'outer-candidate\n')
+assert_private "$fixture/uninitialized-"*.log "$plan" "$fixture/uninitialized-kept.plan"
+
+# A dangling metadata symlink is uncertain and must not be followed or treated
+# as proof of an uninitialized checkout.
+mv "$wt/dep/.local" "$fixture/uninitialized-original"
+ln -s missing "$wt/dep/.git"
+assert_file_keep "$wt" 'UNREADABLE: cannot verify submodule path state' "$fixture/uninitialized-metadata"
+[[ -L "$wt/dep/.git" && $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+cmp -s "$wt/outer-candidate" <(printf 'outer-candidate\n')
+
+# An initialized parent may look clean while an uninitialized nested gitlink
+# contains local files. The verifier must inspect the nested path as well.
+nested_src="$fixture/nested-src"
+init_repo "$nested_src"
+git -C "$nested_src" update-index --add --cacheinfo "160000,$(git -C "$sub_src" rev-parse HEAD),nested/dep"
+git -C "$nested_src" commit -qm gitlink
+repo="$fixture/nested"
+wt="$fixture/nested-wt"
+init_repo "$repo"
+git -C "$repo" -c protocol.file.allow=always submodule add -q "$nested_src" parent
+git -C "$repo" commit -qm submodule
+git -C "$repo" worktree add -qb candidate "$wt"
+git -C "$wt" -c protocol.file.allow=always submodule update --init -q
+(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+printf 'outer-nested\n' >"$wt/outer"
+mkdir -p "$wt/parent/nested/dep"
+cp "$fixture/uninitialized-expected" "$wt/parent/nested/dep/.local"
+assert_file_keep "$wt" "$reason" "$fixture/nested-kept"
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+cmp -s "$wt/parent/nested/dep/.local" "$fixture/uninitialized-expected"
+cmp -s "$wt/outer" <(printf 'outer-nested\n')
+assert_private "$fixture/nested-kept-"*.log "$fixture/nested-kept.plan"
+
+# Repeat with a file created after the recovery patch has been written.
+repo="$fixture/gitlink-race"
+wt="$fixture/gitlink-race-wt"
+init_repo "$repo" main
+git -C "$repo" update-index --add --cacheinfo "160000,$(git -C "$sub_src" rev-parse HEAD),dep"
+git -C "$repo" commit -qm gitlink
+git -C "$repo" worktree add -qb candidate "$wt"
+(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+mkdir -p "$wt/dep"
+printf 'captured edit\n' >"$wt/a"
+log="$fixture/gitlink-race.log"
+plan="$fixture/gitlink-race.plan"
+(cd "$repo" && "$script" --write-plan "$plan") >/dev/null
+rc=0
+(cd "$repo" && PATH="$fixture/git-shim:$PATH" REAL_GIT="$real_git" \
+    RACE_GITDIR="$repo/.git" RACE_WT="$wt" RACE_KIND=gitlink \
+    RACE_MARKER="$fixture/gitlink-race.marker" "$script" --confirm --plan "$plan") \
+    >"$log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 && -f "$fixture/gitlink-race.marker" ]]
+grep -Fq "$reason) before removal" "$log"
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+cmp -s "$wt/dep/local" <(printf 'private-fixture-content\n')
+cmp -s "$wt/a" <(printf 'captured edit\n')
+assert_private "$log" "$plan"
+
+printf 'a filter=fixture\n' >"$sub_src/.gitattributes"
 git -C "$sub_src" add .gitattributes
 git -C "$sub_src" commit -qm attributes
 for case_name in sub-file sub-untracked sub-commit sub-normalized sub-uninitialized sub-clean; do
@@ -1000,15 +1127,18 @@ for case_name in sub-file sub-untracked sub-commit sub-normalized sub-uninitiali
             git -C "$wt/dep" commit -qam "nested commit"
             ;;
         sub-normalized)
-            # Make Git's stat-based status check skip this path deterministically.
-            git -C "$wt/dep" update-index --assume-unchanged a
-            printf 'base\r\n' >"$wt/dep/a"
+            git -C "$wt/dep" config --local filter.fixture.clean "sed '/^local-only /d'"
+            printf 'local-only private-fixture-content\n' >>"$wt/dep/a"
             cp "$wt/dep/a" "$fixture/sub-normalized-expected"
+            # Refresh the cached file size through the filter. The resulting
+            # index must still match HEAD while the local line remains on disk.
+            git -C "$wt/dep" add a
+            git -C "$wt/dep" diff --cached --quiet HEAD
             [[ -z $(git -C "$wt/dep" status --porcelain) ]]
             ;;
         sub-uninitialized)
-            printf 'private-fixture-content\n' >"$wt/dep/.note"
-            cp "$wt/dep/.note" "$fixture/sub-uninitialized-expected"
+            printf 'private-fixture-content\n' >"$wt/dep/"$'\n'
+            cp "$wt/dep/"$'\n' "$fixture/sub-uninitialized-expected"
             [[ -z $(git -C "$wt" ls-files --others) ]]
             ;;
         sub-clean) ;;
@@ -1033,12 +1163,88 @@ for case_name in sub-file sub-untracked sub-commit sub-normalized sub-uninitiali
             grep -Fq 'cannot verify checkout bytes against the recorded commit' "$fixture/$case_name.log"
             ;;
         sub-uninitialized)
-            cmp "$fixture/sub-uninitialized-expected" "$wt/dep/.note"
-            grep -Fq 'cannot verify that the uninitialized submodule path is empty' "$fixture/$case_name.log"
+            cmp "$fixture/sub-uninitialized-expected" "$wt/dep/"$'\n'
+            grep -Fq 'uninitialized submodule directory contains local entries' "$fixture/$case_name.log"
             assert_private "$fixture/$case_name.log"
             ;;
     esac
     git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+done
+
+# An otherwise recoverable outer edit must not allow removal when tracked
+# bytes are hidden by index flags in the worktree or a nested submodule.
+flag_reason='INDEX FLAGS: assume-unchanged or skip-worktree entries may hide tracked edits'
+sub_parent="$fixture/sub-parent"
+init_repo "$sub_parent"
+git -C "$sub_parent" -c protocol.file.allow=always submodule add -q "$sub_src" nested
+git -C "$sub_parent" commit -qm 'add nested submodule'
+printf 'private-fixture-content\000\377\n\n' >"$fixture/hidden-expected"
+printf 'visible edit\n' >"$fixture/visible-expected"
+for location in outer nested; do
+    for flag in assume-unchanged skip-worktree both; do
+        log="$fixture/flags-$location-$flag"
+        repo="$log-repo"
+        wt="$log-wt"
+        init_repo "$repo"
+        if [[ "$location" == nested ]]; then
+            git -C "$repo" -c protocol.file.allow=always submodule add -q "$sub_parent" dep
+            git -C "$repo" commit -qm 'add submodule'
+        fi
+        git -C "$repo" worktree add -qb candidate "$wt"
+        flagged_dir="$wt"
+        if [[ "$location" == nested ]]; then
+            git -C "$wt" -c protocol.file.allow=always submodule update --init --recursive -q
+            flagged_dir="$wt/dep/nested"
+        fi
+        (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+        branch_tip=$(git -C "$repo" rev-parse refs/heads/candidate)
+        cp "$fixture/visible-expected" "$wt/visible"
+        plan="$log-before.plan"
+        (cd "$repo" && "$script" --write-plan "$plan") >"$log-before-write.log" 2>&1
+        (cd "$repo" && "$script" --plan "$plan") >"$log-before-validate.log" 2>&1
+        grep -Fq "  $wt  [FRESH]" "$log-before-validate.log"
+
+        if [[ "$flag" != skip-worktree ]]; then
+            git -C "$flagged_dir" update-index --assume-unchanged a
+        fi
+        if [[ "$flag" != assume-unchanged ]]; then
+            git -C "$flagged_dir" update-index --skip-worktree a
+        fi
+        cp "$fixture/hidden-expected" "$flagged_dir/a"
+
+        rc=0
+        (cd "$repo" && "$script" --plan "$plan") >"$log-stale.log" 2>&1 || rc=$?
+        [[ "$rc" -ne 0 ]]
+        grep -F "  $wt  [STALE:" "$log-stale.log" | grep -Fq "$flag_reason"
+        rc=0
+        (cd "$repo" && "$script" --confirm --plan "$plan") >"$log-stale-confirm.log" 2>&1 || rc=$?
+        [[ "$rc" -ne 0 ]]
+        grep -F "keeping worktree: $wt" "$log-stale-confirm.log" | grep -Fq "$flag_reason"
+
+        assert_file_keep "$wt" "$flag_reason" "$log"
+        [[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+        [[ $(git -C "$repo" rev-parse refs/heads/candidate) == "$branch_tip" ]]
+        cmp -s "$flagged_dir/a" "$fixture/hidden-expected"
+        cmp -s "$wt/visible" "$fixture/visible-expected"
+        assert_private "$log"-*.log "$plan" "$log.plan"
+
+        # The same content is recoverable once ordinary tracked diffs see it.
+        if [[ "$location" == outer && "$flag" == both ]]; then
+            git -C "$wt" update-index --no-assume-unchanged a
+            git -C "$wt" update-index --no-skip-worktree a
+            control_plan="$log-control.plan"
+            (cd "$repo" && "$script" --write-plan "$control_plan") >/dev/null
+            (cd "$repo" && "$script" --confirm --plan "$control_plan") >"$log-control.log" 2>&1
+            [[ ! -e "$wt" ]]
+            assert_removed candidate
+            patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$log-control.log")
+            [[ -s "$patch" ]]
+            git -C "$repo" apply "$patch"
+            cmp -s "$repo/a" "$fixture/hidden-expected"
+            cmp -s "$repo/visible" "$fixture/visible-expected"
+            assert_private "$log-control.log" "$control_plan"
+        fi
+    done
 done
 
 # 12. Owned branch in use by a retained worktree's in-progress rebase (detached

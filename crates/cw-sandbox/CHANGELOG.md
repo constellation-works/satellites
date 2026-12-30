@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `broker::Limits::anchor_wait` and `broker::Limits::request` accept any duration, up to
+  `Duration::MAX`. Shorter waits end when they did before.
+
 ## 0.2.1
 
 ### Added

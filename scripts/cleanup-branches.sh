@@ -8,8 +8,9 @@
 #   eligible for removal.
 # - Primary and invoking checkouts, main, agent-main, and their checked-out
 #   branches are always protected.
-# - Unowned, ambiguous, unreadable, locked, missing, changed, staged, ignored,
-#   or unrecoverable targets are kept and reported, never removed.
+# - Unowned, ambiguous, unreadable, locked, missing, changed, staged, or
+#   ignored targets are kept and reported, as are checkouts with index flags
+#   that can hide tracked edits.
 # - A branch in use by a retained worktree's in-progress rebase (detached in
 #   porcelain, named by its rebase head-name) is kept at its tip and reported.
 # - Never runs `git worktree prune`; missing registrations are kept and reported.
@@ -59,13 +60,16 @@ Modes:
   --owner <label>         Owner label for --claim-* (default: cleanup-branches).
   -h, --help              Show this help and exit.
 
+Uninitialized submodule paths must be absent or verifiably empty.
+Cleanup keeps the worktree if Perl cannot verify a submodule path.
+
 Never runs `git worktree prune`. Missing registrations are kept and reported.
-Staged or ignored files keep the worktree in preview and apply. Cleanup
-replays the recovery patch against HEAD and verifies raw file bytes. It
-keeps worktrees when Git filters or line ending conversion omit local bytes,
-even if Git reports no changes. File changes since planning make a removal
-stale. Stop writers to the worktrees during cleanup; the final check and
-removal cannot be atomic.
+Staged or ignored files keep the worktree in preview and apply. So do
+assume-unchanged or skip-worktree entries in its index or an initialized
+submodule's index. Cleanup replays the patch and checks file bytes and
+executable status, even when Git filters or line endings mask changes.
+Unverifiable state or edits since planning make removal stale. Stop writers
+during cleanup because verification and removal cannot be atomic.
 Do not run with --confirm on a host where an Orbit drain is in progress.
 EOF
 }
@@ -332,6 +336,54 @@ is_protected_branch() {
     [[ "$b" == "main" || "$b" == "agent-main" ]]
 }
 
+# lstat distinguishes a missing component from an unreadable one. Walk the
+# gitlink path without following symlinks, then check every directory entry
+# (including dotfiles) when there is no checkout metadata.
+submodule_path_state() {
+    perl -MErrno=ENOENT -e '
+        my ($path, $relative) = @ARGV;
+        exit 1 if $relative eq "";
+        for my $component (split m{/}, $relative, -1) {
+            exit 1 if $component eq "" || $component eq "." || $component eq "..";
+            $path .= "/$component";
+            if (!lstat($path)) {
+                exit 1 unless $! == ENOENT;
+                print "absent";
+                exit 0;
+            }
+            if (-l _) {
+                print "symlink";
+                exit 0;
+            }
+            if (!-d _) {
+                print "not-directory";
+                exit 0;
+            }
+        }
+
+        if (lstat("$path/.git")) {
+            exit 1 unless -d _ || -f _;
+            print "initialized";
+            exit 0;
+        }
+        exit 1 unless $! == ENOENT;
+        opendir my $entries, $path or exit 1;
+        while (1) {
+            $! = 0;
+            my $entry = readdir $entries;
+            if (!defined $entry) {
+                exit 1 if $!;
+                last;
+            }
+            next if $entry eq "." || $entry eq "..";
+            print "nonempty";
+            exit 0;
+        }
+        closedir $entries or exit 1;
+        print "empty";
+    ' -- "$1" "$2"
+}
+
 # Patches must not depend on user Git config (diff.external, textconv drivers,
 # color.diff, diff.noprefix, diff.mnemonicPrefix). GIT_EXTERNAL_DIFF is covered
 # by --no-ext-diff.
@@ -360,25 +412,33 @@ check_recovered_files() (
     objects=${objects//\\/\\\\}
     objects=${objects//\"/\\\"}
     export GIT_ALTERNATE_OBJECT_DIRECTORIES="\"$objects\"${GIT_ALTERNATE_OBJECT_DIRECTORIES:+:$GIT_ALTERNATE_OBJECT_DIRECTORIES}"
-    export GIT_INDEX_FILE="$inventory_dir/recovery-index"
-    export GIT_OBJECT_DIRECTORY="$inventory_dir/recovery-objects"
-    mkdir -p "$GIT_OBJECT_DIRECTORY" || return 1
-    local -a recovery_git=(git -C "$dir" -c core.splitIndex=false -c core.fsmonitor=false -c core.sparseCheckout=false)
+    # Replays must never inherit another checkout's index or scratch blobs.
+    local scratch
+    scratch=$(mktemp -d "$inventory_dir/replay.XXXXXX") || return 1
+    trap 'rm -rf -- "$scratch"' EXIT
+    export GIT_INDEX_FILE="$scratch/index"
+    export GIT_OBJECT_DIRECTORY="$scratch/objects"
+    mkdir "$GIT_OBJECT_DIRECTORY" || return 1
+    local -a recovery_git=(git -C "$dir" -c core.splitIndex=false -c core.fsmonitor=false -c core.sparseCheckout=false -c core.ignoreCase=false)
     "${recovery_git[@]}" read-tree --reset "$base" </dev/null || return 1
     if [[ -n "$patch_file" && -s "$patch_file" ]]; then
-        "${recovery_git[@]}" apply --cached --whitespace=nowarn "$patch_file" </dev/null || return 1
+        "${recovery_git[@]}" apply --cached --whitespace=nowarn -- "$patch_file" </dev/null || return 1
     fi
 
     # Every checkout path must be in the replayed index. No excludes: ignored
     # paths and tracked paths omitted by the replay would also be lost.
-    "${recovery_git[@]}" ls-files --others -z </dev/null >"$inventory_dir/recovery-others" || return 1
-    [[ ! -s "$inventory_dir/recovery-others" ]] || return 1
-    "${recovery_git[@]}" ls-files --stage -z </dev/null >"$inventory_dir/recovery-entries" || return 1
+    "${recovery_git[@]}" ls-files --others -z </dev/null >"$scratch/others" || return 1
+    [[ ! -s "$scratch/others" ]] || return 1
+    "${recovery_git[@]}" ls-files --stage -z </dev/null >"$scratch/entries" || return 1
 
-    local entry="" mode="" rest="" expected="" rel_path="" path="" actual="" target=""
+    local entry="" mode="" rest="" expected="" rel_path="" path="" actual=""
     while IFS= read -r -d '' entry; do
         mode=${entry%% *}
-        [[ "$mode" != 160000 ]] || continue # Initialized submodules are checked separately.
+        case "$mode" in
+            160000) continue ;; # Gitlinks are checked separately.
+            100644|100755|120000) ;;
+            *) return 1 ;;
+        esac
         rest=${entry#* }
         expected=${rest%% *}
         rel_path=${entry#*$'\t'}
@@ -386,67 +446,77 @@ check_recovered_files() (
         check_checkout_parents "$dir" "$rel_path" || return 1
         if [[ "$mode" == 120000 ]]; then
             [[ -L "$path" ]] || return 1
-            target=$(readlink "$path" && printf '\001') || return 1
-            actual=$(printf '%s' "${target%$'\n\001'}" | git -C "$dir" hash-object --stdin) || return 1
+            # Keep trailing newlines in the link itself, with no output delimiter.
+            actual=$(readlink -n "$path" | git -C "$dir" hash-object --stdin) || return 1
         else
             [[ -f "$path" && ! -L "$path" ]] || return 1
+            # core.fileMode=false can hide a change even for identical bytes.
             if [[ "$mode" == 100755 ]]; then
                 [[ -x "$path" ]] || return 1
-            elif [[ "$mode" == 100644 ]]; then
+            else
                 [[ ! -x "$path" ]] || return 1
             fi
             actual=$(git -C "$dir" hash-object --no-filters -- "$path" </dev/null) || return 1
         fi
         [[ "$actual" == "$expected" ]] || return 1
-    done <"$inventory_dir/recovery-entries"
+    done <"$scratch/entries"
 )
 
-# A worktree patch records a submodule only as a gitlink: uncommitted bytes
-# inside an initialized submodule, its new commits and its ignored files are not
-# in it, and force-removing the worktree deletes them (STD-03 R29, R30). Succeed
-# only when every initialized submodule below $1 (recursively) is clean, has no
-# ignored files, and sits at the commit the superproject records. Fail closed on
-# any read error. Never prints submodule paths' contents.
+# Trust the patch only when the worktree and its initialized submodules have
+# no index flags that can hide tracked edits. The patch records a submodule
+# only as a gitlink, so each initialized submodule must be clean, have no
+# ignored files, and sit at its recorded commit (STD-03 R29, R30). Fail
+# closed on read errors without reporting filenames or contents.
 check_submodules_captured() {
     local dir=$1
     local rec="" mode="" rest="" sha="" rel_path="" sub=""
     local index_list="$inventory_dir/submodule-index.$$.${#dir}"
-    if ! git -C "$dir" ls-files -s -z </dev/null >"$index_list"; then
-        worktree_keep_reason="UNREADABLE: failed to list submodules"
+    if ! git -C "$dir" ls-files -v -s -z </dev/null >"$index_list"; then
+        worktree_keep_reason="UNREADABLE: failed to inspect tracked index entries"
         return 1
     fi
     local -a gitlinks=()
     while IFS= read -r -d '' rec; do
-        mode=${rec%% *}
-        [[ "$mode" == 160000 ]] || continue
+        # -v uses S for skip-worktree and lowercases any tag for
+        # assume-unchanged, including s when both flags are set.
+        case "${rec:0:1}" in
+            S|[[:lower:]])
+                worktree_keep_reason="INDEX FLAGS: assume-unchanged or skip-worktree entries may hide tracked edits"
+                return 1
+                ;;
+        esac
         rest=${rec#* }
+        mode=${rest%% *}
+        [[ "$mode" == 160000 ]] || continue
+        rest=${rest#* }
         sha=${rest%% *}
         rel_path=${rec#*$'\t'}
         gitlinks+=("$sha"$'\t'"$rel_path")
     done <"$index_list"
     rm -f "$index_list"
 
-    local entry="" status_out="" head_oid="" sub_entries=""
+    local entry="" path_state="" checkout_prefix="" status_out="" head_oid=""
     for entry in "${gitlinks[@]+"${gitlinks[@]}"}"; do
         sha=${entry%%$'\t'*}
         rel_path=${entry#*$'\t'}
         sub="$dir/$rel_path"
-        if [[ -L "$sub" ]] || ! check_checkout_parents "$dir" "$rel_path"; then
-            worktree_keep_reason="SUBMODULE: submodule path crosses a symlink"
+        if ! path_state=$(submodule_path_state "$dir" "$rel_path"); then
+            worktree_keep_reason="UNREADABLE: cannot verify submodule path state"
             return 1
         fi
-        # Git's untracked-file listing skips paths registered as gitlinks,
-        # even when there is no submodule repository to recover their bytes.
-        if [[ ! -e "$sub/.git" ]]; then
-            if [[ -e "$sub" ]] && {
-                [[ ! -d "$sub" ]] ||
-                ! sub_entries=$(find "$sub/." ! -name . -prune -print </dev/null) ||
-                [[ -n "$sub_entries" ]]
-            }; then
-                worktree_keep_reason="SUBMODULE: cannot verify that the uninitialized submodule path is empty"
-                return 1
-            fi
-            continue
+        case "$path_state" in
+            absent|empty) continue ;;
+            initialized) ;;
+            symlink) worktree_keep_reason="SUBMODULE: submodule path crosses a symlink"; return 1 ;;
+            not-directory) worktree_keep_reason="SUBMODULE: submodule path is not a directory"; return 1 ;;
+            nonempty) worktree_keep_reason="SUBMODULE: uninitialized submodule directory contains local entries"; return 1 ;;
+            *) worktree_keep_reason="UNREADABLE: cannot verify submodule path state"; return 1 ;;
+        esac
+        # Invalid checkout metadata can make Git discover the enclosing repo.
+        if ! checkout_prefix=$(git -C "$sub" rev-parse --show-prefix </dev/null && printf '\001') ||
+            [[ "$checkout_prefix" != $'\n\001' ]]; then
+            worktree_keep_reason="UNREADABLE: cannot verify submodule checkout root"
+            return 1
         fi
         if ! status_out=$(GIT_OPTIONAL_LOCKS=0 git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
             worktree_keep_reason="UNREADABLE: failed to read submodule status"
@@ -460,11 +530,11 @@ check_submodules_captured() {
             worktree_keep_reason="SUBMODULE: submodule is not at the recorded commit"
             return 1
         fi
-        if ! check_recovered_files "$sub" "$sha" ""; then
-            worktree_keep_reason="SUBMODULE: cannot verify checkout bytes against the recorded commit"
+        if ! check_submodules_captured "$sub"; then
             return 1
         fi
-        if ! check_submodules_captured "$sub"; then
+        if ! check_recovered_files "$sub" "$sha" ""; then
+            worktree_keep_reason="SUBMODULE: cannot verify checkout bytes against the recorded commit"
             return 1
         fi
     done
@@ -531,7 +601,7 @@ capture_worktree_files() {
     fi
     if ! check_recovered_files "$wt_path" "$base" "$worktree_patch" 2>/dev/null ||
         ! worktree_patch_hash=$(git hash-object --stdin <"$worktree_patch"); then
-        worktree_keep_reason="UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes"
+        worktree_keep_reason="UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes and executable status"
         return 1
     fi
 }
