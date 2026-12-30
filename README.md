@@ -40,13 +40,21 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 `make ci-fast` is the pre-handoff gate (`ci-prose`, `minimum-test`, `fmt-check`). It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
 `make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, `examples-test`, `fresh-project-test`, `downstream-test`, and the hostile-environment run).
 
-In [`.github/workflows/ci.yml`](.github/workflows/ci.yml), check selection follows the [`changes` job](.github/workflows/ci.yml):
+[CI](.github/workflows/ci.yml) runs the full Linux suite and the release checks below.
+For a change proven to touch only unshipped prose Markdown outside `main`, Linux runs
+`make ci-prose` and reports the skipped build, tests and packaging. Only pushes to
+`agent-main` require a passing prior push for the base commit to take this shortcut.
+Build inputs, shipped files, mixed changes, uncertain scope and manual runs keep full
+Linux checks. A newer integration push replaces a pending push in dispatch order.
 
-- On pull requests outside `main` proven to change only unshipped prose Markdown (excluding build, test and shipped inputs), the required `ci (ubuntu-latest)` job runs `make ci-prose` and skips Rust builds, test suites, packaging, the release checks below, and native macOS CI with an explicit notice. This pull-request path requires no prior CI run.
-- On `agent-main` pushes proven to change only unshipped prose Markdown (excluding build, test and shipped inputs, and requiring a passing prior CI run on `agent-main` for the pushed base), the required `ci (ubuntu-latest)` job runs `make ci-prose` and skips Rust builds, test suites, packaging, the release checks below, and native macOS CI with an explicit notice. The prior-run prerequisite applies only to `agent-main` pushes, not to pull requests.
-- On pull requests outside `main` whose complete diff qualifies as portable but is not all-prose — portable non-prose files, including a mix of portable non-prose files with unshipped prose Markdown that is not a build input — `ci (macos-latest)` is skipped while `ci (ubuntu-latest)` runs full `make ci` and the release checks below. Such a mixed diff is not the all-prose fast path, so Linux does not run `make ci-prose` for it.
-- On `agent-main` pushes that are not proven prose-only (including a prose-only candidate whose prior push is uncovered), if an already-running commit is superseded by a newer branch tip when `changes` completes, `macos-scoped` is skipped and the `ci (macos-latest)` gate fails closed with no native macOS runner, so a later prose-only push cannot treat the superseded commit as covered.
-- Except for the superseded `agent-main` push above, build inputs, shipped crate Markdown, uncertain scope, `changes` failures, manual runs (`workflow_dispatch`), release pull requests to `main`, and pushes to `main` always run full `make ci`, native macOS CI, and the Linux release checks below. On `agent-main`, a newer push replaces a pending CI run at workflow level in dispatch order (so a delayed scope check cannot displace a newer pending run); on `main`, a newer push replaces a pending `macos-direct` run while Linux stays per commit. Runs already in progress are not cancelled.
+Native macOS CI runs on pull requests labeled `mac-ci` and on manual dispatch.
+Apply the label to the version PR before the final push. Use it for Mac-specific
+changes as needed. A label change alone starts no job. Push or reopen the PR
+to pick up the label, or dispatch CI manually on the branch.
+Before tagging, dispatch `ci.yml` on the release branch and verify the run's SHA
+matches the exact commit to tag. Require success from the native
+`ci (macos-latest, direct)` job and its `ci (macos-latest)` gate. A skipped check
+or a successful branch push gives no macOS evidence. Repeat if the commit changes.
 
 Before a release, `make downstream CHECKOUT=<path>` shows what the change breaks in a program
 that uses the crates, also when their new versions are not published yet. It clones the
