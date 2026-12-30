@@ -198,6 +198,8 @@ printf 'recover this\n' >"$fixture/pinned-unchanged/a"
 recover_file=$'binary\tfile'
 printf '\000binary\377\n' >"$fixture/pinned-unchanged/$recover_file"
 cp "$fixture/pinned-unchanged/$recover_file" "$fixture/recover-expected"
+recover_target=$'symlink target with trailing newline\n'
+ln -s "$recover_target" "$fixture/pinned-unchanged/link"
 pinned_plan="$fixture/pinned-files.plan"
 (cd "$repo" && "$script" --write-plan "$pinned_plan") >"$fixture/pinned-write.log" 2>&1
 (cd "$repo" && "$script" --plan "$pinned_plan") >/dev/null
@@ -250,6 +252,120 @@ patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$fix
 git -C "$repo" apply "$patch"
 [[ $(cat "$repo/a") == 'recover this' ]]
 cmp -s "$fixture/recover-expected" "$repo/$recover_file"
+readlink -n "$repo/link" | cmp - <(printf '%s' "$recover_target")
+
+# Git's patch can stay identical while conversion hides an edit. Run both a
+# lossy clean filter and LF normalization against empty and nonempty patches.
+for conversion in filter eol; do
+    repo="$fixture/conversion-$conversion"
+    wt="$fixture/conversion-$conversion-wt"
+    log="$fixture/conversion-$conversion"
+    init_repo "$repo" main
+    if [[ "$conversion" == filter ]]; then
+        git -C "$repo" config --local filter.fixture.clean "sed '/^local-only /d'"
+        printf 'a filter=fixture\n' >"$repo/.gitattributes"
+        add_opts=(--detach "$wt")
+        claim_opts=(--claim-worktree "$wt")
+    else
+        printf 'a text eol=lf\n' >"$repo/.gitattributes"
+        add_opts=(-b candidate "$wt")
+        claim_opts=(--claim-worktree "$wt" --claim-branch candidate)
+    fi
+    printf 'base private-fixture-content\n' >"$repo/a"
+    git -C "$repo" add .gitattributes a
+    git -C "$repo" commit -qm conversion
+    git -C "$repo" worktree add -q "${add_opts[@]}"
+    (cd "$repo" && "$script" "${claim_opts[@]}") >/dev/null
+    head_before=$(git -C "$wt" rev-parse HEAD)
+    objects_before=$(git -C "$repo" count-objects)
+    reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes and executable status'
+
+    for visible in base changed; do
+        plan="$log-$visible.plan"
+        printf '%s private-fixture-content\n' "$visible" >"$wt/a"
+        git -C "$wt" diff --binary HEAD >"$log-before.patch"
+        (cd "$repo" && "$script" --write-plan "$plan" && "$script" --plan "$plan") >"$log-$visible-fresh.log" 2>&1
+        grep -Fq "  $wt  [FRESH]" "$log-$visible-fresh.log"
+        [[ $(git -C "$repo" count-objects) == "$objects_before" ]]
+
+        if [[ "$conversion" == filter ]]; then
+            printf 'local-only private-fixture-content\n' >>"$wt/a"
+        else
+            printf '%s private-fixture-content\r\n' "$visible" >"$wt/a"
+        fi
+        cp "$wt/a" "$log-expected"
+        git -C "$wt" diff --binary HEAD >"$log-after.patch" 2>"$log-git.log"
+        cmp "$log-before.patch" "$log-after.patch"
+
+        for mode in validate apply; do
+            plan_opts=(--plan "$plan")
+            if [[ "$mode" == apply ]]; then plan_opts+=(--confirm); fi
+            rc=0
+            (cd "$repo" && "$script" "${plan_opts[@]}") >"$log-$visible-$mode.log" 2>&1 || rc=$?
+            [[ "$rc" -ne 0 ]]
+            grep -F "$wt" "$log-$visible-$mode.log" | grep -Fq "$reason"
+            cmp "$log-expected" "$wt/a"
+        done
+        assert_file_keep "$wt" "$reason" "$log-$visible-kept"
+        cmp "$log-expected" "$wt/a"
+        [[ $(git -C "$wt" rev-parse HEAD) == "$head_before" ]]
+        if [[ "$conversion" == eol ]]; then
+            [[ $(git -C "$repo" rev-parse refs/heads/candidate) == "$head_before" ]]
+            [[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+        fi
+    done
+    assert_private "$log-"*.log "$log-"*.plan
+
+    # With the raw bytes represented by the patch again, the original dirty
+    # plan can be applied, and the saved patch restores those exact bytes.
+    printf 'changed private-fixture-content\n' >"$wt/a"
+    cp "$wt/a" "$log-expected"
+    (cd "$repo" && "$script" --confirm --plan "$log-changed.plan") >"$log-control.log" 2>&1
+    [[ ! -e "$wt" ]]
+    if [[ "$conversion" == eol ]]; then assert_removed candidate; fi
+    patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$log-control.log")
+    git -C "$repo" apply "$patch"
+    cmp "$log-expected" "$repo/a"
+done
+
+# A mode-only edit can disappear from Git's patch in either direction.
+for direction in add remove; do
+    repo="$fixture/mode-$direction"
+    wt="$repo-wt"
+    log="$fixture/mode-$direction"
+    init_repo "$repo" main
+    if [[ "$direction" == remove ]]; then
+        git -C "$repo" update-index --chmod=+x a
+        git -C "$repo" commit -qm executable
+    fi
+    git -C "$repo" worktree add -qb candidate "$wt"
+    git -C "$repo" config --local core.fileMode false
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+    plan="$log-before.plan"
+    (cd "$repo" && "$script" --write-plan "$plan" && "$script" --plan "$plan") >"$log-before.log" 2>&1
+    grep -Fq "  $wt  [FRESH]" "$log-before.log"
+    if [[ "$direction" == add ]]; then
+        [[ ! -x "$wt/a" ]]
+        chmod +x "$wt/a"
+    else
+        [[ -x "$wt/a" ]]
+        chmod -x "$wt/a"
+    fi
+    git -C "$wt" diff --quiet HEAD -- a
+    reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes and executable status'
+    rc=0
+    (cd "$repo" && "$script" --confirm --plan "$plan") >"$log-stale.log" 2>&1 || rc=$?
+    [[ "$rc" -ne 0 ]]
+    grep -Fq "$reason" "$log-stale.log"
+    assert_file_keep "$wt" "$reason" "$log-kept"
+    [[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+    cmp "$wt/a" <(printf 'base\n')
+    if [[ "$direction" == add ]]; then
+        [[ -x "$wt/a" ]]
+    else
+        [[ ! -x "$wt/a" ]]
+    fi
+done
 
 # Change each kind of protected state after capture, on the next worktree
 # inventory. The shim runs synchronously so this does not depend on timing.
@@ -988,14 +1104,19 @@ cmp -s "$wt/dep/local" <(printf 'private-fixture-content\n')
 cmp -s "$wt/a" <(printf 'captured edit\n')
 assert_private "$log" "$plan"
 
-for case_name in sub-file sub-untracked sub-commit sub-clean; do
+printf 'a filter=fixture\n' >"$sub_src/.gitattributes"
+git -C "$sub_src" add .gitattributes
+git -C "$sub_src" commit -qm attributes
+for case_name in sub-file sub-untracked sub-commit sub-normalized sub-uninitialized sub-clean; do
     repo="$fixture/$case_name"
     wt="$fixture/$case_name-wt"
     init_repo "$repo" main
     git -C "$repo" -c protocol.file.allow=always submodule add -q "$sub_src" dep >/dev/null 2>&1
     git -C "$repo" commit -qm "add submodule"
     git -C "$repo" worktree add -qb candidate "$wt"
-    git -C "$wt" -c protocol.file.allow=always submodule update --init -q >/dev/null 2>&1
+    if [[ "$case_name" != sub-uninitialized ]]; then
+        git -C "$wt" -c protocol.file.allow=always submodule update --init -q >/dev/null 2>&1
+    fi
     (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
     printf 'outer-edit\n' >"$wt/a"
     case "$case_name" in
@@ -1004,6 +1125,21 @@ for case_name in sub-file sub-untracked sub-commit sub-clean; do
         sub-commit)
             printf 'nested-commit\n' >"$wt/dep/a"
             git -C "$wt/dep" commit -qam "nested commit"
+            ;;
+        sub-normalized)
+            git -C "$wt/dep" config --local filter.fixture.clean "sed '/^local-only /d'"
+            printf 'local-only private-fixture-content\n' >>"$wt/dep/a"
+            cp "$wt/dep/a" "$fixture/sub-normalized-expected"
+            # Refresh the cached file size through the filter. The resulting
+            # index must still match HEAD while the local line remains on disk.
+            git -C "$wt/dep" add a
+            git -C "$wt/dep" diff --cached --quiet HEAD
+            [[ -z $(git -C "$wt/dep" status --porcelain) ]]
+            ;;
+        sub-uninitialized)
+            printf 'private-fixture-content\n' >"$wt/dep/"$'\n'
+            cp "$wt/dep/"$'\n' "$fixture/sub-uninitialized-expected"
+            [[ -z $(git -C "$wt" ls-files --others) ]]
             ;;
         sub-clean) ;;
     esac
@@ -1022,6 +1158,15 @@ for case_name in sub-file sub-untracked sub-commit sub-clean; do
         sub-file) [[ $(cat "$wt/dep/a") == nested-edit ]] ;;
         sub-untracked) [[ $(cat "$wt/dep/new") == nested-untracked ]] ;;
         sub-commit) [[ $(git -C "$wt/dep" log -1 --format=%s) == "nested commit" ]] ;;
+        sub-normalized)
+            cmp "$fixture/sub-normalized-expected" "$wt/dep/a"
+            grep -Fq 'cannot verify checkout bytes against the recorded commit' "$fixture/$case_name.log"
+            ;;
+        sub-uninitialized)
+            cmp "$fixture/sub-uninitialized-expected" "$wt/dep/"$'\n'
+            grep -Fq 'uninitialized submodule directory contains local entries' "$fixture/$case_name.log"
+            assert_private "$fixture/$case_name.log"
+            ;;
     esac
     git -C "$repo" show-ref --verify --quiet refs/heads/candidate
 done
