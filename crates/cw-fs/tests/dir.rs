@@ -203,40 +203,193 @@ mod no_follow {
     use cw_fs::Error;
     use cw_fs::dir::{create_private_dir, create_private_dir_no_follow, private_root};
     use std::fs::{self, Permissions};
+    use std::io;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
     use std::path::Path;
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, ExitStatus};
     use std::time::{Duration, Instant};
 
     use super::TestResult;
 
-    struct UmaskChild(Child);
+    // A real child cannot reliably simulate a failed kill or a failed status check.
+    trait ChildProcess {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+        fn kill(&mut self) -> io::Result<()>;
+    }
 
-    impl UmaskChild {
-        fn check(mut self, mask: &str) -> TestResult {
-            let deadline = Instant::now() + Duration::from_secs(10);
+    impl ChildProcess for Child {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Child::try_wait(self)
+        }
+
+        fn kill(&mut self) -> io::Result<()> {
+            Child::kill(self)
+        }
+    }
+
+    struct UmaskChild<Process: ChildProcess> {
+        child: Process,
+        cleanup_timeout: Duration,
+        armed: bool,
+    }
+
+    impl<Process: ChildProcess> UmaskChild<Process> {
+        fn new(child: Process, cleanup_timeout: Duration) -> Self {
+            Self {
+                child,
+                cleanup_timeout,
+                armed: true,
+            }
+        }
+
+        fn poll(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
+            let start = Instant::now();
             loop {
-                if let Some(status) = self.0.try_wait()? {
+                if let Some(status) = self.child.try_wait()? {
+                    return Ok(status);
+                }
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "child timed out"));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(5)));
+            }
+        }
+
+        fn cleanup(&mut self) -> TestResult {
+            self.armed = false;
+            // Even if kill fails, the child may have exited and still need reaping.
+            let kill = self.child.kill();
+            let reap = self.poll(self.cleanup_timeout);
+            match (kill, reap) {
+                (Ok(()), Ok(_)) => Ok(()),
+                (Ok(()), Err(err)) => Err(format!("reaping child failed: {err}").into()),
+                (Err(err), Ok(_)) => Err(format!("kill failed: {err} (child reaped)").into()),
+                (Err(err), Err(reap)) => {
+                    Err(format!("kill failed: {err}, reaping child failed: {reap}").into())
+                }
+            }
+        }
+
+        fn check(mut self, mask: &str, timeout: Duration) -> TestResult {
+            match self.poll(timeout) {
+                Ok(status) => {
+                    self.armed = false;
                     assert!(
                         status.success(),
                         "child failed under umask {mask} with {status}"
                     );
-                    return Ok(());
+                    Ok(())
                 }
-                if Instant::now() >= deadline {
-                    return Err(format!("child timed out under umask {mask}").into());
+                Err(err) => {
+                    let failure = format!("child under umask {mask}: {err}");
+                    match self.cleanup() {
+                        Ok(()) => Err(failure.into()),
+                        Err(cleanup) => Err(format!("{failure}, cleanup failed: {cleanup}").into()),
+                    }
                 }
-                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
 
-    impl Drop for UmaskChild {
+    impl<Process: ChildProcess> Drop for UmaskChild<Process> {
         fn drop(&mut self) {
-            // Also runs on timeout, a failed liveness check or a panic.
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            // Unwinding must not panic again or start a second cleanup deadline.
+            if self.armed
+                && let Err(err) = self.cleanup()
+            {
+                use std::io::Write as _;
+                let _ = writeln!(io::stderr().lock(), "umask child cleanup failed: {err}");
+            }
         }
+    }
+
+    #[test]
+    fn umask_child_bounds_cleanup_whether_or_not_termination_succeeds() {
+        struct StuckChild {
+            fail_check: bool,
+            fail_kill: bool,
+        }
+
+        impl ChildProcess for StuckChild {
+            fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+                if std::mem::take(&mut self.fail_check) {
+                    return Err(io::Error::other("status unavailable"));
+                }
+                Ok(None)
+            }
+
+            fn kill(&mut self) -> io::Result<()> {
+                if self.fail_kill {
+                    return Err(io::Error::other("termination refused"));
+                }
+                Ok(())
+            }
+        }
+
+        // Zero budgets still permit one status check each, with no timing race.
+        for (fail_check, cause) in [(false, "child timed out"), (true, "status unavailable")] {
+            for fail_kill in [false, true] {
+                let child = StuckChild {
+                    fail_check,
+                    fail_kill,
+                };
+                let guard = UmaskChild::new(child, Duration::ZERO);
+                let error = guard.check("777", Duration::ZERO).unwrap_err().to_string();
+                assert!(
+                    error.starts_with(&format!("child under umask 777: {cause},")),
+                    "{error}"
+                );
+                assert_eq!(
+                    error.contains("kill failed: termination refused"),
+                    fail_kill,
+                    "{error}"
+                );
+                assert!(
+                    error.contains("reaping child failed: child timed out"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn umask_child_reaps_on_unwind_without_masking_the_panic() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct WaitingChild<'a> {
+            killed: bool,
+            reaped: &'a AtomicBool,
+        }
+
+        impl ChildProcess for WaitingChild<'_> {
+            fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+                if !self.killed {
+                    return Ok(None);
+                }
+                self.reaped.store(true, Ordering::Relaxed);
+                Ok(Some(ExitStatus::from_raw(0)))
+            }
+
+            fn kill(&mut self) -> io::Result<()> {
+                self.killed = true;
+                Ok(())
+            }
+        }
+
+        let reaped = AtomicBool::new(false);
+        let panic = std::panic::catch_unwind(|| {
+            let child = WaitingChild {
+                killed: false,
+                reaped: &reaped,
+            };
+            let _guard = UmaskChild::new(child, Duration::ZERO);
+            panic!("fixture unwind");
+        })
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"fixture unwind"));
+        assert!(reaped.load(Ordering::Relaxed));
     }
 
     // An ordinary macOS caller cannot open either mode for repair.
@@ -272,7 +425,8 @@ mod no_follow {
                 ])
                 .arg(std::env::current_exe()?)
                 .args(["--ignored", "--exact", "no_follow::create_in_child"]);
-            UmaskChild(command.spawn()?).check(mask)?;
+            UmaskChild::new(command.spawn()?, Duration::from_secs(1))
+                .check(mask, Duration::from_secs(10))?;
             #[cfg(target_os = "macos")]
             if let Some(expected) = refused_mode(&case) {
                 let new = case.join("new");
