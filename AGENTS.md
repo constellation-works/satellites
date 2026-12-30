@@ -34,10 +34,14 @@ crates, published for anyone to use.
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
 - [CI](.github/workflows/ci.yml) runs full Linux checks except on proven unshipped
   prose outside `main`. There Linux runs `make ci-prose`. Only `agent-main` pushes need a
-  passing prior push on the base for this shortcut. See [check selection](README.md).
-- Add `mac-ci` to version PRs and optionally to Mac-specific changes. Native macOS
-  checks run on labeled PRs and manual dispatches only. Before tagging, verify a
-  successful native job on the exact release commit. A skipped check gives no coverage.
+  successful latest completed `push` or `workflow_dispatch` CI run on the base SHA
+  and branch for this shortcut. See [check selection](README.md).
+- Add `mac-ci` to version PRs and PRs touching `cw-sandbox`, `cw-supervise` or
+  `cw-fs`, and optionally to other Mac-specific changes. Native macOS checks run
+  on labeled PRs and manual dispatches only. Sandbox candidates need successful
+  native evidence for the exact candidate revision; before tagging, verify a
+  successful native job and gate on the exact release commit. A skipped check gives
+  no coverage.
 
 ## Tests
 

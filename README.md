@@ -43,7 +43,8 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 [CI](.github/workflows/ci.yml) runs the full Linux suite and the release checks below.
 For a change proven to touch only unshipped prose Markdown outside `main`, Linux runs
 `make ci-prose` and reports the skipped build, tests and packaging. Only pushes to
-`agent-main` require a passing prior push for the base commit to take this shortcut.
+`agent-main` require the latest completed CI run for the base commit on that branch,
+among `push` and `workflow_dispatch` runs, to have succeeded to take this shortcut.
 Build inputs, shipped files, mixed changes, uncertain scope and manual runs keep full
 Linux checks. A newer integration push replaces a pending push in dispatch order.
 
@@ -57,9 +58,8 @@ Apply the label to the version PR before the final push. PRs touching `cw-sandbo
 `cw-supervise` or `cw-fs` must carry `mac-ci` from the start. Use it for other
 Mac-specific changes as needed. A label change alone starts no job. Push or
 reopen the PR to pick up the label, or dispatch CI manually on the branch.
-This replaces the automatic path selection described in the
-[sandbox design](docs/design/process-sandbox/2_design.md) (line 304). Sandbox candidates
-still require a successful native check.
+The [sandbox design](docs/design/process-sandbox/2_design.md#9-tests-in-satellites)
+also requires successful native evidence for the exact candidate revision.
 
 Before tagging, dispatch `ci.yml` on the release branch and verify the run's SHA
 matches the exact commit to tag. Require success from the native
