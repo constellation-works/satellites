@@ -2,6 +2,8 @@
 
 mod percent;
 mod run;
+#[cfg(test)]
+mod tests;
 
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::nfa::contiguous::NFA;
@@ -254,22 +256,4 @@ fn priority(hit: &Finding) -> (bool, usize, std::cmp::Reverse<usize>, &str) {
 #[cfg(test)]
 thread_local! {
     static PEAK_RETAINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[test]
-fn retained_live_findings_follow_disjoint_runs() {
-    let filter = crate::Redactor::builder()
-        .value("pair", "gg")
-        .value("triple", "ggg")
-        .build()
-        .unwrap();
-    for unit in ["g", "%67"] {
-        for length in [16, 512] {
-            let block = unit.repeat(length);
-            let input = format!("{block}!{block}");
-            PEAK_RETAINED.set(0);
-            assert_eq!(filter.scan(&input).len(), 2);
-            assert_eq!(PEAK_RETAINED.get(), 2);
-        }
-    }
 }
