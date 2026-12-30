@@ -264,17 +264,22 @@ if [[ ${1:-} == worktree && ${2:-} == list && ! -e "$RACE_MARKER" ]] &&
         tracked) printf 'late edit\n' >"$RACE_WT/a" ;;
         ignored) printf 'private-fixture-content\n' >"$RACE_WT/local-only" ;;
         index) "$REAL_GIT" -C "$RACE_WT" add a ;;
+        index-flags)
+            "$REAL_GIT" -C "$RACE_WT" update-index --skip-worktree hidden || exit 1
+            printf 'private-fixture-content\n' >"$RACE_WT/hidden"
+            ;;
     esac
 fi
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$fixture/git-shim/git"
-for kind in tracked ignored index; do
+for kind in tracked ignored index index-flags; do
     repo="$fixture/race-$kind"
     wt="$fixture/race-$kind-wt"
     init_repo "$repo"
     printf 'local-only\n' >"$repo/.gitignore"
-    git -C "$repo" add .gitignore
+    printf 'base\n' >"$repo/hidden"
+    git -C "$repo" add .gitignore hidden
     git -C "$repo" commit -qm ignore
     git -C "$repo" worktree add -qb candidate "$wt"
     (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
@@ -292,6 +297,11 @@ for kind in tracked ignored index; do
         tracked) [[ $(cat "$wt/a") == 'late edit' ]] ;;
         ignored) [[ $(cat "$wt/local-only") == private-fixture-content ]]; assert_private "$fixture/race-$kind.log" ;;
         index) [[ $(git -C "$wt" show :a) == 'captured edit' ]] ;;
+        index-flags)
+            grep -Fq 'INDEX FLAGS:' "$fixture/race-$kind.log"
+            cmp -s "$wt/hidden" <(printf 'private-fixture-content\n')
+            assert_private "$fixture/race-$kind.log"
+            ;;
     esac
 done
 
@@ -902,6 +912,82 @@ for case_name in sub-file sub-untracked sub-commit sub-clean; do
         sub-commit) [[ $(git -C "$wt/dep" log -1 --format=%s) == "nested commit" ]] ;;
     esac
     git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+done
+
+# An otherwise recoverable outer edit must not allow removal when tracked
+# bytes are hidden by index flags in the worktree or a nested submodule.
+flag_reason='INDEX FLAGS: assume-unchanged or skip-worktree entries may hide tracked edits'
+sub_parent="$fixture/sub-parent"
+init_repo "$sub_parent"
+git -C "$sub_parent" -c protocol.file.allow=always submodule add -q "$sub_src" nested
+git -C "$sub_parent" commit -qm 'add nested submodule'
+printf 'private-fixture-content\000\377\n\n' >"$fixture/hidden-expected"
+printf 'visible edit\n' >"$fixture/visible-expected"
+for location in outer nested; do
+    for flag in assume-unchanged skip-worktree both; do
+        log="$fixture/flags-$location-$flag"
+        repo="$log-repo"
+        wt="$log-wt"
+        init_repo "$repo"
+        if [[ "$location" == nested ]]; then
+            git -C "$repo" -c protocol.file.allow=always submodule add -q "$sub_parent" dep
+            git -C "$repo" commit -qm 'add submodule'
+        fi
+        git -C "$repo" worktree add -qb candidate "$wt"
+        flagged_dir="$wt"
+        if [[ "$location" == nested ]]; then
+            git -C "$wt" -c protocol.file.allow=always submodule update --init --recursive -q
+            flagged_dir="$wt/dep/nested"
+        fi
+        (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+        branch_tip=$(git -C "$repo" rev-parse refs/heads/candidate)
+        cp "$fixture/visible-expected" "$wt/visible"
+        plan="$log-before.plan"
+        (cd "$repo" && "$script" --write-plan "$plan") >"$log-before-write.log" 2>&1
+        (cd "$repo" && "$script" --plan "$plan") >"$log-before-validate.log" 2>&1
+        grep -Fq "  $wt  [FRESH]" "$log-before-validate.log"
+
+        if [[ "$flag" != skip-worktree ]]; then
+            git -C "$flagged_dir" update-index --assume-unchanged a
+        fi
+        if [[ "$flag" != assume-unchanged ]]; then
+            git -C "$flagged_dir" update-index --skip-worktree a
+        fi
+        cp "$fixture/hidden-expected" "$flagged_dir/a"
+
+        rc=0
+        (cd "$repo" && "$script" --plan "$plan") >"$log-stale.log" 2>&1 || rc=$?
+        [[ "$rc" -ne 0 ]]
+        grep -F "  $wt  [STALE:" "$log-stale.log" | grep -Fq "$flag_reason"
+        rc=0
+        (cd "$repo" && "$script" --confirm --plan "$plan") >"$log-stale-confirm.log" 2>&1 || rc=$?
+        [[ "$rc" -ne 0 ]]
+        grep -F "keeping worktree: $wt" "$log-stale-confirm.log" | grep -Fq "$flag_reason"
+
+        assert_file_keep "$wt" "$flag_reason" "$log"
+        [[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+        [[ $(git -C "$repo" rev-parse refs/heads/candidate) == "$branch_tip" ]]
+        cmp -s "$flagged_dir/a" "$fixture/hidden-expected"
+        cmp -s "$wt/visible" "$fixture/visible-expected"
+        assert_private "$log"-*.log "$plan" "$log.plan"
+
+        # The same content is recoverable once ordinary tracked diffs see it.
+        if [[ "$location" == outer && "$flag" == both ]]; then
+            git -C "$wt" update-index --no-assume-unchanged a
+            git -C "$wt" update-index --no-skip-worktree a
+            control_plan="$log-control.plan"
+            (cd "$repo" && "$script" --write-plan "$control_plan") >/dev/null
+            (cd "$repo" && "$script" --confirm --plan "$control_plan") >"$log-control.log" 2>&1
+            [[ ! -e "$wt" ]]
+            assert_removed candidate
+            patch=$(sed -n 's/^Saved dirty worktree patch: \(.*\) (worktree: .*$/\1/p' "$log-control.log")
+            [[ -s "$patch" ]]
+            git -C "$repo" apply "$patch"
+            cmp -s "$repo/a" "$fixture/hidden-expected"
+            cmp -s "$repo/visible" "$fixture/visible-expected"
+            assert_private "$log-control.log" "$control_plan"
+        fi
+    done
 done
 
 # 12. Owned branch in use by a retained worktree's in-progress rebase (detached
