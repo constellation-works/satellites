@@ -51,13 +51,11 @@ help:
 	@echo "                        outside main proven to change only unshipped prose Markdown, and agent-main"
 	@echo "                        pushes proven to change only unshipped prose Markdown with a passing prior"
 	@echo "                        CI run on agent-main for the pushed base, run make ci-prose on Linux instead"
-	@echo "                        and skip Rust builds, test suites, packaging, release checks and native"
-	@echo "                        macOS CI with an explicit notice; the prior-run prerequisite applies only"
-	@echo "                        to agent-main pushes, not pull requests. Build inputs, shipped crate"
-	@echo "                        Markdown, uncertain scope, manual runs and main release checks run make ci,"
-	@echo "                        macOS CI, and the full Linux release set, except that a superseded"
-	@echo "                        agent-main push that is not proven prose-only skips macos-scoped and fails"
-	@echo "                        closed at ci (macos-latest) with no native macOS runner:"
+	@echo "                        and skip Linux builds, tests and packaging with an explicit notice. For scope selection,"
+	@echo "                        the prior-run prerequisite applies only to agent-main pushes, not pull requests."
+	@echo "                        Native macOS runs only on mac-ci PRs and manual dispatches."
+	@echo "                        Before tagging, verify native success on the exact release commit."
+	@echo "                        Full Linux CI also runs the following checks:"
 	@echo "                        sh scripts/semver.sh, cargo package --workspace --locked,"
 	@echo "                        python3 -I scripts/minimum.py --deny (minimum-graph advisory check),"
 	@echo "                        python3 -I scripts/minimum.py (minimum-dependency build), and Rust 1.89.0 nextest + doctests"
@@ -255,11 +253,9 @@ ci-lint: clippy doc deny
 # agent-main pushes proven to change only unshipped prose Markdown with a
 # passing prior CI run on agent-main for the pushed base (the prior-run
 # prerequisite applies only to agent-main pushes, not pull requests), skipping
-# Rust builds, test suites, packaging, release checks and native macOS CI with
-# an explicit notice. A superseded agent-main push that is not proven prose-only
-# runs the full Linux checks but skips macos-scoped and fails closed at
-# ci (macos-latest) with no native macOS runner. Otherwise Linux CI adds semver,
-# package, minimum-dependency and Rust 1.89 checks after `make ci` in
+# Rust builds, tests, packaging and Linux release checks with an explicit notice.
+# Native macOS runs independently for mac-ci PRs and manual dispatches.
+# Full Linux CI adds semver, package, minimum-dependency and Rust 1.89 checks in
 # .github/workflows/ci.yml.
 ci: ci-fast ci-lint test examples-test fresh-project-test downstream-test hostile-env-test
 

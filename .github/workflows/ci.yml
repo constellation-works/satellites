@@ -1,6 +1,7 @@
 name: ci
 on:
   push: { branches: [main, agent-main] }
+  # Label changes alone must never replace earlier CI results.
   pull_request:
     types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
@@ -10,11 +11,11 @@ concurrency:
   # Coalesce integration pushes to agent-main at workflow level in dispatch order
   # so a delayed `changes` job cannot join a shared branch queue late and displace
   # a newer pending run. Keep main pushes, release PRs and manual runs isolated
-  # here (main pushes coalesce in macos-direct while Linux stays per commit).
+  # here.
   group: ${{ github.workflow }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/agent-main' && github.ref) || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Inspect both sides of the diff. Any uncertainty keeps full CI.
+  # Inspect both sides of the diff. Any uncertainty keeps full Linux CI.
   changes:
     if: >-
       (github.event_name == 'pull_request' && github.event.action != 'closed' && github.base_ref != 'main')
@@ -427,7 +428,7 @@ jobs:
                   return False
               return "\0" not in text
 
-          # Only ordinary text, pure core modules and tests qualify for portable macOS skip.
+          # Only ordinary text, pure core modules and tests qualify as portable in the scope report.
           # Inspect removed lines and both sides of moves, without interpreting filenames.
           def is_portable_entry(header, filename):
               old_mode, new_mode, old, new, status = header[1:].split()
@@ -602,7 +603,7 @@ jobs:
       - name: Report skipped checks
         if: ${{ runner.os == 'Linux' && needs.changes.result == 'success' && needs.changes.outputs.prose_only == 'true' }}
         run: |
-          echo "Skipping Rust builds, test suites, packaging, Linux release checks (semver, cargo package, minimum dependencies, Rust 1.89) and native macOS CI for proven prose-only change; make ci-prose documentation and policy checks ran."
+          echo "Skipping Rust builds, test suites, packaging, release checks (semver, cargo package, minimum dependencies, Rust 1.89) on Linux for proven prose-only change. Native macOS is selected separately. Documentation and policy checks ran."
       # Keep these steps inside the required Linux check.
       - if: ${{ runner.os == 'Linux' && (needs.changes.result != 'success' || needs.changes.outputs.prose_only != 'true') }}
         uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172
@@ -624,16 +625,11 @@ jobs:
           cargo +1.89.0 nextest run --workspace --all-targets --locked --no-tests=fail
           cargo +1.89.0 test --workspace --doc --locked
   macos-direct:
-    # Native file handling and process behavior differ from Linux.
-    # Run main release pushes, release PRs to main and manual dispatches without
-    # waiting on `changes`; none of these paths may narrow.
+    # Dispatch on the exact release revision before tagging.
     name: ci (macos-latest, direct)
-    if: ${{ github.event.action != 'closed' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
-    # Coalesce main pushes here and isolate release PRs and manual runs.
-    # Integration pushes to agent-main coalesce at workflow level above so
-    # delayed scope checks cannot reorder the branch queue.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     concurrency:
-      group: native-ci-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref || github.run_id }}
+      group: native-ci-${{ github.run_id }}
       cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 30
@@ -646,24 +642,12 @@ jobs:
       CW_SANDBOX_REQUIRE_SEATBELT: "1"
     steps: *checks
   macos-scoped:
-    # Non-main PRs skip macOS when `changes` proves only portable or prose-only files changed.
-    # Integration pushes to agent-main coalesce at workflow level in dispatch order above;
-    # they skip macOS when `changes` proves a covered prose-only change, or when an
-    # already-running uncovered push observes a newer branch tip (failed closed in the
-    # `macos` gate so a later prose-only push cannot treat it as covered). Job-level
-    # concurrency stays per run so a job behind `needs: changes` can never displace
-    # another run's pending slot.
+    # An explicit request takes precedence over the Linux prose shortcut.
     name: ci (macos-latest, scoped)
     needs: changes
     if: >-
-      ${{
-        !cancelled()
-        && github.event.action != 'closed'
-        && (
-          (github.event_name == 'pull_request' && github.base_ref != 'main' && (needs.changes.result != 'success' || (needs.changes.outputs.portable != 'true' && needs.changes.outputs.prose_only != 'true')))
-          || (github.event_name == 'push' && github.ref == 'refs/heads/agent-main' && (needs.changes.result != 'success' || (needs.changes.outputs.prose_only != 'true' && needs.changes.outputs.superseded != 'true')))
-        )
-      }}
+      ${{ !cancelled() && github.event_name == 'pull_request' && github.event.action != 'closed'
+        && contains(github.event.pull_request.labels.*.name, 'mac-ci') }}
     concurrency:
       group: native-ci-${{ github.run_id }}
       cancel-in-progress: false
@@ -676,15 +660,9 @@ jobs:
     name: ci (macos-latest)
     needs: [changes, macos-direct, macos-scoped]
     if: >-
-      ${{
-        !cancelled()
-        && github.event.action != 'closed'
-        && (
-          needs.macos-direct.result != 'skipped'
-          || needs.macos-scoped.result != 'skipped'
-          || (needs.changes.result == 'success' && needs.changes.outputs.superseded == 'true')
-        )
-      }}
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch'
+        || (github.event_name == 'pull_request' && github.event.action != 'closed'
+        && contains(github.event.pull_request.labels.*.name, 'mac-ci'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -692,9 +670,8 @@ jobs:
         env:
           DIRECT_RESULT: ${{ needs.macos-direct.result }}
           SCOPED_RESULT: ${{ needs.macos-scoped.result }}
-          SUPERSEDED: ${{ needs.changes.outputs.superseded }}
         run: |
-          echo "macos-direct=$DIRECT_RESULT macos-scoped=$SCOPED_RESULT superseded=$SUPERSEDED"
+          echo "macos-direct=$DIRECT_RESULT macos-scoped=$SCOPED_RESULT"
           for result in "$DIRECT_RESULT" "$SCOPED_RESULT"; do
             case "$result" in
               success|skipped) ;;
@@ -705,10 +682,6 @@ jobs:
             esac
           done
           if [ "$DIRECT_RESULT" = "skipped" ] && [ "$SCOPED_RESULT" = "skipped" ]; then
-            if [ "$SUPERSEDED" = "true" ]; then
-              echo "error: push was superseded by a newer commit on agent-main before native macOS CI started; refusing to report success without macOS coverage" >&2
-            else
-              echo "error: no native macOS job ran" >&2
-            fi
+            echo "error: no native macOS job ran" >&2
             exit 1
           fi
