@@ -60,9 +60,11 @@ Modes:
   -h, --help              Show this help and exit.
 
 Never runs `git worktree prune`. Missing registrations are kept and reported.
-Staged or ignored files keep the worktree in preview and apply. File changes
-since planning make a removal stale. Stop writers to the worktrees during
-cleanup; the final check and removal cannot be atomic.
+Staged or ignored files keep the worktree in preview and apply. Uninitialized
+submodule paths must be absent or verifiably empty. Submodule path checks use
+Perl and keep the worktree if the check cannot run. File changes since planning
+make a removal stale. Stop writers to the worktrees during cleanup; the final
+check and removal cannot be atomic.
 Do not run with --confirm on a host where an Orbit drain is in progress.
 EOF
 }
@@ -334,12 +336,58 @@ is_protected_branch() {
 # by --no-ext-diff.
 patch_diff_opts=(--no-ext-diff --no-textconv --no-color --no-renames --full-index --src-prefix=a/ --dst-prefix=b/)
 
-# A worktree patch records a submodule only as a gitlink: uncommitted bytes
-# inside an initialized submodule, its new commits and its ignored files are not
-# in it, and force-removing the worktree deletes them (STD-03 R29, R30). Succeed
-# only when every initialized submodule below $1 (recursively) is clean, has no
-# ignored files, and sits at the commit the superproject records. Fail closed on
-# any read error. Never prints submodule paths' contents.
+# lstat distinguishes a missing component from an unreadable one. Walk the
+# gitlink path without following symlinks, then check every directory entry
+# (including dotfiles) when there is no checkout metadata.
+submodule_path_state() {
+    perl -MErrno=ENOENT -e '
+        my ($path, $relative) = @ARGV;
+        exit 1 if $relative eq "";
+        for my $component (split m{/}, $relative, -1) {
+            exit 1 if $component eq "" || $component eq "." || $component eq "..";
+            $path .= "/$component";
+            if (!lstat($path)) {
+                exit 1 unless $! == ENOENT;
+                print "absent";
+                exit 0;
+            }
+            if (-l _) {
+                print "symlink";
+                exit 0;
+            }
+            if (!-d _) {
+                print "not-directory";
+                exit 0;
+            }
+        }
+
+        if (lstat("$path/.git")) {
+            exit 1 unless -d _ || -f _;
+            print "initialized";
+            exit 0;
+        }
+        exit 1 unless $! == ENOENT;
+        opendir my $entries, $path or exit 1;
+        while (1) {
+            $! = 0;
+            my $entry = readdir $entries;
+            if (!defined $entry) {
+                exit 1 if $!;
+                last;
+            }
+            next if $entry eq "." || $entry eq "..";
+            print "nonempty";
+            exit 0;
+        }
+        closedir $entries or exit 1;
+        print "empty";
+    ' -- "$1" "$2"
+}
+
+# Worktree patches record gitlinks only (STD-03 R29, R30). An uninitialized
+# path must be absent or empty. An initialized checkout must be clean, have
+# no ignored files and match its pinned commit. Apply the same rules to nested
+# gitlinks, and report uncertain states without printing path contents.
 check_submodules_captured() {
     local dir=$1
     local rec="" mode="" rest="" sha="" rel_path="" sub=""
@@ -359,17 +407,29 @@ check_submodules_captured() {
     done <"$index_list"
     rm -f "$index_list"
 
-    local entry="" status_out="" head_oid=""
+    local entry="" path_state="" checkout_prefix="" status_out="" head_oid=""
     for entry in "${gitlinks[@]+"${gitlinks[@]}"}"; do
         sha=${entry%%$'\t'*}
         rel_path=${entry#*$'\t'}
         sub="$dir/$rel_path"
-        if [[ -L "$sub" ]]; then
-            worktree_keep_reason="SUBMODULE: submodule path is a symlink"
+        if ! path_state=$(submodule_path_state "$dir" "$rel_path"); then
+            worktree_keep_reason="UNREADABLE: cannot verify submodule path state"
             return 1
         fi
-        # An uninitialized submodule has no checkout of its own to lose.
-        [[ -e "$sub/.git" ]] || continue
+        case "$path_state" in
+            absent|empty) continue ;;
+            initialized) ;;
+            symlink) worktree_keep_reason="SUBMODULE: submodule path crosses a symlink"; return 1 ;;
+            not-directory) worktree_keep_reason="SUBMODULE: submodule path is not a directory"; return 1 ;;
+            nonempty) worktree_keep_reason="SUBMODULE: uninitialized submodule directory contains local entries"; return 1 ;;
+            *) worktree_keep_reason="UNREADABLE: cannot verify submodule path state"; return 1 ;;
+        esac
+        # Invalid checkout metadata can make Git discover the enclosing repo.
+        if ! checkout_prefix=$(git -C "$sub" rev-parse --show-prefix </dev/null && printf '\001') ||
+            [[ "$checkout_prefix" != $'\n\001' ]]; then
+            worktree_keep_reason="UNREADABLE: cannot verify submodule checkout root"
+            return 1
+        fi
         if ! status_out=$(GIT_OPTIONAL_LOCKS=0 git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
             worktree_keep_reason="UNREADABLE: failed to read submodule status"
             return 1
