@@ -1,6 +1,6 @@
 //! Retained live findings follow disjoint runs, however long each run is.
 
-use crate::scan::PEAK_RETAINED;
+use crate::scan::{peak_retained, reset_peak_retained};
 
 #[test]
 fn retained_live_findings_follow_disjoint_runs() {
@@ -13,9 +13,9 @@ fn retained_live_findings_follow_disjoint_runs() {
         for length in [16, 512] {
             let block = unit.repeat(length);
             let input = format!("{block}!{block}");
-            PEAK_RETAINED.set(0);
+            reset_peak_retained();
             assert_eq!(filter.scan(&input).len(), 2);
-            assert_eq!(PEAK_RETAINED.get(), 2);
+            assert_eq!(peak_retained(), 2);
         }
     }
 }
