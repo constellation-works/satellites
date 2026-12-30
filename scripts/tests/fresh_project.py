@@ -7,11 +7,14 @@ run the `cargo add` line of the crate's README, copy the examples in and check
 that they compile. The kit crates come from the packed archives and everything
 else from the registry, so a dependency the README leaves out, or a file the
 archive lacks, fails here and not at a reader's.
+If a Cargo command fails, skip the rest of that project and report the command
+and its exit status or signal, even if Cargo prints no diagnostics.
 """
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -23,7 +26,7 @@ VERSION = re.compile(r"-\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
 
 
 def cargo(project, *arguments, target=None):
-    """Run cargo in `project`; return its error output when it failed."""
+    """Run Cargo in `project`, raising CalledProcessError if it fails."""
     # A workspace setting of the caller's must not reach the reader's project.
     environment = {
         name: value
@@ -32,15 +35,14 @@ def cargo(project, *arguments, target=None):
     }
     if target:
         environment["CARGO_TARGET_DIR"] = str(target)
-    done = subprocess.run(
+    subprocess.run(
         ["cargo", *arguments],
         cwd=project,
         env=environment,
         capture_output=True,
         text=True,
-        check=False,
+        check=True,
     )
-    return done.stderr if done.returncode else None
 
 
 def main():
@@ -84,24 +86,28 @@ def main():
             (project / "examples").mkdir()
             for example in examples:
                 (project / "examples" / example.name).write_bytes(example.read_bytes())
-            wrong = None
-            for line in lines:
-                words = line.split()
-                # `cargo add` looks a name up in the registry, which does not
-                # have an unreleased version: a kit crate is added by its path.
-                kit = [word for word in words if word in packed]
-                rest = [word for word in words if word not in packed]
-                for word in kit:
-                    wrong = wrong or cargo(
-                        project, "add", "--quiet", "--path", str(packed[word])
-                    )
-                if rest:
-                    wrong = wrong or cargo(project, "add", "--quiet", *rest)
-            wrong = wrong or cargo(
-                project, "check", "--quiet", "--examples", target=scratch / "target"
-            )
-            if wrong:
-                problems.append(f"{name}: {wrong}")
+            try:
+                for line in lines:
+                    words = line.split()
+                    # `cargo add` looks a name up in the registry, which does not
+                    # have an unreleased version: a kit crate is added by its path.
+                    kit = [word for word in words if word in packed]
+                    rest = [word for word in words if word not in packed]
+                    for word in kit:
+                        cargo(project, "add", "--quiet", "--path", str(packed[word]))
+                    if rest:
+                        cargo(project, "add", "--quiet", *rest)
+                cargo(project, "check", "--quiet", "--examples", target=scratch / "target")
+            except subprocess.CalledProcessError as error:
+                if error.returncode < 0:
+                    status = f"signal {-error.returncode}"
+                else:
+                    status = f"exit status {error.returncode}"
+                problem = f"{name}: {shlex.join(error.cmd)} failed with {status}"
+                if error.stderr:
+                    problem += f"\n{error.stderr.rstrip()}"
+                problems.append(problem)
+                continue
             built += len(examples)
     if problems:
         sys.exit("\n".join(problems))
