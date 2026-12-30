@@ -155,7 +155,7 @@ fn version_left(path: &Path) -> Result<u32, String> {
         // play the journal back, the next write does.
         Err(Error::Sqlite { source, .. })
             if source.sqlite_error().is_some_and(|error| {
-                error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+                error.extended_code.get() == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
             }) =>
         {
             Ok(0)
