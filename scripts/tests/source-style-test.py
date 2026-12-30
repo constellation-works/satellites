@@ -295,6 +295,26 @@ class SingularNamesCheckerTest(unittest.TestCase):
         )
         self.assertIn("singular-names: 2 breach(es) of STD-12 (R1)", proc.stderr)
 
+    def test_unicode_and_multiline_modules_fail(self):
+        proc = self._run_names_sh(
+            {
+                "crates/demo/Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+                "crates/demo/src/lib.rs": (
+                    "mod book { mod cafés {} mod r#items {} }\n"
+                    "pub(crate) mod\n    helpers {}\n"
+                    "mod books {}\n"
+                    "mod\n    status {}\n"
+                ),
+            }
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        for line, name in ((1, "cafés"), (1, "items"), (2, "helpers"), (4, "books")):
+            with self.subTest(name=name):
+                self.assertIn(
+                    f"crates/demo/src/lib.rs:{line}: R1: module `{name}`", proc.stderr
+                )
+        self.assertIn("singular-names: 4 breach(es) of STD-12 (R1)", proc.stderr)
+
     def test_removed_style_mode_and_no_arg_exit_2(self):
         for args in ((), ("style",), ("unknown",)):
             with self.subTest(args=args):

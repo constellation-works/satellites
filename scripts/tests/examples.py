@@ -12,6 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from example_inventory import example_targets  # noqa: E402
+
 UMASKS = (0o022, 0o002)
 DEADLINE = 60
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,9 +87,11 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     built = Path(sys.argv[1])
-    found = {
-        (path.parts[-3], path.stem) for path in ROOT.glob("crates/*/examples/*.rs")
-    }
+    try:
+        inventory = example_targets(ROOT / "Cargo.toml")
+    except RuntimeError as error:
+        sys.exit(str(error))
+    found = {(crate, target["name"]) for crate, targets in inventory.items() for target in targets}
     problems = [
         f"{crate}: {name} is not named in {Path(__file__).name}"
         for crate, name in sorted(found - RUN.keys() - LEFT_OUT)

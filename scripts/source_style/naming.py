@@ -2,30 +2,13 @@
 
 import os
 import re
+from bisect import bisect_right
 
 from .lexer import lex
 
 
 ALLOWED_SINGULARS = {"macos", "process", "status"}
-MOD_HEAD = re.compile(r"^(pub(\([^)]*\))?\s+)?mod\s+(r#)?([A-Za-z_][A-Za-z0-9_]*)\s*([;{])")
-
-
-def strip_attributes(code):
-    """The code after any outer attributes that open the line."""
-    rest = code.lstrip()
-    while rest.startswith("#[") or rest.startswith("#!["):
-        level = 0
-        for at, char in enumerate(rest):
-            if char == "[":
-                level += 1
-            elif char == "]":
-                level -= 1
-                if level == 0:
-                    rest = rest[at + 1 :].lstrip()
-                    break
-        else:
-            return ""
-    return rest
+MOD_DECLARATION = re.compile(r"(?<![\w#])mod\s+(?:r#)?([^\s;{]+)\s*[;{]")
 
 
 def crate_root(path):
@@ -64,8 +47,10 @@ def check_names(paths, report):
             report(shown, 0, "R1", "name it in the singular")
         with open(path, encoding="utf-8") as handle:
             lines, _ = lex(handle.read())
-        for row, line in enumerate(lines):
-            head = strip_attributes(line.code_text)
-            declared = MOD_HEAD.match(head)
-            if declared and plural(declared.group(4)) and declared.group(4) != "tests":
-                report(path, row + 1, "R1", f"module `{declared.group(4)}`: name it in the singular")
+        code = "\n".join(line.code_text for line in lines)
+        starts = [line.start for line in lines]
+        for declared in MOD_DECLARATION.finditer(code):
+            name = declared.group(1)
+            if name.isidentifier() and plural(name) and name != "tests":
+                row = bisect_right(starts, declared.start())
+                report(path, row, "R1", f"module `{name}`: name it in the singular")

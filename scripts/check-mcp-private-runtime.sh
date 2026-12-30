@@ -13,7 +13,7 @@
 #      and the workspace's `-D warnings` refuses one in a public signature
 #      (`private_interfaces`), so nothing from wire/ reaches the public API.
 # Line comments are not searched, so documentation may name either crate.
-# No compile. Needs find, sort, cat, sed, tr and grep.
+# No compile. Needs find, sort and awk.
 
 set -u
 
@@ -27,14 +27,8 @@ fail() {
   status=1
 }
 
-# statements <text>: Rust source with line comments removed, whitespace
-# collapsed, and one statement (up to `;`, `{` or `}`) per line.
-statements() {
-  printf '%s\n' "$1" | sed 's://.*$::' | tr '\n\t' '  ' | tr -s ' ' | tr ';{}' '\n\n\n'
-}
-
-# A crate path through rmcp or tokio, or a `use` of either.
-named='(^|[^A-Za-z0-9_:])(::)?(rmcp|tokio)( ?::|[^A-Za-z0-9_]*$)'
+# A crate path through rmcp or tokio, or a bare or aliased import of either.
+named='(^|[^A-Za-z0-9_:])(::)?(rmcp|tokio)( ?::| as |[^A-Za-z0-9_]*$)'
 # `pub` not followed by `(`: visible outside the crate.
 public='(^|[^A-Za-z0-9_])pub( [^(]|$)'
 
@@ -51,24 +45,35 @@ files=$(find "$src" -name '*.rs' -print) ||
 sorted=$(printf '%s\n' "$files" | LC_ALL=C sort) && [ -n "$sorted" ] ||
   { printf 'mcp private runtime: cannot run: cannot sort the source list\n' >&2; exit 2; }
 
-# The loop runs in a subshell (it reads a pipe), so it hands its status out.
-printf '%s\n' "$sorted" | {
 while IFS= read -r file; do
   relative=${file#"$root"/}
-  source=$(cat -- "$file") || { fail "cannot read $relative"; continue; }
   case "$file" in
     "$src"/wire/*) pattern=$public; why='is public in wire/' ;;
     *) pattern=$named; why='names rmcp or tokio outside wire/' ;;
   esac
-  hits=$(statements "$source" | grep -E "$pattern" | sed 's/^ *//' | cut -c1-160)
+  hits=$(awk -v pattern="$pattern" '
+    { sub(/\/\/.*/, ""); source = source " " $0 }
+    END {
+      gsub(/[[:space:]]+/, " ", source)
+      count = split(source, statements, /[;{}]/)
+      for (part = 1; part <= count; ++part) {
+        statement = statements[part]
+        if (statement ~ pattern) {
+          sub(/^ */, "", statement)
+          print substr(statement, 1, 160)
+        }
+      }
+    }
+  ' "$file") ||
+    { printf 'mcp private runtime: cannot run: cannot read or scan %s\n' "$relative" >&2; exit 2; }
   [ -n "$hits" ] || continue
   printf '%s\n' "$hits" | while IFS= read -r statement; do
     printf 'mcp private runtime: FAIL: %s %s: %s\n' "$relative" "$why" "$statement" >&2
   done
   status=1
-done
+done <<EOF
+$sorted
+EOF
 [ "$status" -eq 0 ] || fail "keep rmcp and tokio inside crates/cw-mcp/src/wire/, and nothing there plain pub"
-exit "$status"
-} || status=1
 
 exit "$status"

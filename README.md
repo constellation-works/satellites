@@ -36,9 +36,14 @@ The kit as a whole is designed in [docs/design/cw-kit](docs/design/cw-kit/1_over
 
 ## Development
 
-`make ci-prose` runs the documentation and policy checks without Rust builds, test suites, or fixture compiles (`standards-check`, `architecture-map`, `readme-releases-test`, `advisor-gate-test`, `ci-scope-test`, `crate-keywords`, `crate-keywords-test`, `dependency-direction`, `mcp-private-runtime`, `source-style`).
+`make ci-prose` runs the documentation and policy checks without Rust builds, Rust test suites, or fixture compiles (`standards-check`, `architecture-map`, `readme-releases-test`, `advisor-gate-test`, `ci-scope-test`, `crate-keywords`, `crate-keywords-test`, `dependency-direction`, `mcp-private-runtime`, `architecture-checks-test`, `source-style`).
 `make ci-fast` is the pre-handoff gate (`ci-prose`, `minimum-test`, `fmt-check`). It does not build the workspace itself; `minimum-test` runs offline fixture compiles in temporary workspaces.
 `make ci` runs the full shared checks (`ci-fast`, clippy, rustdoc, cargo-deny, tests, doctests, `examples-test`, `fresh-project-test`, `downstream-test`, and the hostile-environment run).
+
+Both example checks use Cargo's target names. Examples must have unique names across the workspace
+because the runtime check uses a shared build directory. Keep target sources under each crate's
+`examples/` so the fresh-project check can copy them at their original paths, including
+`examples/<name>/main.rs`.
 
 [CI](.github/workflows/ci.yml) runs the full Linux suite and the release checks below.
 For a change proven to touch only unshipped prose Markdown outside `main`, Linux runs

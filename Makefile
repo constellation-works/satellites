@@ -1,4 +1,5 @@
 .PHONY: help build test examples-test fresh-project-test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style advisor-gate-test ci-scope-test minimum-test downstream downstream-test ci-prose ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
+.PHONY: architecture-checks-test
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
@@ -216,6 +217,9 @@ dependency-direction:
 mcp-private-runtime:
 	sh scripts/check-mcp-private-runtime.sh
 
+architecture-checks-test:
+	sh scripts/tests/architecture-checks.sh
+
 # STD-12: singular names (R1) and offline tests covering the shared layout
 # checker (run by standards-check via docs/standards/check.sh) and
 # check-singular-names.sh. No compile. The clippy lints (R14 one-letter names,
@@ -238,8 +242,8 @@ minimum-test:
 	python3 -I -B scripts/tests/minimum_test.py
 
 # Documentation and policy checks run on proven prose-only changes (STD-04 R32):
-# no Rust builds, test suites or fixture compiles.
-ci-prose: standards-check architecture-map readme-releases-test advisor-gate-test ci-scope-test crate-keywords crate-keywords-test dependency-direction mcp-private-runtime source-style
+# no Rust builds, Rust test suites or fixture compiles.
+ci-prose: standards-check architecture-map readme-releases-test advisor-gate-test ci-scope-test crate-keywords crate-keywords-test dependency-direction mcp-private-runtime architecture-checks-test source-style
 
 # Pre-handoff gate for agents: no workspace build; minimum-test runs offline
 # fixture compiles (cargo build --locked --workspace --tests in temp

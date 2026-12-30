@@ -7,6 +7,9 @@ run the `cargo add` line of the crate's README, copy the examples in and check
 that they compile. The kit crates come from the packed archives and everything
 else from the registry, so a dependency the README leaves out, or a file the
 archive lacks, fails here and not at a reader's.
+Use Cargo's target names and keep each source at its original path under
+examples/. Targets outside examples/ need a layout the reader check cannot
+recreate, so report them as errors.
 If a Cargo command fails, skip the rest of that project and report the command
 and its exit status or signal, even if Cargo prints no diagnostics.
 """
@@ -20,6 +23,9 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from example_inventory import example_targets  # noqa: E402
 
 ADD = re.compile(r"^cargo add (.+)$", re.MULTILINE)
 VERSION = re.compile(r"-\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
@@ -45,6 +51,30 @@ def cargo(project, *arguments, target=None):
     )
 
 
+def write_examples(crate, project, targets):
+    """Copy the target sources and declare them under their Cargo names."""
+    declarations = []
+    example_root = crate / "examples"
+    for target in targets:
+        source = Path(os.path.normpath(target["src_path"]))
+        relative = os.path.relpath(source, crate)
+        if not (
+            source.is_relative_to(example_root) and source.resolve().is_relative_to(example_root)
+        ):
+            raise RuntimeError(
+                f'example {target["name"]} has a source outside examples/: {relative}'
+            )
+        output = project / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(source.read_bytes())
+        declarations.append(
+            f'\n[[example]]\nname = {json.dumps(target["name"])}\n'
+            f'path = {json.dumps(relative)}\n'
+            f'crate-type = {json.dumps(target["crate_types"])}\n'
+        )
+    return "".join(declarations)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -56,20 +86,33 @@ def main():
     built = 0
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch).resolve()
+        packed_root = scratch / "packed"
         packed = {}
         for archive in archives:
             with tarfile.open(archive) as crate:
-                crate.extractall(scratch / "packed", filter="data")
+                crate.extractall(packed_root, filter="data")
             name = VERSION.sub("", archive.stem)
             if name in packed:
                 sys.exit(f"two versions of {name} in {sys.argv[1]}")
-            packed[name] = scratch / "packed" / archive.stem
+            packed[name] = packed_root / archive.stem
+        # Give Cargo a workspace for target discovery even if TMPDIR is
+        # itself inside another Cargo workspace.
+        members = json.dumps([path.name for path in packed.values()])
+        manifest = packed_root / "Cargo.toml"
+        manifest.write_text(f'[workspace]\nresolver = "3"\nmembers = {members}\n')
+        try:
+            inventory = example_targets(manifest)
+        except RuntimeError as error:
+            sys.exit(str(error))
         patch = "[patch.crates-io]\n" + "".join(
             f"{name} = {{ path = {json.dumps(str(path))} }}\n"
             for name, path in packed.items()
         )
         for name, crate in sorted(packed.items()):
-            examples = sorted((crate / "examples").glob("*.rs"))
+            if name not in inventory:
+                problems.append(f"{name}: Cargo metadata did not list the packed crate")
+                continue
+            examples = inventory[name]
             if not examples:
                 continue
             lines = ADD.findall((crate / "README.md").read_text(encoding="utf-8"))
@@ -79,13 +122,16 @@ def main():
             project = scratch / name
             (project / "src").mkdir(parents=True)
             (project / "src" / "main.rs").write_text("fn main() {}\n")
+            try:
+                declarations = write_examples(crate, project, examples)
+            except (OSError, RuntimeError) as error:
+                problems.append(f"{name}: {error}")
+                continue
             (project / "Cargo.toml").write_text(
-                '[package]\nname = "reader"\nversion = "0.1.0"\nedition = "2024"\n\n'
-                f"[dependencies]\n\n{patch}"
+                '[package]\nname = "reader"\nversion = "0.1.0"\nedition = "2024"\n'
+                "autoexamples = false\n"
+                f"{declarations}\n[workspace]\n\n[dependencies]\n\n{patch}"
             )
-            (project / "examples").mkdir()
-            for example in examples:
-                (project / "examples" / example.name).write_bytes(example.read_bytes())
             try:
                 for line in lines:
                     words = line.split()

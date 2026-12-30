@@ -14,7 +14,7 @@
 # seen for what it is. Every kind counts (normal, dev, build, any target), so
 # no edge hides in a test or a platform. A crate naming itself (a
 # dev-dependency that turns on its own test-support feature) is not an edge.
-# No compile. Needs cargo, jq, awk, sed and grep.
+# No compile. Needs cargo, jq, find, sort, awk, sed and grep.
 
 set -u
 
@@ -52,7 +52,7 @@ cw-base: std::fs std::env std::process
 # cw-app keeps the terminal stdin check and read in confirmation/. Its env
 # declarations capture display variables without deciding how to present them.
 #
-# This is a grep tripwire, not a parser: it finds the names in each
+# This is a text check, not a parser: it finds the names in each
 # statement with its line comments removed, so a name that follows a `//`
 # inside a string on the same line (a URL, say) is not seen. Review covers
 # that case.
@@ -80,6 +80,11 @@ fail() {
   status=1
 }
 
+cannot_run() {
+  printf 'dependency direction: cannot run: %s\n' "$1" >&2
+  exit 2
+}
+
 # row <table> <crate>: the text after "<crate>:" in <table>, or nothing.
 row() {
   printf '%s\n' "$1" | sed -n "s/^$2:[[:space:]]*//p"
@@ -100,69 +105,112 @@ graph=$(printf '%s\n' "$metadata" |
     | join("\t")] | join("\n")') ||
   { printf 'dependency direction: cannot run: cargo metadata gave no package list\n' >&2; exit 2; }
 
-# statements <file>: the Rust source with line comments removed, whitespace
-# collapsed, and one statement (up to `;`) per line.
-statements() {
-  sed 's://.*$::' "$1" | tr '\n\t' '  ' | tr -s ' ' | tr ';' '\n'
-}
-
 # A character that cannot continue an identifier.
 edge='([^A-Za-z0-9_]|$)'
 
+# Scan required src/ and, for terminal rules, any examples/. Keep each
+# producer's status separate from its output so a partial scan cannot pass.
+scan_sources() (
+  pattern=$1 group=$2 member=$3 home=$4
+  set -- "$dir/src"
+  [ -d "$1" ] || cannot_run "cannot list $1"
+  examples="$dir/examples"
+  if [ -n "$home" ]; then
+    if [ -e "$examples" ] || [ -L "$examples" ]; then
+      [ -d "$examples" ] || cannot_run "cannot list $examples"
+      set -- "$@" "$examples"
+    fi
+    set -- "$@" -path "$dir/src/$home" -prune -o
+  fi
+  files=$(find "$@" -name '*.rs' -print) ||
+    cannot_run "cannot list Rust sources for $crate"
+  sorted=$(printf '%s\n' "$files" | LC_ALL=C sort) ||
+    cannot_run "cannot sort Rust sources for $crate"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    SCAN_PATTERN="$pattern" SCAN_GROUP="$group" SCAN_MEMBER="$member" \
+      SCAN_FILE="${file#"$dir"/}" awk '
+      # A member starts just after the opening brace or a comma at depth one.
+      # Nested imports such as io::{self, fs} do not name std::fs.
+      function has_member(rest, depth, delimiter) {
+        depth = 1
+        while (depth) {
+          if (depth == 1 && rest ~ ENVIRON["SCAN_MEMBER"])
+            return 1
+          if (!match(rest, /[{},]/))
+            return 0
+          delimiter = substr(rest, RSTART, 1)
+          rest = substr(rest, RSTART + 1)
+          if (delimiter == "{") ++depth
+          if (delimiter == "}") --depth
+        }
+        return 0
+      }
+      function has_group(statement, group) {
+        if (!length(group)) return 0
+        while (match(statement, group)) {
+          statement = substr(statement, RSTART + RLENGTH)
+          if (has_member(statement)) return 1
+        }
+        return 0
+      }
+      { sub(/\/\/.*/, ""); source = source " " $0 }
+      END {
+        gsub(/[[:space:]]+/, " ", source)
+        count = split(source, statements, ";")
+        for (part = 1; part <= count; ++part) {
+          statement = statements[part]
+          if (statement ~ ENVIRON["SCAN_PATTERN"] ||
+              has_group(statement, ENVIRON["SCAN_GROUP"])) {
+            sub(/^ */, "", statement)
+            print "    " substr(ENVIRON["SCAN_FILE"] ": " statement, 1, 160)
+          }
+        }
+      }
+    ' "$file" || cannot_run "cannot read or scan $file"
+  done <<EOF
+$sorted
+EOF
+)
+
 [ -n "$graph" ] || printf 'dependency direction: no kit crates yet\n' >&2
-# The loop runs in a subshell (it reads a pipe), so it hands its status out.
-printf '%s\n' "$graph" | {
 while IFS=$tab read -r crate dir deps; do
   [ -n "$crate" ] || continue
   if ! printf '%s\n' "$ALLOWED" | grep -q "^$crate:"; then
     fail "$crate has no row in ALLOWED in scripts/check-dependency-direction.sh; add one"
     continue
   fi
-  allowed=$(row "$ALLOWED" "$crate")
+  allowed=$(row "$ALLOWED" "$crate") || cannot_run "cannot read ALLOWED"
   for dep in $deps; do
     case " $allowed " in
       *" $dep "*) ;;
       *) fail "$crate depends on $dep; its row allows: ${allowed:-no kit crate}" ;;
     esac
   done
-  for module in $(row "$FORBIDDEN" "$crate"); do
+  modules=$(row "$FORBIDDEN" "$crate") || cannot_run "cannot read FORBIDDEN"
+  for module in $modules; do
     parent=${module%%::*}
     leaf=${module##*::}
     # A path through the module, or a grouped `use` that lists it.
     direct="(^|[^A-Za-z0-9_:])(::)?$parent ?:: ?$leaf$edge"
-    grouped="(^|[^A-Za-z0-9_:])(::)?$parent ?:: ?\{.*[{,] ?$leaf$edge"
-    # One line per offending statement, "<file>: <statement>"; a file name
-    # may hold spaces, so it is read whole from each line of `find`.
-    hits=$(find "$dir/src" -name '*.rs' -print 2>/dev/null | LC_ALL=C sort |
-      while IFS= read -r file; do
-        statements "$file" | grep -E "$direct|$grouped" | sed 's/^ *//' |
-          while IFS= read -r statement; do
-            printf '%s: %s\n' "${file#"$dir"/}" "$statement"
-          done
-      done)
+    grouped="(^|[^A-Za-z0-9_:])(::)?$parent ?:: ?[{]"
+    hits=$(scan_sources "$direct" "$grouped" "^ ?$leaf$edge" '') || exit 2
     [ -n "$hits" ] || continue
     fail "$crate names $module, which its row forbids:"
-    # A statement can be long; its start is enough to find it.
-    printf '%s\n' "$hits" | cut -c1-160 | sed 's/^/    /' >&2
+    printf '%s\n' "$hits" >&2
   done
-  home=$(row "$TERMINAL" "$crate")
+  home=$(row "$TERMINAL" "$crate") || cannot_run "cannot read TERMINAL"
   [ -n "$home" ] || continue
   probe_pattern=$terminal_state
   if [ "$crate" = cw-app ]; then
     probe_pattern=$terminal_input
   fi
-  hits=$(find "$dir/src" "$dir/examples" -path "$dir/src/$home" -prune -o -name '*.rs' -print 2>/dev/null | LC_ALL=C sort |
-    while IFS= read -r file; do
-      statements "$file" | grep -E "$probe_pattern" | sed 's/^ *//' |
-        while IFS= read -r statement; do
-          printf '%s: %s\n' "${file#"$dir"/}" "$statement"
-        done
-    done)
+  hits=$(scan_sources "$probe_pattern" '' '' "$home") || exit 2
   [ -n "$hits" ] || continue
   fail "$crate asks about terminal state outside src/$home/:"
-  printf '%s\n' "$hits" | cut -c1-160 | sed 's/^/    /' >&2
-done
-exit "$status"
-} || status=1
+  printf '%s\n' "$hits" >&2
+done <<EOF
+$graph
+EOF
 
 exit "$status"
