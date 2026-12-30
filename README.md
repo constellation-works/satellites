@@ -47,7 +47,12 @@ For a change proven to touch only unshipped prose Markdown outside `main`, Linux
 Build inputs, shipped files, mixed changes, uncertain scope and manual runs keep full
 Linux checks. A newer integration push replaces a pending push in dispatch order.
 
-Native macOS CI runs on pull requests labeled `mac-ci` and on manual dispatch.
+The only required CI check for `agent-main` is `ci (ubuntu-latest)`. We reserve scarce
+macOS runners for explicit requests and release verification. Native macOS CI
+runs on pull requests labeled `mac-ci` and on manual dispatch. Otherwise GitHub
+reports the macOS jobs as skipped, even when uncertain scope or missing base
+coverage triggers the full Linux suite.
+
 Apply the label to the version PR before the final push. PRs touching `cw-sandbox`,
 `cw-supervise` or `cw-fs` must carry `mac-ci` from the start. Use it for other
 Mac-specific changes as needed. A label change alone starts no job. Push or
