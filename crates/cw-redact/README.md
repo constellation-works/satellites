@@ -19,7 +19,8 @@ ends is masked to the end, including an unfinished escape.
 The maximum live-value length counts a single complete match, including
 base64 symbols shared with neighboring bytes. A fully percent-encoded
 value takes three times its byte length. Overlapping matches can form a
-longer span.
+longer span. A one-shot scan combines overlapping live values as it reads,
+keeping one winning label per disjoint run. Adjacent matches stay separate.
 
 The matcher checks the exact original value and a single percent-decoded
 reading. Hex digits can use either case, including escapes for unreserved

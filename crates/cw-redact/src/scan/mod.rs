@@ -1,6 +1,7 @@
 //! Original byte offsets, including all overlapping live-value matches.
 
 mod percent;
+mod run;
 
 use aho_corasick::automaton::{Automaton, StateID};
 use aho_corasick::nfa::contiguous::NFA;
@@ -14,6 +15,7 @@ use crate::value::{Edges, Values};
 use percent::Percent;
 
 pub(crate) use percent::{PercentState, Token};
+pub(crate) use run::Run;
 
 /// One contiguous union of overlapping matches in the original UTF-8 input.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,12 +177,7 @@ impl Matcher {
                 let token = Token::at(bytes, offset);
                 next = token.end;
                 lane.step(self, state, bytes, token, |span, name| {
-                    found.push(Finding {
-                        span,
-                        id: name.to_owned(),
-                        label: name.to_owned(),
-                        live: true,
-                    });
+                    Run::insert(&mut found, span, name);
                 });
             }
             #[cfg(test)]
@@ -195,17 +192,23 @@ impl Matcher {
                 let end = offset + 1;
                 for (&edges, name) in &roles.live {
                     if let Some(span) = edges.span(bytes, end - length..end) {
-                        found.push(Finding {
-                            span,
-                            id: name.clone(),
-                            label: name.clone(),
-                            live: true,
-                        });
+                        Run::insert(&mut found, span, name);
                     }
                 }
             }
+            #[cfg(test)]
+            PEAK_RETAINED.set(PEAK_RETAINED.get().max(found.len()));
         }
-        (merge(found), active)
+        let live = found
+            .into_iter()
+            .map(|run| Finding {
+                span: run.span,
+                id: run.name.to_owned(),
+                label: run.name.to_owned(),
+                live: true,
+            })
+            .collect();
+        (live, active)
     }
 
     fn matches(&self, state: StateID) -> impl Iterator<Item = (usize, &Roles)> {
@@ -246,4 +249,27 @@ fn priority(hit: &Finding) -> (bool, usize, std::cmp::Reverse<usize>, &str) {
         std::cmp::Reverse(hit.span.len()),
         &hit.id,
     )
+}
+
+#[cfg(test)]
+thread_local! {
+    static PEAK_RETAINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn retained_live_findings_follow_disjoint_runs() {
+    let filter = crate::Redactor::builder()
+        .value("pair", "gg")
+        .value("triple", "ggg")
+        .build()
+        .unwrap();
+    for unit in ["g", "%67"] {
+        for length in [16, 512] {
+            let block = unit.repeat(length);
+            let input = format!("{block}!{block}");
+            PEAK_RETAINED.set(0);
+            assert_eq!(filter.scan(&input).len(), 2);
+            assert_eq!(PEAK_RETAINED.get(), 2);
+        }
+    }
 }

@@ -35,6 +35,30 @@ fn aliases_and_transitive_overlaps_are_order_independent() {
 }
 
 #[test]
+fn decoded_and_raw_matches_keep_the_furthest_end_and_original_winner() {
+    let filter = Redactor::builder()
+        .value("decoded", "abc")
+        .value("earlier_end", "ab%")
+        .value("bridge", "63de")
+        .value("tail", "def")
+        .value("adjacent", "XY")
+        .build()
+        .unwrap();
+    let input = "éab%63defXY!";
+    let hits = filter.scan(input);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].span, 2..10);
+    assert_eq!(hits[0].id, "decoded");
+    assert_eq!(hits[1].span, 10..12);
+    assert_eq!(hits[1].id, "adjacent");
+    assert_eq!(
+        filter.text(input),
+        "é[REDACTED:decoded][REDACTED:adjacent]!"
+    );
+    assert_eq!(filter.scan("ab%63")[0].span, 0..5);
+}
+
+#[test]
 fn dense_overlap_is_one_union_but_adjacent_matches_stay_separate() {
     let filter = Redactor::builder()
         .value("short", "aa")
