@@ -98,6 +98,8 @@ cw_mcp::serve_stdio(ServerInfo::new("notes", "0.1.0", "notes_internal"), runtime
   line's first 8 KiB, and otherwise not at all. A line nested deeper than the SDK's JSON
   parser reads (128 levels) is ignored like one that is not complete JSON, even if it has an
   id.
+- **Malformed standard notifications** in valid JSON, with a recognizable method and no id,
+  are ignored without a reply. A client can continue sending requests on the same connection.
 - **Framing is the protocol SDK's** (`rmcp`), including where it departs from JSON-RPC 2.0:
   a line that is not complete JSON is ignored rather than answered with `-32700`, and valid
   JSON whose shape the SDK rejects as a JSON-RPC message (neither a request, a
