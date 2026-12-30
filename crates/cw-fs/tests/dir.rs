@@ -254,6 +254,20 @@ mod no_follow {
 
     #[test]
     fn restrictive_umasks_restore_owner_access_or_report_the_unopened_directory() -> TestResult {
+        // Check in the parent: the subprocess deliberately clears its environment,
+        // including CI, before exercising the umask cases.
+        #[cfg(target_os = "macos")]
+        if rustix::process::geteuid().is_root() {
+            let reason = concat!(
+                "restrictive_umasks refusal cases require a non-root user ",
+                "to exercise permission-denied opens"
+            );
+            if std::env::var_os("CI").is_some() {
+                return Err(reason.into());
+            }
+            use std::io::Write as _;
+            writeln!(std::io::stderr().lock(), "skipped: {reason}")?;
+        }
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         for mask in ["000", "477", "177", "377", "577", "777"] {

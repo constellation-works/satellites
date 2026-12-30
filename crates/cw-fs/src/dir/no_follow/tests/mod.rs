@@ -51,6 +51,15 @@ fn a_replacement_link_never_receives_the_new_directory_mode() -> TestResult {
 fn an_unopenable_replacement_keeps_its_mode_on_creation_and_retry() -> TestResult {
     // Root can open either mode, so there is no denied open to exercise.
     if rustix::process::geteuid().is_root() {
+        let reason = concat!(
+            "an_unopenable_replacement_keeps_its_mode_on_creation_and_retry requires ",
+            "a non-root user to exercise permission-denied opens"
+        );
+        if std::env::var_os("CI").is_some() {
+            return Err(reason.into());
+        }
+        use std::io::Write as _;
+        writeln!(std::io::stderr().lock(), "skipped: {reason}")?;
         return Ok(());
     }
     for mode in [0o200, 0] {
