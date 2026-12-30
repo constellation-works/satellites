@@ -67,9 +67,10 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
         // Closed, with escapes.
         r"((?:\\[^\r\n]|[^'\\\r\n])+)'",
         // Cut off after an escaped quote that the value continues past.
-        // This must precede the next branch, which would end at that quote.
+        // Check only the next character for a separator. A pipe or
+        // redirection here lets the literal-backslash branch close the value.
         r"|((?:\\[^'\r\n]|[^'\\\r\n])*\\'",
-        r#"(?:\\[^\r\n]|[^\s"'\\,;)}\]&]|\\$)(?:\\[^\r\n]|[^'\\\r\n])*(?:\\$)?)$"#,
+        r#"(?:\\[^\r\n]|[^\s"'\\,;)}\]&|<>]|\\$)(?:\\[^\r\n]|[^'\\\r\n])*(?:\\$)?)$"#,
         // Closed after a literal backslash.
         r"|([^'\r\n]*\\)'",
         // Cut off.

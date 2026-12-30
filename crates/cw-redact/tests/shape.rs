@@ -270,6 +270,7 @@ fn quoted_assignments_keep_delimiters_and_escaped_quotes() {
             (r#"demo"inner"#, '\''),
             (r#"demo\"inner"#, '"'),
             (r"demo\'inner", '\''),
+            (r"demo\'|inner", '\''),
             (r"demo\\", '"'),
             (r"demo\", '\''),
         ] {
@@ -297,6 +298,7 @@ fn quoted_assignments_cut_off_by_the_end_of_input_are_masked() {
                 r"demo\\".to_owned(),
                 format!(r"demo\{quote}inner"),
                 format!(r"demo\{quote}inner\"),
+                format!(r"demo\{quote}inner|more\"),
                 format!(r"demo\{quote}\"),
                 r"\".to_owned(),
             ] {
@@ -329,7 +331,19 @@ fn complete_quoted_assignments_leave_the_following_text() {
         assert_eq!(filter.text(&empty), empty);
     }
     // A single-quoted value may end in a literal backslash.
-    for tail in ["", " after", r" after it\'s", ", next=ok", "} after"] {
+    for tail in [
+        "",
+        " after",
+        r" after it\'s",
+        ", next=ok",
+        "} after",
+        "| next",
+        "||fallback",
+        "&& next",
+        "; next",
+        ">output",
+        "<input",
+    ] {
         let input = format!(r"api_key='demo\'{tail}");
         let expected = format!("api_key='[REDACTED:single-quoted]'{tail}");
         assert_eq!(filter.text(&input), expected, "{input}");
