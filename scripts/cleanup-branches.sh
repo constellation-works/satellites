@@ -60,6 +60,9 @@ Modes:
   --owner <label>         Owner label for --claim-* (default: cleanup-branches).
   -h, --help              Show this help and exit.
 
+Uninitialized submodule paths must be absent or verifiably empty.
+Cleanup keeps the worktree if Perl cannot verify a submodule path.
+
 Never runs `git worktree prune`. Missing registrations are kept and reported.
 Staged or ignored files keep the worktree in preview and apply. So do
 assume-unchanged or skip-worktree entries in its index or an initialized
@@ -332,6 +335,54 @@ is_protected_branch() {
     [[ "$b" == "main" || "$b" == "agent-main" ]]
 }
 
+# lstat distinguishes a missing component from an unreadable one. Walk the
+# gitlink path without following symlinks, then check every directory entry
+# (including dotfiles) when there is no checkout metadata.
+submodule_path_state() {
+    perl -MErrno=ENOENT -e '
+        my ($path, $relative) = @ARGV;
+        exit 1 if $relative eq "";
+        for my $component (split m{/}, $relative, -1) {
+            exit 1 if $component eq "" || $component eq "." || $component eq "..";
+            $path .= "/$component";
+            if (!lstat($path)) {
+                exit 1 unless $! == ENOENT;
+                print "absent";
+                exit 0;
+            }
+            if (-l _) {
+                print "symlink";
+                exit 0;
+            }
+            if (!-d _) {
+                print "not-directory";
+                exit 0;
+            }
+        }
+
+        if (lstat("$path/.git")) {
+            exit 1 unless -d _ || -f _;
+            print "initialized";
+            exit 0;
+        }
+        exit 1 unless $! == ENOENT;
+        opendir my $entries, $path or exit 1;
+        while (1) {
+            $! = 0;
+            my $entry = readdir $entries;
+            if (!defined $entry) {
+                exit 1 if $!;
+                last;
+            }
+            next if $entry eq "." || $entry eq "..";
+            print "nonempty";
+            exit 0;
+        }
+        closedir $entries or exit 1;
+        print "empty";
+    ' -- "$1" "$2"
+}
+
 # Patches must not depend on user Git config (diff.external, textconv drivers,
 # color.diff, diff.noprefix, diff.mnemonicPrefix). GIT_EXTERNAL_DIFF is covered
 # by --no-ext-diff.
@@ -370,17 +421,29 @@ check_submodules_captured() {
     done <"$index_list"
     rm -f "$index_list"
 
-    local entry="" status_out="" head_oid=""
+    local entry="" path_state="" checkout_prefix="" status_out="" head_oid=""
     for entry in "${gitlinks[@]+"${gitlinks[@]}"}"; do
         sha=${entry%%$'\t'*}
         rel_path=${entry#*$'\t'}
         sub="$dir/$rel_path"
-        if [[ -L "$sub" ]]; then
-            worktree_keep_reason="SUBMODULE: submodule path is a symlink"
+        if ! path_state=$(submodule_path_state "$dir" "$rel_path"); then
+            worktree_keep_reason="UNREADABLE: cannot verify submodule path state"
             return 1
         fi
-        # An uninitialized submodule has no checkout of its own to lose.
-        [[ -e "$sub/.git" ]] || continue
+        case "$path_state" in
+            absent|empty) continue ;;
+            initialized) ;;
+            symlink) worktree_keep_reason="SUBMODULE: submodule path crosses a symlink"; return 1 ;;
+            not-directory) worktree_keep_reason="SUBMODULE: submodule path is not a directory"; return 1 ;;
+            nonempty) worktree_keep_reason="SUBMODULE: uninitialized submodule directory contains local entries"; return 1 ;;
+            *) worktree_keep_reason="UNREADABLE: cannot verify submodule path state"; return 1 ;;
+        esac
+        # Invalid checkout metadata can make Git discover the enclosing repo.
+        if ! checkout_prefix=$(git -C "$sub" rev-parse --show-prefix </dev/null && printf '\001') ||
+            [[ "$checkout_prefix" != $'\n\001' ]]; then
+            worktree_keep_reason="UNREADABLE: cannot verify submodule checkout root"
+            return 1
+        fi
         if ! status_out=$(GIT_OPTIONAL_LOCKS=0 git -C "$sub" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=none </dev/null 2>/dev/null && printf '\001'); then
             worktree_keep_reason="UNREADABLE: failed to read submodule status"
             return 1
