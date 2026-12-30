@@ -5,9 +5,9 @@ Usage: downstream.py [--target-dir <dir>] <checkout> [<command> ...]
 Shows before a release what a change here breaks in a program that uses the
 crates. The program's last commit is cloned into a temporary directory, its
 pins on the crates are moved to the versions in this checkout, and <command>
-runs there (default: `cargo test --workspace --all-targets`). The checkout
-itself is only read: uncommitted work in it is not tested, and nothing in it
-changes.
+runs there (default: `cargo test --workspace --all-targets`) after Cargo
+resolves the intended local crates. The checkout is only read, and the
+test uses the committed files.
 
 Exits with the command's status, or 2 when the program could not be prepared.
 """
@@ -18,10 +18,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = ["cargo", "test", "--workspace", "--all-targets"]
+DEPENDENCY_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
+DECLARATION = re.compile(r"""^[ \t]*(?P<key>[\w-]+|"[\w-]+"|'[\w-]+')[ \t]*=""")
+QUOTED_VALUE = re.compile(r'"(?:[^"\\\r\n]|\\.)*"' r"|'[^'\r\n]*'")
 
 
 class PrepareError(Exception):
@@ -52,29 +56,79 @@ def local_crates():
     }
 
 
+def dependency_tables(manifest):
+    """Yield Cargo dependency tables in package, target and workspace scopes."""
+    targets = manifest.get("target")
+    scopes = [manifest]
+    if isinstance(targets, dict):
+        scopes.extend(targets.values())
+    for scope in scopes:
+        if not isinstance(scope, dict):
+            continue
+        for kind in DEPENDENCY_KINDS:
+            table = scope.get(kind)
+            if isinstance(table, dict):
+                yield table
+    workspace = manifest.get("workspace")
+    if isinstance(workspace, dict) and isinstance(workspace.get("dependencies"), dict):
+        yield workspace["dependencies"]
+
+
 def move_pins(text, crates):
-    """Set each requirement on a local crate to its local version.
+    """Rewrite single-line short and inline requirements on crates.io crates."""
+    # Keep floats comparable across parses, including TOML's NaN values.
+    def parse(content):
+        return tomllib.loads(content, parse_float=lambda value: (value,))
 
-    Returns the new manifest text and the (name, old, new) of each one. Only a
-    requirement written on one line is known: `name = "<req>"`, or a table
-    with `version = "<req>"`.
-    """
+    manifest = parse(text)
+    tables = list(dependency_tables(manifest))
+    lines = text.splitlines(keepends=True)
     moved = []
+    for index, line in enumerate(lines):
+        declaration = DECLARATION.match(line)
+        if declaration is None:
+            continue
+        key = declaration["key"].strip("\"'")
+        for table in tables:
+            spec = table.get(key)
+            if isinstance(spec, str):
+                name, old, parent, field = key, spec, table, key
+            elif isinstance(spec, dict) and not {
+                "path", "git", "registry", "registry-index", "workspace"
+            }.intersection(spec):
+                name = spec.get("package", key)
+                old, parent, field = spec.get("version"), spec, "version"
+            else:
+                continue
+            if not isinstance(name, str) or name not in crates or not isinstance(old, str):
+                continue
+            version = crates[name][0]
+            new = f"={version}"
+            if old == new:
+                continue
 
-    def replace(match):
-        name = match["name"]
-        if name not in crates:
-            return match[0]
-        version = crates[name][0]
-        moved.append((name, match["req"], version))
-        return f"{match['head']}={version}{match['tail']}"
-
-    pattern = re.compile(
-        r'^(?P<head>(?P<name>[A-Za-z0-9_-]+)\s*=\s*(?:\{.*?\bversion\s*=\s*)?")'
-        r'(?P<req>[^"\n]*)(?P<tail>")',
-        re.MULTILINE,
-    )
-    return pattern.sub(replace, text), moved
+            # A matching string can be in a feature, metadata or multiline
+            # value. Accept the edit only if TOML confirms the expected change.
+            for quoted in QUOTED_VALUE.finditer(line, declaration.end()):
+                literal = quoted[0][1:-1]
+                if literal != old and "\\" not in literal:
+                    continue
+                start, end = quoted.span()
+                lines[index] = line[:start + 1] + new + line[end - 1:]
+                parent[field] = new
+                try:
+                    matches = parse("".join(lines)) == manifest
+                except tomllib.TOMLDecodeError:
+                    matches = False
+                if matches:
+                    moved.append((name, old, version))
+                    break
+                lines[index] = line
+                parent[field] = old
+            else:
+                continue
+            break
+    return "".join(lines), moved
 
 
 def patch(scratch, crates):
@@ -96,9 +150,46 @@ def patch(scratch, crates):
 
 
 def resolve(clone):
-    """Bring the program's lock file up to date; return its packages."""
+    """Bring the program's lock file up to date; return the resolved graph."""
     text = output(["cargo", "metadata", "--format-version", "1"], clone)
-    return json.loads(text)["packages"]
+    return json.loads(text)
+
+
+def local_dependencies(graph, crates):
+    """Require every matching package to come from its intended crate directory."""
+    dependencies = {
+        dependency
+        for node in graph["resolve"]["nodes"]
+        for dependency in node["dependencies"]
+    }
+    used = set()
+    mismatches = []
+    for package in graph["packages"]:
+        name = package["name"]
+        if name not in crates:
+            continue
+        version, directory = crates[name]
+        manifest = Path(package["manifest_path"])
+        # Cargo loads sources relative to the package directory, even when
+        # its Cargo.toml is a symlink to a manifest in another directory.
+        actual = manifest.parent.resolve() / manifest.name
+        expected = directory.resolve() / "Cargo.toml"
+        source = package["source"]
+        if source is not None or actual != expected or package["version"] != version:
+            mismatches.append(
+                f"{name} {package['version']} from {source or actual}; "
+                f"expected {version} at {expected}"
+            )
+        elif package["id"] in dependencies:
+            used.add(name)
+    if mismatches:
+        raise PrepareError(
+            "resolved packages do not match this checkout:\n"
+            + "\n".join(sorted(mismatches))
+        )
+    if not used:
+        raise PrepareError("the resolved graph contains no dependency from this checkout")
+    return used
 
 
 def prepare(checkout, scratch, crates):
@@ -112,27 +203,30 @@ def prepare(checkout, scratch, crates):
         if not manifest:
             continue
         path = clone / manifest
-        text, found = move_pins(path.read_text(encoding="utf-8"), crates)
-        path.write_text(text, encoding="utf-8")
+        # Write only regular manifests in the clone.
+        if path.is_symlink():
+            continue
+        try:
+            original = path.read_bytes().decode("utf-8")
+            text, found = move_pins(original, crates)
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+            # Tracked fixtures can contain invalid TOML. Cargo diagnoses invalid
+            # manifests that participate in the downstream graph.
+            continue
+        except OSError as error:
+            raise PrepareError(f"{manifest}: {error}") from error
+        if text != original:
+            try:
+                path.write_text(text, encoding="utf-8", newline="")
+            except OSError as error:
+                raise PrepareError(f"{manifest}: {error}") from error
         moved.update({name: (old, new) for name, old, new in found})
-    if not moved:
-        raise PrepareError(f"{checkout} names none of these crates in a Cargo.toml")
     patch(scratch, crates)
-    packages = resolve(clone)
-    fetched = sorted(
-        package["name"]
-        for package in packages
-        if package["name"] in crates and package["source"] is not None
-    )
-    if fetched:
-        raise PrepareError(
-            f"still taken from the registry: {', '.join(fetched)}. The program, or a "
-            "crate it uses, asks for a version this checkout does not have"
-        )
+    used = local_dependencies(resolve(clone), crates)
     # Cargo warns of each patch it does not use, on every later call.
-    used = {package["name"] for package in packages}
-    patch(scratch, {name: crates[name] for name in crates.keys() & used})
-    resolve(clone)
+    if used != crates.keys():
+        patch(scratch, {name: crates[name] for name in used})
+        local_dependencies(resolve(clone), crates)
     for name, (old, new) in sorted(moved.items()):
         print(f"{name}: {old} -> {new}", flush=True)
     return clone
