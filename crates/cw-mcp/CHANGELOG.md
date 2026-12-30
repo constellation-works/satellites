@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require `rmcp` 3.17.1 or later: malformed standard notifications receive no reply.
+
 - `ToolFailure::from` renders the error payload immediately, before audit settlement.
 
 ## 0.3.0

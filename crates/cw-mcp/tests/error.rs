@@ -133,3 +133,39 @@ fn a_panicking_tool_gives_an_error_result_and_the_server_answers_the_next_reques
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     harness.close().unwrap().unwrap();
 }
+
+#[test]
+fn malformed_notification_is_not_answered_and_request_errors_do_not_end_the_session() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut harness, calls, _) = fixture::started(root.path(), "errors-client");
+
+    // The SDK rejects this standard notification's parameters. Notifications
+    // have no id and must not produce an error reply.
+    harness
+        .send(
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": {"invalid": true}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+    let error = harness
+        .request(&fixture::call(2, "missing", json!({})))
+        .unwrap();
+    assert_eq!(error["id"], 2, "{error}");
+    assert_eq!(error["error"]["code"], -32602, "{error}");
+
+    let reply = harness
+        .request(&fixture::call(3, "echo", json!({"text": "recovered"})))
+        .unwrap();
+    assert_eq!(reply["id"], 3, "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["text"], "recovered",
+        "{reply}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    harness.close().unwrap().unwrap();
+}
