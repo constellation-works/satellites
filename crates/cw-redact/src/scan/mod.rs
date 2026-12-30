@@ -257,3 +257,13 @@ fn priority(hit: &Finding) -> (bool, usize, std::cmp::Reverse<usize>, &str) {
 thread_local! {
     static PEAK_RETAINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(test)]
+pub(super) fn reset_peak_retained() {
+    PEAK_RETAINED.set(0);
+}
+
+#[cfg(test)]
+pub(super) fn peak_retained() -> usize {
+    PEAK_RETAINED.get()
+}
