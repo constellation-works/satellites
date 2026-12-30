@@ -328,6 +328,40 @@ for conversion in filter eol; do
     cmp "$log-expected" "$repo/a"
 done
 
+# Index flags can hide an executable-bit edit from the patch too. Verify that
+# stale saved plans and both confirmation paths keep the worktree and branch.
+repo="$fixture/mode-flag"
+wt="$fixture/mode-flag-wt"
+init_repo "$repo" main
+git -C "$repo" worktree add -qb candidate "$wt"
+(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+plan="$fixture/mode-flag.plan"
+(cd "$repo" && "$script" --write-plan "$plan" && "$script" --plan "$plan") >"$fixture/mode-flag-plan.log" 2>&1
+grep -Fq "  $wt  [FRESH]" "$fixture/mode-flag-plan.log"
+head_before=$(git -C "$wt" rev-parse HEAD)
+git -C "$wt" update-index --assume-unchanged a
+chmod u+x "$wt/a"
+touch "$fixture/mode-flag-empty.patch"
+git -C "$wt" diff --binary HEAD >"$fixture/mode-flag-diff.patch"
+cmp "$fixture/mode-flag-empty.patch" "$fixture/mode-flag-diff.patch"
+cp "$wt/a" "$fixture/mode-flag-expected"
+reason='UNRECOVERABLE: cannot verify that recovery patch preserves worktree bytes'
+rc=0
+(cd "$repo" && "$script" --plan "$plan") >"$fixture/mode-flag-validate.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -F "$wt" "$fixture/mode-flag-validate.log" | grep -Fq "$reason"
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$plan") >"$fixture/mode-flag-saved-confirm.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -F "$wt" "$fixture/mode-flag-saved-confirm.log" | grep -Fq "$reason"
+assert_file_keep "$wt" "$reason" "$fixture/mode-flag-keep"
+cmp "$fixture/mode-flag-expected" "$wt/a"
+[[ -x "$wt/a" ]]
+[[ $(git -C "$wt" rev-parse HEAD) == "$head_before" ]]
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+assert_private "$fixture/mode-flag-"*.log "$fixture/mode-flag.plan"
+
 # Change each kind of protected state after capture, on the next worktree
 # inventory. The shim runs synchronously so this does not depend on timing.
 real_git=$(command -v git)

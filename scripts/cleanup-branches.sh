@@ -390,6 +390,11 @@ check_recovered_files() (
             actual=$(printf '%s' "${target%$'\n\001'}" | git -C "$dir" hash-object --stdin) || return 1
         else
             [[ -f "$path" && ! -L "$path" ]] || return 1
+            if [[ "$mode" == 100755 ]]; then
+                [[ -x "$path" ]] || return 1
+            elif [[ "$mode" == 100644 ]]; then
+                [[ ! -x "$path" ]] || return 1
+            fi
             actual=$(git -C "$dir" hash-object --no-filters -- "$path" </dev/null) || return 1
         fi
         [[ "$actual" == "$expected" ]] || return 1
