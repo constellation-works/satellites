@@ -9,7 +9,8 @@
 # - Primary and invoking checkouts, main, agent-main, and their checked-out
 #   branches are always protected.
 # - Unowned, ambiguous, unreadable, locked, missing, changed, staged, or
-#   ignored targets are kept and reported, never removed.
+#   ignored targets are kept and reported, as are checkouts with index flags
+#   that can hide tracked edits.
 # - A branch in use by a retained worktree's in-progress rebase (detached in
 #   porcelain, named by its rebase head-name) is kept at its tip and reported.
 # - Never runs `git worktree prune`; missing registrations are kept and reported.
@@ -60,9 +61,11 @@ Modes:
   -h, --help              Show this help and exit.
 
 Never runs `git worktree prune`. Missing registrations are kept and reported.
-Staged or ignored files keep the worktree in preview and apply. File changes
-since planning make a removal stale. Stop writers to the worktrees during
-cleanup; the final check and removal cannot be atomic.
+Staged or ignored files keep the worktree in preview and apply. So do
+assume-unchanged or skip-worktree entries in its index or an initialized
+submodule's index. Unverifiable file state or file changes since planning
+make a removal stale. Stop writers to the worktrees during cleanup;
+the final check and removal cannot be atomic.
 Do not run with --confirm on a host where an Orbit drain is in progress.
 EOF
 }
@@ -334,25 +337,33 @@ is_protected_branch() {
 # by --no-ext-diff.
 patch_diff_opts=(--no-ext-diff --no-textconv --no-color --no-renames --full-index --src-prefix=a/ --dst-prefix=b/)
 
-# A worktree patch records a submodule only as a gitlink: uncommitted bytes
-# inside an initialized submodule, its new commits and its ignored files are not
-# in it, and force-removing the worktree deletes them (STD-03 R29, R30). Succeed
-# only when every initialized submodule below $1 (recursively) is clean, has no
-# ignored files, and sits at the commit the superproject records. Fail closed on
-# any read error. Never prints submodule paths' contents.
+# Trust the patch only when the worktree and its initialized submodules have
+# no index flags that can hide tracked edits. The patch records a submodule
+# only as a gitlink, so each initialized submodule must be clean, have no
+# ignored files, and sit at its recorded commit (STD-03 R29, R30). Fail
+# closed on read errors without reporting filenames or contents.
 check_submodules_captured() {
     local dir=$1
     local rec="" mode="" rest="" sha="" rel_path="" sub=""
     local index_list="$inventory_dir/submodule-index.$$.${#dir}"
-    if ! git -C "$dir" ls-files -s -z </dev/null >"$index_list"; then
-        worktree_keep_reason="UNREADABLE: failed to list submodules"
+    if ! git -C "$dir" ls-files -v -s -z </dev/null >"$index_list"; then
+        worktree_keep_reason="UNREADABLE: failed to inspect tracked index entries"
         return 1
     fi
     local -a gitlinks=()
     while IFS= read -r -d '' rec; do
-        mode=${rec%% *}
-        [[ "$mode" == 160000 ]] || continue
+        # -v uses S for skip-worktree and lowercases any tag for
+        # assume-unchanged, including s when both flags are set.
+        case "${rec:0:1}" in
+            S|[[:lower:]])
+                worktree_keep_reason="INDEX FLAGS: assume-unchanged or skip-worktree entries may hide tracked edits"
+                return 1
+                ;;
+        esac
         rest=${rec#* }
+        mode=${rest%% *}
+        [[ "$mode" == 160000 ]] || continue
+        rest=${rest#* }
         sha=${rest%% *}
         rel_path=${rec#*$'\t'}
         gitlinks+=("$sha"$'\t'"$rel_path")
