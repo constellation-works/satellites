@@ -3,9 +3,8 @@
 mod line;
 
 use aho_corasick::automaton::StateID;
-use std::ops::Range;
 
-use crate::scan::{PercentState, Token};
+use crate::scan::{PercentState, Run, Token};
 use crate::{Error, Redactor};
 
 /// A UTF-8 redaction stream. Concatenate the results of each successful call,
@@ -146,36 +145,5 @@ impl<'a> Stream<'a> {
         let mut out = self.accept("", true)?;
         self.line.render(self.redactor, &mut out);
         Ok(out)
-    }
-}
-
-// All arrivals end at the current byte, so only a suffix can overlap.
-// Keep the winning match length separate from the growing union.
-#[derive(Clone)]
-struct Run<'a> {
-    width: usize,
-    span: Range<usize>,
-    name: &'a str,
-}
-
-impl<'a> Run<'a> {
-    fn insert(runs: &mut Vec<Self>, span: Range<usize>, name: &'a str) {
-        let mut current = Self {
-            width: span.len(),
-            span,
-            name,
-        };
-        while let Some(prev) = runs.pop_if(|last| last.span.end > current.span.start) {
-            if prev.rank() < current.rank() {
-                current.name = prev.name;
-                current.width = prev.width;
-            }
-            current.span.start = prev.span.start.min(current.span.start);
-        }
-        runs.push(current);
-    }
-
-    fn rank(&self) -> (usize, std::cmp::Reverse<usize>, &str) {
-        (self.span.start, std::cmp::Reverse(self.width), self.name)
     }
 }
