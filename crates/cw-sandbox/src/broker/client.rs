@@ -265,16 +265,8 @@ impl ExchangeStream {
 
 impl Read for ExchangeStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if let Some(remaining) = self.remaining()?
-            && let Err(error) = self.stream.set_read_timeout(Some(remaining))
-        {
-            if !cfg!(target_os = "macos") || error.raw_os_error() != Some(libc::EINVAL) {
-                return Err(error);
-            }
-            // Darwin rejects `SO_RCVTIMEO` after the peer closes, even with
-            // a reply still queued. Drain only the bytes available at once,
-            // so a stale socket timeout cannot extend the shared deadline.
-            self.stream.set_nonblocking(true)?;
+        if let Some(remaining) = self.remaining()? {
+            handle_timeout_result(&self.stream, self.stream.set_read_timeout(Some(remaining)))?;
         }
         let count = self.stream.read(buf).map_err(|error| self.failed(error))?;
         // What arrived too late is not returned.
@@ -285,15 +277,8 @@ impl Read for ExchangeStream {
 
 impl Write for ExchangeStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(remaining) = self.remaining()?
-            && let Err(error) = self.stream.set_write_timeout(Some(remaining))
-        {
-            if !cfg!(target_os = "macos") || error.raw_os_error() != Some(libc::EINVAL) {
-                return Err(error);
-            }
-            // The peer has closed, as for a read: let the write say so,
-            // without a timeout that can no longer be set.
-            self.stream.set_nonblocking(true)?;
+        if let Some(remaining) = self.remaining()? {
+            handle_timeout_result(&self.stream, self.stream.set_write_timeout(Some(remaining)))?;
         }
         // What was written stays written, whatever the time is now. Calling
         // it a failure would report a request the server has in full as one
@@ -352,20 +337,23 @@ pub fn exchange(socket: &Path, body: &[u8], timing: Timing) -> Result<Response, 
     }
 }
 
-/// Set the operation timeouts after connect. Darwin can reject a timeout
-/// option with `EINVAL` when the peer closes between connect and this call.
-/// Make the socket non-blocking in that case so a response already queued by
-/// the peer can still be drained without an unbounded read.
+/// Set the operation timeouts after connect.
 fn set_operation_timeouts(stream: &UnixStream, operation: Duration) -> io::Result<()> {
-    match stream
+    let result = stream
         .set_read_timeout(Some(operation))
-        .and_then(|()| stream.set_write_timeout(Some(operation)))
-    {
-        Ok(()) => Ok(()),
+        .and_then(|()| stream.set_write_timeout(Some(operation)));
+    handle_timeout_result(stream, result)
+}
+
+/// Darwin can reject a timeout option with `EINVAL` after the peer closes.
+/// Switch to nonblocking so reads can drain a queued reply without waiting
+/// on a stale timeout and writes can report the closed peer.
+fn handle_timeout_result(stream: &UnixStream, result: io::Result<()>) -> io::Result<()> {
+    match result {
         Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EINVAL) => {
             stream.set_nonblocking(true)
         }
-        Err(error) => Err(error),
+        _ => result,
     }
 }
 
