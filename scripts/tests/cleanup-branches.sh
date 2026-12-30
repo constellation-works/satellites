@@ -261,6 +261,7 @@ if [[ ${1:-} == worktree && ${2:-} == list && ! -e "$RACE_MARKER" ]] &&
     compgen -G "$RACE_GITDIR/cleanup-branches-patches.*/*.patch" >/dev/null; then
     : >"$RACE_MARKER"
     case "$RACE_KIND" in
+        gitlink) printf 'private-fixture-content\n' >"$RACE_WT/dep/local" ;;
         tracked) printf 'late edit\n' >"$RACE_WT/a" ;;
         ignored) printf 'private-fixture-content\n' >"$RACE_WT/local-only" ;;
         index) "$REAL_GIT" -C "$RACE_WT" add a ;;
@@ -866,6 +867,117 @@ done
 #      submodule beside an outer edit stays recoverable from the patch.
 sub_src="$fixture/sub-src"
 init_repo "$sub_src" main
+
+# Uninitialized gitlinks can hide local entries from both Git status and
+# the recovery patch. Cover a late addition after planning plus empty and
+# missing directory controls that remain recoverable.
+repo="$fixture/uninitialized"
+init_repo "$repo"
+git -C "$repo" update-index --add --cacheinfo "160000,$(git -C "$sub_src" rev-parse HEAD),dep"
+git -C "$repo" commit -qm gitlink
+# Match an ordinary checkout of the base when replaying the recovery patches.
+mkdir "$repo/dep"
+for branch in candidate empty absent; do
+    wt="$fixture/uninitialized-$branch-wt"
+    git -C "$repo" worktree add -qb "$branch" "$wt"
+    (cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch "$branch") >/dev/null
+    printf 'outer-%s\n' "$branch" >"$wt/outer-$branch"
+done
+wt="$fixture/uninitialized-candidate-wt"
+mkdir -p "$wt/dep" "$fixture/uninitialized-empty-wt/dep"
+if [[ -d "$fixture/uninitialized-absent-wt/dep" ]]; then
+    rmdir "$fixture/uninitialized-absent-wt/dep"
+fi
+plan="$fixture/uninitialized.plan"
+(cd "$repo" && "$script" --write-plan "$plan") >"$fixture/uninitialized-write.log" 2>&1
+(cd "$repo" && "$script" --plan "$plan") >"$fixture/uninitialized-before.log" 2>&1
+grep -Fq "  $wt  [FRESH]" "$fixture/uninitialized-before.log"
+
+printf 'private-fixture-content\000\377\n' >"$fixture/uninitialized-expected"
+cp "$fixture/uninitialized-expected" "$wt/dep/.local"
+reason='SUBMODULE: uninitialized submodule directory contains local entries'
+rc=0
+(cd "$repo" && "$script" --plan "$plan") >"$fixture/uninitialized-stale.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -F "  $wt  [STALE:" "$fixture/uninitialized-stale.log" | grep -Fq "$reason"
+rc=0
+(cd "$repo" && "$script" --confirm --plan "$plan") >"$fixture/uninitialized-apply.log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 ]]
+grep -F "keeping worktree: $wt" "$fixture/uninitialized-apply.log" | grep -Fq "$reason"
+cmp -s "$wt/dep/.local" "$fixture/uninitialized-expected"
+git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+for branch in empty absent; do
+    control="$fixture/uninitialized-$branch-wt"
+    grep -Fq "  $control  [FRESH]" "$fixture/uninitialized-stale.log"
+    [[ ! -e "$control" ]]
+    assert_removed "$branch"
+    patch=$(sed -n "s/^Saved dirty worktree patch: \(.*\) (worktree: .*branch: $branch)$/\1/p" "$fixture/uninitialized-apply.log")
+    git -C "$repo" apply "$patch"
+    cmp -s "$repo/outer-$branch" <(printf 'outer-%s\n' "$branch")
+done
+assert_file_keep "$wt" "$reason" "$fixture/uninitialized-kept"
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+cmp -s "$wt/dep/.local" "$fixture/uninitialized-expected"
+cmp -s "$wt/outer-candidate" <(printf 'outer-candidate\n')
+assert_private "$fixture/uninitialized-"*.log "$plan" "$fixture/uninitialized-kept.plan"
+
+# A dangling metadata symlink is uncertain and must not be followed or treated
+# as proof of an uninitialized checkout.
+mv "$wt/dep/.local" "$fixture/uninitialized-original"
+ln -s missing "$wt/dep/.git"
+assert_file_keep "$wt" 'UNREADABLE: cannot verify submodule path state' "$fixture/uninitialized-metadata"
+[[ -L "$wt/dep/.git" && $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+cmp -s "$wt/outer-candidate" <(printf 'outer-candidate\n')
+
+# An initialized parent may look clean while an uninitialized nested gitlink
+# contains local files. The verifier must inspect the nested path as well.
+nested_src="$fixture/nested-src"
+init_repo "$nested_src"
+git -C "$nested_src" update-index --add --cacheinfo "160000,$(git -C "$sub_src" rev-parse HEAD),nested/dep"
+git -C "$nested_src" commit -qm gitlink
+repo="$fixture/nested"
+wt="$fixture/nested-wt"
+init_repo "$repo"
+git -C "$repo" -c protocol.file.allow=always submodule add -q "$nested_src" parent
+git -C "$repo" commit -qm submodule
+git -C "$repo" worktree add -qb candidate "$wt"
+git -C "$wt" -c protocol.file.allow=always submodule update --init -q
+(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+printf 'outer-nested\n' >"$wt/outer"
+mkdir -p "$wt/parent/nested/dep"
+cp "$fixture/uninitialized-expected" "$wt/parent/nested/dep/.local"
+assert_file_keep "$wt" "$reason" "$fixture/nested-kept"
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+cmp -s "$wt/parent/nested/dep/.local" "$fixture/uninitialized-expected"
+cmp -s "$wt/outer" <(printf 'outer-nested\n')
+assert_private "$fixture/nested-kept-"*.log "$fixture/nested-kept.plan"
+
+# Repeat with a file created after the recovery patch has been written.
+repo="$fixture/gitlink-race"
+wt="$fixture/gitlink-race-wt"
+init_repo "$repo" main
+git -C "$repo" update-index --add --cacheinfo "160000,$(git -C "$sub_src" rev-parse HEAD),dep"
+git -C "$repo" commit -qm gitlink
+git -C "$repo" worktree add -qb candidate "$wt"
+(cd "$repo" && "$script" --claim-worktree "$wt" --claim-branch candidate) >/dev/null
+mkdir -p "$wt/dep"
+printf 'captured edit\n' >"$wt/a"
+log="$fixture/gitlink-race.log"
+plan="$fixture/gitlink-race.plan"
+(cd "$repo" && "$script" --write-plan "$plan") >/dev/null
+rc=0
+(cd "$repo" && PATH="$fixture/git-shim:$PATH" REAL_GIT="$real_git" \
+    RACE_GITDIR="$repo/.git" RACE_WT="$wt" RACE_KIND=gitlink \
+    RACE_MARKER="$fixture/gitlink-race.marker" "$script" --confirm --plan "$plan") \
+    >"$log" 2>&1 || rc=$?
+[[ "$rc" -ne 0 && -f "$fixture/gitlink-race.marker" ]]
+grep -Fq "$reason) before removal" "$log"
+[[ $(git -C "$wt" symbolic-ref HEAD) == refs/heads/candidate ]]
+git -C "$repo" show-ref --verify --quiet refs/heads/candidate
+cmp -s "$wt/dep/local" <(printf 'private-fixture-content\n')
+cmp -s "$wt/a" <(printf 'captured edit\n')
+assert_private "$log" "$plan"
+
 for case_name in sub-file sub-untracked sub-commit sub-clean; do
     repo="$fixture/$case_name"
     wt="$fixture/$case_name-wt"
