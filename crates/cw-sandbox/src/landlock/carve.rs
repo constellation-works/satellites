@@ -49,65 +49,15 @@ pub fn carve_out(root: &Path, denied: &BTreeSet<PathBuf>) -> Result<Vec<PathGran
 
 /// [`carve_out`] for paths already resolved.
 fn carve_resolved(root: &Path, denied: &BTreeSet<PathBuf>) -> Result<Vec<PathGrant>> {
-    carve_out_beneath(root, denied, &mut BTreeSet::new())
+    carve_out_boundary(root, &BTreeSet::new(), denied)
 }
 
-/// Grant `root` while leaving every denied path beneath it with no grant at
-/// all, not even a listable ancestor.
+/// Grant `root` for an explicit boundary. A directory with only `listable`
+/// exclusions below it receives a list-only grant, as in [`carve_out`].
 ///
-/// [`carve_out`] leaves the directory holding a denied path granted
-/// list-only, which is right for a denied file beside readable siblings. A
-/// denied directory needs more, because Landlock rights apply down the whole
-/// hierarchy: a list-only ancestor would let the child enumerate the denied
-/// directory's contents, which for a directory of credentials is most of the
-/// disclosure. Here every allowed child is granted in its own right and no
-/// ancestor of a denied path is granted anything, so listing it is refused
-/// too. The cost is that the ancestors themselves stop being listable; naming
-/// a file inside a denied directory as its own read root is how the one entry
-/// a child is entitled to is granted back.
-pub(super) fn carve_out_unlistable(
-    root: &Path,
-    denied: &BTreeSet<PathBuf>,
-) -> Result<Vec<PathGrant>> {
-    carve_out_unlistable_in(root, denied, &mut BTreeSet::new())
-}
-
-fn carve_out_unlistable_in(
-    root: &Path,
-    denied: &BTreeSet<PathBuf>,
-    walked: &mut BTreeSet<PathBuf>,
-) -> Result<Vec<PathGrant>> {
-    if denied.contains(root) {
-        return Ok(Vec::new());
-    }
-    if !denied.iter().any(|path| path.starts_with(root)) {
-        return Ok(vec![whole_path_grant(root)]);
-    }
-    if !root.is_dir() {
-        return Ok(Vec::new());
-    }
-    if !enter_dir(walked, root) {
-        return Ok(Vec::new());
-    }
-    let mut grants = Vec::new();
-    for child in children_under(root, root)? {
-        grants.extend(
-            carve_out_unlistable_in(&child, denied, walked)?
-                .into_iter()
-                .map(PathGrant::enumerated),
-        );
-    }
-    Ok(grants)
-}
-
-/// Grant `root` for an explicit boundary: every `unlistable` path keeps no
-/// granted ancestor ([`carve_out_unlistable`]), and every `listable` path
-/// keeps a list-only one ([`carve_out`]).
-///
-/// The two answer different needs. `unlistable` holds trees whose names are
-/// part of what is protected. `listable` holds paths whose containing
-/// directories must stay listable. With no `listable` path this is exactly
-/// [`carve_out_unlistable`].
+/// Landlock rights reach the entire hierarchy beneath a grant, so ancestors
+/// of `unlistable` paths receive no grant. Allowed children receive their
+/// own grants.
 pub(super) fn carve_out_boundary(
     root: &Path,
     unlistable: &BTreeSet<PathBuf>,
@@ -122,23 +72,35 @@ fn carve_out_boundary_in(
     listable: &BTreeSet<PathBuf>,
     walked: &mut BTreeSet<PathBuf>,
 ) -> Result<Vec<PathGrant>> {
-    if listable.is_empty() {
-        return carve_out_unlistable(root, unlistable);
-    }
     if unlistable.contains(root) || listable.contains(root) {
         return Ok(Vec::new());
     }
-    if !unlistable.iter().any(|path| path.starts_with(root)) {
-        return carve_resolved(root, listable);
+    let unlistable_below = covers_restriction(root, unlistable);
+    if !unlistable_below && !covers_restriction(root, listable) {
+        return Ok(vec![whole_path_grant(root)]);
     }
     if !root.is_dir() {
         return Ok(Vec::new());
     }
+
+    // Each transition into list-only descent starts a fresh visit scope.
+    // Canonical children stay under root, so no unlistable deny applies below it.
+    let empty = BTreeSet::new();
+    let mut listable_walk = BTreeSet::new();
+    let (unlistable, walked) = if !unlistable_below && !unlistable.is_empty() {
+        (&empty, &mut listable_walk)
+    } else {
+        (unlistable, walked)
+    };
     if !enter_dir(walked, root) {
         return Ok(Vec::new());
     }
+
     let mut grants = Vec::new();
-    for child in children_under(root, root)? {
+    if !unlistable_below {
+        grants.push(PathGrant::list_only(root.to_path_buf()));
+    }
+    for child in children_under(root)? {
         grants.extend(
             carve_out_boundary_in(&child, unlistable, listable, walked)?
                 .into_iter()
@@ -333,7 +295,7 @@ fn carve_out_write_in(
         return Ok(Vec::new());
     }
     let mut grants = vec![PathGrant::write_only_tree(root.to_path_buf())];
-    for child in children_under(root, root)? {
+    for child in children_under(root)? {
         grants.extend(
             carve_out_write_in(&child, unlistable, listable, walked)?
                 .into_iter()
@@ -389,36 +351,6 @@ fn write_only_grant(path: &Path) -> PathGrant {
     }
 }
 
-/// Grant `root` while leaving every denied path beneath it without a readable ancestor.
-fn carve_out_beneath(
-    root: &Path,
-    denied: &BTreeSet<PathBuf>,
-    walked: &mut BTreeSet<PathBuf>,
-) -> Result<Vec<PathGrant>> {
-    if denied.contains(root) {
-        return Ok(Vec::new());
-    }
-    if !denied.iter().any(|path| path.starts_with(root)) {
-        return Ok(vec![whole_path_grant(root)]);
-    }
-    if !root.is_dir() {
-        return Ok(Vec::new());
-    }
-    if !enter_dir(walked, root) {
-        return Ok(Vec::new());
-    }
-
-    let mut grants = vec![PathGrant::list_only(root.to_path_buf())];
-    for child in children_under(root, root)? {
-        grants.extend(
-            carve_out_beneath(&child, denied, walked)?
-                .into_iter()
-                .map(PathGrant::enumerated),
-        );
-    }
-    Ok(grants)
-}
-
 fn whole_path_grant(path: &Path) -> PathGrant {
     if path.is_dir() {
         PathGrant::read_tree(path.to_path_buf())
@@ -428,7 +360,7 @@ fn whole_path_grant(path: &Path) -> PathGrant {
 }
 
 /// Canonical children of `dir`, dropping any entry that resolves outside
-/// `boundary`. A symlink pointing outside the confined root must not smuggle
+/// `dir`. A symlink pointing outside the current directory must not smuggle
 /// that path into the ruleset; access is decided at the resolved location.
 ///
 /// A directory symlink is returned as its canonical target. That target may
@@ -445,7 +377,7 @@ fn whole_path_grant(path: &Path) -> PathGrant {
 ///
 /// An unreadable directory yields nothing rather than failing the whole
 /// compilation: the child could not have read it either.
-fn children_under(boundary: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
+fn children_under(dir: &Path) -> Result<Vec<PathBuf>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(Vec::new());
     };
@@ -461,7 +393,7 @@ fn children_under(boundary: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         } else {
             entry.path()
         };
-        if path.starts_with(boundary) {
+        if path.starts_with(dir) {
             children.push(path);
         }
     }
