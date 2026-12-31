@@ -1,5 +1,6 @@
 """Offline contract tests. No GitHub credentials or access required."""
 
+import ast
 import glob
 import inspect
 import io
@@ -22,6 +23,341 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import advisor_gate as gate  # noqa: E402
 
 REQUIRE_WAITID_ENV = "ADVISOR_GATE_REQUIRE_WAITID"
+_REQUIRED_ISOLATED_ENV_KEYS = ("HOME", "TMPDIR", "PYTHONDONTWRITEBYTECODE")
+_ALLOWED_ISOLATED_ENV_KEYS = frozenset(
+    (*_REQUIRED_ISOLATED_ENV_KEYS, "PATH", REQUIRE_WAITID_ENV)
+)
+_CALLER_ENV_SENTINELS = {
+    "HOME": "/caller-home-sentinel",
+    "GH_CONFIG_DIR": "/caller-gh-config-sentinel",
+    "GH_TOKEN": "caller-gh-token-sentinel",
+    "GITHUB_TOKEN": "caller-github-token-sentinel",
+    "GH_HOST": "caller-gh-host-sentinel",
+    "GH_ENTERPRISE_TOKEN": "caller-gh-enterprise-token-sentinel",
+    "XDG_CONFIG_HOME": "/caller-xdg-config-sentinel",
+    "TEMP": "/caller-temp-sentinel",
+    "TMP": "/caller-tmp-sentinel",
+}
+_DISALLOWED_SUBPROCESS_LAUNCHES = frozenset(
+    {"Popen", "run", "call", "check_call", "check_output"}
+)
+_DISALLOWED_GATE_LAUNCHES = frozenset({"run_cli", "api", "verify_examples", "main"})
+_GUARDED_TEST_CLASSES = frozenset(
+    {"SubprocessContractTest", "WaitidCapabilitySelectionTest"}
+)
+_SUBPROCESS_TEST_GATE_HELPERS = {
+    "run_isolated_cli": "run_cli",
+    "run_isolated_api": "api",
+    "run_isolated_verify_examples": "verify_examples",
+    "run_isolated_main": "main",
+}
+
+
+def _validate_isolated_env(
+    env,
+    *,
+    fixture_root,
+    require_path=False,
+    allow_require_waitid=False,
+):
+    """Validate that a child env is an explicit allowlist confined to fixture_root."""
+    if not isinstance(env, dict):
+        raise AssertionError(
+            f"isolated child env must be a dict, got {type(env).__name__}"
+        )
+    allowed = set(_ALLOWED_ISOLATED_ENV_KEYS)
+    if not allow_require_waitid:
+        allowed.discard(REQUIRE_WAITID_ENV)
+    disallowed = sorted(set(env) - allowed)
+    if disallowed:
+        raise AssertionError(
+            f"disallowed keys in isolated child env: {', '.join(disallowed)}"
+        )
+    required = list(_REQUIRED_ISOLATED_ENV_KEYS)
+    if require_path:
+        required.append("PATH")
+    missing = [
+        key for key in required if not isinstance(env.get(key), str) or not env[key]
+    ]
+    if missing:
+        raise AssertionError(
+            f"missing required keys in isolated child env: {', '.join(missing)}"
+        )
+    if env["PYTHONDONTWRITEBYTECODE"] != "1":
+        raise AssertionError(
+            "isolated child env must set PYTHONDONTWRITEBYTECODE='1'"
+        )
+    if REQUIRE_WAITID_ENV in env and env[REQUIRE_WAITID_ENV] != "1":
+        raise AssertionError(
+            f"isolated child env must only set {REQUIRE_WAITID_ENV}='1' when enabled"
+        )
+    root = Path(fixture_root).resolve()
+    home = Path(env["HOME"])
+    tmpdir = Path(env["TMPDIR"])
+    for key, path in (("HOME", home), ("TMPDIR", tmpdir)):
+        if not path.is_absolute():
+            raise AssertionError(f"isolated child {key} must be absolute: {path}")
+        resolved = path.resolve()
+        if not resolved.is_dir():
+            raise AssertionError(
+                f"isolated child {key} must be an existing directory: {path}"
+            )
+        if not resolved.is_relative_to(root):
+            raise AssertionError(
+                f"isolated child {key} escapes fixture root {root}: {resolved}"
+            )
+    if home.resolve() == tmpdir.resolve():
+        raise AssertionError(
+            "isolated child HOME and TMPDIR must be distinct directories"
+        )
+    if "PATH" in env:
+        path_dir = Path(env["PATH"])
+        if not path_dir.is_absolute() or not path_dir.resolve().is_dir():
+            raise AssertionError(
+                f"isolated child PATH must be an existing directory: {path_dir}"
+            )
+        if not path_dir.resolve().is_relative_to(root):
+            raise AssertionError(
+                f"isolated child PATH escapes fixture root {root}: {path_dir.resolve()}"
+            )
+    return dict(env)
+
+
+def _build_isolated_env(
+    *,
+    home_dir,
+    tmp_dir,
+    fixture_root,
+    bin_dir=None,
+    require_waitid=False,
+):
+    """Construct and validate an explicit allowlisted child environment."""
+    env = {
+        "HOME": str(home_dir),
+        "TMPDIR": str(tmp_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if bin_dir is not None:
+        env["PATH"] = str(bin_dir)
+    if require_waitid:
+        env[REQUIRE_WAITID_ENV] = "1"
+    return _validate_isolated_env(
+        env,
+        fixture_root=fixture_root,
+        require_path=bin_dir is not None,
+        allow_require_waitid=require_waitid,
+    )
+
+
+def _popen_isolated(
+    args,
+    *,
+    env,
+    fixture_root,
+    require_path=True,
+    allow_require_waitid=False,
+    **kwargs,
+):
+    """Spawn a subprocess with a validated allowlisted fixture environment."""
+    validated = _validate_isolated_env(
+        env,
+        fixture_root=fixture_root,
+        require_path=require_path,
+        allow_require_waitid=allow_require_waitid,
+    )
+    return subprocess.Popen(args, env=validated, **kwargs)
+
+
+def _run_isolated(
+    args,
+    *,
+    env,
+    fixture_root,
+    require_path=False,
+    allow_require_waitid=False,
+    **kwargs,
+):
+    """Run a subprocess with a validated allowlisted fixture environment."""
+    validated = _validate_isolated_env(
+        env,
+        fixture_root=fixture_root,
+        require_path=require_path,
+        allow_require_waitid=allow_require_waitid,
+    )
+    return subprocess.run(args, env=validated, **kwargs)
+
+
+def _is_disallowed_os_launch(name):
+    return (
+        name in ("system", "popen")
+        or name.startswith("exec")
+        or name.startswith("spawn")
+    )
+
+
+def _call_attr_target(call_node):
+    func = call_node.func
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        return (func.value.id, func.attr)
+    return None
+
+
+def _call_has_keyword(call_node, name):
+    return any(kw.arg == name for kw in call_node.keywords)
+
+
+def _is_self_isolated_environ_call(node):
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+        and node.func.attr == "isolated_environ"
+    )
+
+
+def _find_unisolated_fixture_launches(source, *, filename="<source>"):
+    """Return structural violations for fixture launches bypassing isolation helpers."""
+    tree = ast.parse(source, filename=filename)
+    violations = []
+
+    subprocess_aliases = {"subprocess"}
+    gate_aliases = {"gate"}
+    os_aliases = {"os"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if alias.name == "subprocess":
+                    subprocess_aliases.add(bound)
+                elif alias.name == "advisor_gate":
+                    gate_aliases.add(bound)
+                elif alias.name == "os":
+                    os_aliases.add(bound)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if (
+                    node.module == "subprocess"
+                    and alias.name in _DISALLOWED_SUBPROCESS_LAUNCHES
+                ) or (
+                    node.module == "advisor_gate"
+                    and alias.name in _DISALLOWED_GATE_LAUNCHES
+                ) or (
+                    node.module == "os"
+                    and _is_disallowed_os_launch(alias.name)
+                ):
+                    violations.append(
+                        f"{filename}:{node.lineno}: disallowed import "
+                        f"`from {node.module} import {alias.name}`"
+                    )
+
+    top_funcs = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    for helper_name, expected_subprocess_attr in (
+        ("_popen_isolated", "Popen"),
+        ("_run_isolated", "run"),
+    ):
+        helper = top_funcs.get(helper_name)
+        if helper is None:
+            violations.append(f"{filename}: missing sanctioned helper `{helper_name}`")
+            continue
+        calls = [node for node in ast.walk(helper) if isinstance(node, ast.Call)]
+        validates = any(
+            isinstance(call.func, ast.Name) and call.func.id == "_validate_isolated_env"
+            for call in calls
+        )
+        if not validates:
+            violations.append(
+                f"{filename}:{helper.lineno}: `{helper_name}` must call `_validate_isolated_env`"
+            )
+        matching_calls = [
+            call
+            for call in calls
+            if (target := _call_attr_target(call)) is not None
+            and target[0] in subprocess_aliases
+            and target[1] == expected_subprocess_attr
+        ]
+        if len(matching_calls) != 1 or not _call_has_keyword(matching_calls[0], "env"):
+            violations.append(
+                f"{filename}:{helper.lineno}: `{helper_name}` must pass explicit `env=` to `subprocess.{expected_subprocess_attr}`"
+            )
+
+    classes = {
+        node.name: node for node in tree.body if isinstance(node, ast.ClassDef)
+    }
+    for class_name in sorted(_GUARDED_TEST_CLASSES):
+        cls = classes.get(class_name)
+        if cls is None:
+            violations.append(f"{filename}: missing guarded test class `{class_name}`")
+            continue
+        methods = {
+            node.name: node
+            for node in cls.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        if class_name == "SubprocessContractTest":
+            for helper_name in (*_SUBPROCESS_TEST_GATE_HELPERS, "popen_isolated"):
+                if helper_name not in methods:
+                    violations.append(
+                        f"{filename}:{cls.lineno}: `{class_name}` missing sanctioned helper `{helper_name}`"
+                    )
+
+        for method_name, method in methods.items():
+            allowed_gate_attr = (
+                _SUBPROCESS_TEST_GATE_HELPERS.get(method_name)
+                if class_name == "SubprocessContractTest"
+                else None
+            )
+            if class_name == "SubprocessContractTest" and method_name == "popen_isolated":
+                calls = [node for node in ast.walk(method) if isinstance(node, ast.Call)]
+                if not any(
+                    isinstance(call.func, ast.Name) and call.func.id == "_popen_isolated"
+                    for call in calls
+                ):
+                    violations.append(
+                        f"{filename}:{method.lineno}: `SubprocessContractTest.popen_isolated` must delegate to `_popen_isolated`"
+                    )
+
+            def visit(node, in_isolated_with):
+                if isinstance(node, (ast.With, ast.AsyncWith)):
+                    enters_isolated = any(
+                        _is_self_isolated_environ_call(item.context_expr)
+                        for item in node.items
+                    )
+                    for item in node.items:
+                        visit(item, in_isolated_with)
+                    for stmt in node.body:
+                        visit(stmt, in_isolated_with or enters_isolated)
+                    return
+                if isinstance(node, ast.Call):
+                    target = _call_attr_target(node)
+                    if target is not None:
+                        mod, attr = target
+                        if mod in subprocess_aliases and attr in _DISALLOWED_SUBPROCESS_LAUNCHES:
+                            violations.append(
+                                f"{filename}:{node.lineno}: {class_name}.{method_name} "
+                                f"bypasses fixture helpers via `{mod}.{attr}`"
+                            )
+                        elif mod in os_aliases and _is_disallowed_os_launch(attr):
+                            violations.append(
+                                f"{filename}:{node.lineno}: {class_name}.{method_name} "
+                                f"bypasses fixture helpers via `{mod}.{attr}`"
+                            )
+                        elif mod in gate_aliases and attr in _DISALLOWED_GATE_LAUNCHES:
+                            if attr != allowed_gate_attr or not in_isolated_with:
+                                violations.append(
+                                    f"{filename}:{node.lineno}: {class_name}.{method_name} "
+                                    f"bypasses isolated_environ via `{mod}.{attr}`"
+                                )
+                for child in ast.iter_child_nodes(node):
+                    visit(child, in_isolated_with)
+
+            visit(method, False)
+
+    return violations
 
 
 def _waitid_skip_reason():
@@ -651,6 +987,7 @@ class SubprocessContractTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+        self._fixture_root = self.tmp.resolve()
         self.bin_dir = self.tmp / "bin"
         self.bin_dir.mkdir()
         self.home_dir = self.tmp / "home"
@@ -668,29 +1005,64 @@ class SubprocessContractTest(unittest.TestCase):
         return wrapper
 
     def isolated_env(self):
-        return {
-            "PATH": str(self.bin_dir),
-            "HOME": str(self.home_dir),
-            "TMPDIR": str(self.tmp),
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
+        return _build_isolated_env(
+            home_dir=self.home_dir,
+            tmp_dir=self.tmp,
+            fixture_root=self._fixture_root,
+            bin_dir=self.bin_dir,
+        )
 
     def caller_env_sentinels(self):
-        return {
-            "HOME": "/caller-home-sentinel",
-            "GH_CONFIG_DIR": "/caller-gh-config-sentinel",
-            "GH_TOKEN": "caller-gh-token-sentinel",
-            "GITHUB_TOKEN": "caller-github-token-sentinel",
-            "GH_HOST": "caller-gh-host-sentinel",
-            "GH_ENTERPRISE_TOKEN": "caller-gh-enterprise-token-sentinel",
-            "XDG_CONFIG_HOME": "/caller-xdg-config-sentinel",
-        }
+        return dict(_CALLER_ENV_SENTINELS)
+
+    @contextmanager
+    def isolated_environ(self, *, inject_sentinels=False):
+        env = self.isolated_env()
+        if inject_sentinels:
+            with patch.dict(os.environ, self.caller_env_sentinels()):
+                with patch.dict(os.environ, env, clear=True):
+                    yield env
+        else:
+            with patch.dict(os.environ, env, clear=True):
+                yield env
+
+    def run_isolated_cli(self, args, *, inject_sentinels=False, **kwargs):
+        with self.isolated_environ(inject_sentinels=inject_sentinels):
+            return gate.run_cli(args, **kwargs)
+
+    def run_isolated_api(self, path, *, inject_sentinels=False, **kwargs):
+        with self.isolated_environ(inject_sentinels=inject_sentinels):
+            return gate.api(path, **kwargs)
+
+    def run_isolated_verify_examples(self, team_id, advisor_ids, examples):
+        with self.isolated_environ():
+            return gate.verify_examples(team_id, advisor_ids, examples)
+
+    def run_isolated_main(self):
+        with self.isolated_environ():
+            return gate.main()
+
+    def popen_isolated(self, args, **kwargs):
+        if "env" in kwargs:
+            raise AssertionError("popen_isolated owns the child environment")
+        return _popen_isolated(
+            args,
+            env=self.isolated_env(),
+            fixture_root=self._fixture_root,
+            **kwargs,
+        )
 
     def assert_isolated_env_report(self, report_file):
         report = gate.json.loads(report_file.read_text(encoding="utf-8"))
         self.assertEqual(report.get("HOME"), str(self.home_dir))
         self.assertEqual(report.get("PATH"), str(self.bin_dir))
         self.assertEqual(report.get("TMPDIR"), str(self.tmp))
+        self.assertEqual(report.get("PYTHONDONTWRITEBYTECODE"), "1")
+        for key in ("HOME", "PATH", "TMPDIR"):
+            observed_path = Path(report[key])
+            self.assertTrue(observed_path.is_dir())
+            self.assertTrue(observed_path.resolve().is_relative_to(self._fixture_root))
+        self.assertNotEqual(Path(report["HOME"]).resolve(), Path(report["TMPDIR"]).resolve())
         for name in self.caller_env_sentinels():
             if name != "HOME":
                 self.assertNotIn(name, report)
@@ -813,11 +1185,10 @@ else:
     sys.stdout.write(json.dumps({{"id": 42}}))
 """,
         )
-        with patch.dict(os.environ, self.isolated_env(), clear=True):
-            self.assertEqual(gate.api("user"), {"id": 42})
-            self.assertEqual(
-                gate.api(gate.RULESETS, pages=True), [{"id": 1}, {"id": 2}]
-            )
+        self.assertEqual(self.run_isolated_api("user"), {"id": 42})
+        self.assertEqual(
+            self.run_isolated_api(gate.RULESETS, pages=True), [{"id": 1}, {"id": 2}]
+        )
         recorded = [gate.json.loads(line) for line in args_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(recorded[0], ["api", "--hostname", "github.com", "user"])
         self.assertEqual(
@@ -858,7 +1229,7 @@ time.sleep(30)
         )
         start = time.monotonic()
         with self.assertRaises(gate.GateError) as ctx:
-            gate.run_cli(
+            self.run_isolated_cli(
                 [str(cmd)],
                 label="gh api flood-stdout",
                 timeout=10,
@@ -897,7 +1268,7 @@ time.sleep(30)
         )
         start = time.monotonic()
         with self.assertRaises(gate.GateError) as ctx:
-            gate.run_cli(
+            self.run_isolated_cli(
                 [str(cmd)],
                 label="gh api flood-stderr",
                 timeout=10,
@@ -953,7 +1324,7 @@ time.sleep(30)
         )
         with self.timeout_held_until(ready_file) as ready_at:
             with self.assertRaises(gate.GateError) as ctx:
-                gate.run_cli(
+                self.run_isolated_cli(
                     [str(cmd)],
                     label="gh api timeout-check",
                     timeout=0.35,
@@ -1000,7 +1371,7 @@ time.sleep(30)
         )
         with self.timeout_held_until(ready_file) as ready_at:
             with self.assertRaises(gate.GateError) as ctx:
-                gate.run_cli(
+                self.run_isolated_cli(
                     [str(cmd)],
                     label="gh pr view polite-check",
                     timeout=0.25,
@@ -1152,12 +1523,14 @@ time.sleep(30)
                         "grandchild_env_file": grandchild_env_file,
                     }
                     cmd = self.make_linger_fixture(**case_kwargs)
-                    with patch.dict(os.environ, self.caller_env_sentinels()):
-                        with patch.dict(os.environ, self.isolated_env(), clear=True):
-                            with self.assertRaises(gate.GateError) as ctx:
-                                gate.run_cli(
-                                    [str(cmd)], label="gh api linger", timeout=10, grace=1
-                                )
+                    with self.assertRaises(gate.GateError) as ctx:
+                        self.run_isolated_cli(
+                            [str(cmd)],
+                            inject_sentinels=True,
+                            label="gh api linger",
+                            timeout=10,
+                            grace=1,
+                        )
                     message = str(ctx.exception)
                     self.assertIn(expected, message)
                     self.assertNotIn("[truncated]", message)
@@ -1176,7 +1549,7 @@ time.sleep(30)
         cmd = self.make_linger_fixture(grand_pid_file, "raise SystemExit(17)")
         start = time.monotonic()
         with self.assertRaisesRegex(gate.GateError, "grandchild exited with status 17 before"):
-            gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+            self.run_isolated_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertFalse(grand_pid_file.exists())
 
@@ -1201,9 +1574,13 @@ atomic_write({str(grand_pid_file)!r}, str(os.getpid()))
             grandchild_env_file=grandchild_env_file,
         )
         start = time.monotonic()
-        with patch.dict(os.environ, self.caller_env_sentinels()):
-            with patch.dict(os.environ, self.isolated_env(), clear=True):
-                out = gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        out = self.run_isolated_cli(
+            [str(cmd)],
+            inject_sentinels=True,
+            label="gh api linger",
+            timeout=10,
+            grace=1,
+        )
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertEqual(out, b'{"ok": true}')
         self.assertGreater(int(grand_pid_file.read_text(encoding="utf-8").strip()), 0)
@@ -1235,10 +1612,14 @@ time.sleep(30)
             grandchild_env_file=grandchild_env_file,
         )
         start = time.monotonic()
-        with patch.dict(os.environ, self.caller_env_sentinels()):
-            with patch.dict(os.environ, self.isolated_env(), clear=True):
-                with self.assertRaisesRegex(gate.GateError, "grandchild did not publish its pid file"):
-                    gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        with self.assertRaisesRegex(gate.GateError, "grandchild did not publish its pid file"):
+            self.run_isolated_cli(
+                [str(cmd)],
+                inject_sentinels=True,
+                label="gh api linger",
+                timeout=10,
+                grace=1,
+            )
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertFalse(grand_pid_file.exists())
         self.assertTrue(cleanup_pid_file.exists())
@@ -1257,12 +1638,16 @@ time.sleep(30)
             spawned_pid_file=cleanup_pid_file,
         )
         start = time.monotonic()
-        with patch.dict(os.environ, self.caller_env_sentinels()):
-            with patch.dict(os.environ, self.isolated_env(), clear=True):
-                with self.assertRaisesRegex(
-                    gate.GateError, "grandchild did not publish its ready pid file"
-                ):
-                    gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        with self.assertRaisesRegex(
+            gate.GateError, "grandchild did not publish its ready pid file"
+        ):
+            self.run_isolated_cli(
+                [str(cmd)],
+                inject_sentinels=True,
+                label="gh api linger",
+                timeout=10,
+                grace=1,
+            )
         self.assertLess(time.monotonic() - start, 5.0)
         self.assertTrue(cleanup_pid_file.exists())
         self.wait_gone(int(cleanup_pid_file.read_text(encoding="utf-8").strip()))
@@ -1286,7 +1671,7 @@ time.sleep(30)
 """,
         )
         start = time.monotonic()
-        out = gate.run_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
+        out = self.run_isolated_cli([str(cmd)], label="gh api linger", timeout=10, grace=1)
         self.assertLess(time.monotonic() - start, 3.0)
         self.assertEqual(out, b'{"ok": true}')
         self.wait_gone(int(grand_pid_file.read_text(encoding="utf-8").strip()))
@@ -1307,10 +1692,11 @@ else:
         )
         payload = {"blob": "a" * (160 * 1024)}
         expected_len = len(gate.json.dumps(payload).encode())
-        with patch.dict(os.environ, self.isolated_env(), clear=True):
-            self.assertEqual(gate.api("echo", create=payload), {"size": expected_len})
-            with self.assertRaises(gate.GateError) as ctx:
-                gate.api("reject", create=payload)
+        self.assertEqual(
+            self.run_isolated_api("echo", create=payload), {"size": expected_len}
+        )
+        with self.assertRaises(gate.GateError) as ctx:
+            self.run_isolated_api("reject", create=payload)
         self.assertIn("gh api POST reject", str(ctx.exception))
         self.assertIn("exit code 1", str(ctx.exception))
         self.assertIn("rejected", str(ctx.exception))
@@ -1326,7 +1712,7 @@ sys.exit(2)
 """,
         )
         with self.assertRaises(gate.GateError) as ctx:
-            gate.run_cli([str(cmd)], label="gh api noisy-fail", timeout=5)
+            self.run_isolated_cli([str(cmd)], label="gh api noisy-fail", timeout=5)
         message = str(ctx.exception)
         self.assertIn("gh api noisy-fail", message)
         self.assertIn("exit code 2", message)
@@ -1346,32 +1732,31 @@ if sys.argv[1:3] == ["pr", "view"]:
 sys.stdout.write("Z" * 8192)
 """,
         )
-        with patch.dict(os.environ, self.isolated_env(), clear=True):
-            with patch.object(gate, "MAX_STDOUT_BYTES", 1024):
-                with self.assertRaises(gate.GateError) as api_ctx:
-                    gate.api(gate.RULESETS, pages=True)
-            self.assertIn(f"gh api {gate.RULESETS}", str(api_ctx.exception))
-            self.assertIn("stdout output limit", str(api_ctx.exception))
+        with patch.object(gate, "MAX_STDOUT_BYTES", 1024):
+            with self.assertRaises(gate.GateError) as api_ctx:
+                self.run_isolated_api(gate.RULESETS, pages=True)
+        self.assertIn(f"gh api {gate.RULESETS}", str(api_ctx.exception))
+        self.assertIn("stdout output limit", str(api_ctx.exception))
 
-            fixture = CoverageEvidenceTest()
-            fixture.setUp()
-            with patch.object(gate, "api", fixture.request), patch.object(
-                gate, "CLI_TIMEOUT_SECONDS", 0.2
-            ), patch.object(gate, "CLI_GRACE_SECONDS", 0.2):
-                with self.assertRaises(gate.GateError) as pr_ctx:
-                    gate.verify_examples(71, {51}, (url_one, url_two))
-            self.assertIn(f"gh pr view {url_one}", str(pr_ctx.exception))
-            self.assertIn("timed out", str(pr_ctx.exception))
+        fixture = CoverageEvidenceTest()
+        fixture.setUp()
+        with patch.object(gate, "api", fixture.request), patch.object(
+            gate, "CLI_TIMEOUT_SECONDS", 0.2
+        ), patch.object(gate, "CLI_GRACE_SECONDS", 0.2):
+            with self.assertRaises(gate.GateError) as pr_ctx:
+                self.run_isolated_verify_examples(71, {51}, (url_one, url_two))
+        self.assertIn(f"gh pr view {url_one}", str(pr_ctx.exception))
+        self.assertIn("timed out", str(pr_ctx.exception))
 
-            with patch.object(
-                sys,
-                "argv",
-                ["advisor_gate.py", "--team-id", "71", "--advisor-id", "51"],
-            ), patch.object(gate, "MAX_STDOUT_BYTES", 1024):
-                with self.assertRaises(SystemExit) as exit_ctx:
-                    gate.main()
-            self.assertIn("Advisor gate unverified. Keep delivery held.", str(exit_ctx.exception))
-            self.assertIn("gh api", str(exit_ctx.exception))
+        with patch.object(
+            sys,
+            "argv",
+            ["advisor_gate.py", "--team-id", "71", "--advisor-id", "51"],
+        ), patch.object(gate, "MAX_STDOUT_BYTES", 1024):
+            with self.assertRaises(SystemExit) as exit_ctx:
+                self.run_isolated_main()
+        self.assertIn("Advisor gate unverified. Keep delivery held.", str(exit_ctx.exception))
+        self.assertIn("gh api", str(exit_ctx.exception))
 
     def run_parent_sigterm_fixture(self):
         child_pid_file = self.tmp / "sig-child.pid"
@@ -1417,11 +1802,10 @@ time.sleep(30)
             f"import advisor_gate as g; "
             f"g.run_cli([{str(cmd)!r}], label='gh api parent-term', timeout=30, grace=0.5)"
         )
-        proc = subprocess.Popen(
+        proc = self.popen_isolated(
             [sys.executable, "-I", "-B", "-c", driver_code],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=self.isolated_env(),
         )
         try:
             self.wait_for_file(ready_file)
@@ -1465,7 +1849,7 @@ time.sleep(30)
                         patch.object(gate.subprocess, "Popen", wraps=subprocess.Popen) as popen:
                     start = time.monotonic()
                     with self.assertRaises(gate.GateError) as ctx:
-                        gate.run_cli(
+                        self.run_isolated_cli(
                             [str(cmd)],
                             label="gh api user",
                             timeout=0.3,
@@ -1484,7 +1868,7 @@ time.sleep(30)
     def test_spawn_failure_names_check(self):
         missing = str(self.tmp / "does-not-exist")
         with self.assertRaises(gate.GateError) as ctx:
-            gate.run_cli([missing], label="gh api missing-bin")
+            self.run_isolated_cli([missing], label="gh api missing-bin")
         self.assertIn("gh api missing-bin", str(ctx.exception))
         self.assertIn("failed to start", str(ctx.exception))
 
@@ -1524,7 +1908,7 @@ time.sleep(10)
         )
         with self.timeout_held_until(ready_file):
             with self.assertRaisesRegex(gate.GateError, "member timed out"):
-                gate.run_cli([str(cmd)], label="member", timeout=0.6, grace=0.6)
+                self.run_isolated_cli([str(cmd)], label="member", timeout=0.6, grace=0.6)
         self.assertEqual(marker.read_text(), "finished")
 
     @_requires_waitid
@@ -1538,7 +1922,7 @@ time.sleep(10)
 
         with patch.object(gate, "_drain_stream", side_effect=fail_read):
             with self.assertRaisesRegex(gate.GateError, "read-check.*incomplete"):
-                gate.run_cli([str(cmd)], label="read-check", grace=0.05)
+                self.run_isolated_cli([str(cmd)], label="read-check", grace=0.05)
 
     @_requires_waitid
     def test_final_drain_requires_eof_on_both_streams(self):
@@ -1554,7 +1938,7 @@ time.sleep(10)
 
         with patch.object(gate._ProcessGroup, "leader_exited", wait_exited):
             with self.assertRaisesRegex(gate.GateError, "drain-check.*incomplete"):
-                gate.run_cli([str(cmd)], label="drain-check", drain_wait=0)
+                self.run_isolated_cli([str(cmd)], label="drain-check", drain_wait=0)
 
     @_requires_waitid
     def test_group_grace_precedes_sweep_on_exception(self):
@@ -1571,7 +1955,7 @@ time.sleep(10)
                              side_effect=lambda: order.append("probe") or False), \
                 patch.object(gate._ProcessGroup, "sweep", record_sweep):
             with self.assertRaises(KeyboardInterrupt):
-                gate.run_cli([str(cmd)], label="exception")
+                self.run_isolated_cli([str(cmd)], label="exception")
         self.assertEqual(order, ["probe", "sweep"])
 
     def test_darwin_sweep_needs_positive_evidence_of_only_exited_leader(self):
@@ -1662,18 +2046,19 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
             tmp_dir.mkdir()
             home_dir = root_path / "home"
             home_dir.mkdir()
-            env = {
-                "HOME": str(home_dir),
-                "TMPDIR": str(tmp_dir),
-                "PYTHONDONTWRITEBYTECODE": "1",
-            }
-            if require_waitid:
-                env[REQUIRE_WAITID_ENV] = "1"
-            return subprocess.run(
+            env = _build_isolated_env(
+                home_dir=home_dir,
+                tmp_dir=tmp_dir,
+                fixture_root=root_path,
+                require_waitid=require_waitid,
+            )
+            return _run_isolated(
                 [sys.executable, "-I", "-B", "-c", driver],
+                env=env,
+                fixture_root=root_path,
+                allow_require_waitid=require_waitid,
                 capture_output=True,
                 text=True,
-                env=env,
                 timeout=10,
                 check=False,
             )
@@ -1717,11 +2102,8 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
                 return real_run(cmd, *args, **kwargs)
 
             caller_env = {
+                **_CALLER_ENV_SENTINELS,
                 "TMPDIR": str(caller_tmp),
-                "TEMP": "/caller-temp-sentinel",
-                "TMP": "/caller-tmp-sentinel",
-                "HOME": "/caller-home-sentinel",
-                "GH_TOKEN": "caller-gh-token-sentinel",
             }
             with patch.dict(os.environ, caller_env), \
                     patch.object(tempfile, "tempdir", None), \
@@ -1742,10 +2124,10 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
                 tmp_resolved = Path(env["TMPDIR"]).resolve()
                 created_resolved = Path(report["created"]).resolve()
                 self.assertEqual(env.get("PYTHONDONTWRITEBYTECODE"), "1")
-                self.assertNotIn("TEMP", env)
-                self.assertNotIn("TMP", env)
-                self.assertNotIn("GH_TOKEN", env)
-                self.assertNotIn("/caller-home-sentinel", env.values())
+                for name, sentinel in _CALLER_ENV_SENTINELS.items():
+                    if name != "HOME":
+                        self.assertNotIn(name, env)
+                    self.assertNotIn(sentinel, env.values())
                 self.assertEqual(
                     env.get(REQUIRE_WAITID_ENV),
                     "1" if require_waitid else None,
@@ -1789,6 +2171,298 @@ class WaitidCapabilitySelectionTest(unittest.TestCase):
         self.assertIn(f"{REQUIRE_WAITID_ENV}=1", result.stderr)
         self.assertIn("os.waitid", result.stderr)
         self.assertNotIn("skipped=", result.stderr)
+
+
+class FixtureIsolationGuardTest(unittest.TestCase):
+    POSITIVE_FIXTURE = """
+import subprocess
+import advisor_gate as gate
+
+def _popen_isolated(args, *, env, fixture_root, **kwargs):
+    validated = _validate_isolated_env(env, fixture_root=fixture_root)
+    return subprocess.Popen(args, env=validated, **kwargs)
+
+def _run_isolated(args, *, env, fixture_root, **kwargs):
+    validated = _validate_isolated_env(env, fixture_root=fixture_root)
+    return subprocess.run(args, env=validated, **kwargs)
+
+class SubprocessContractTest:
+    def run_isolated_cli(self, args, **kwargs):
+        with self.isolated_environ():
+            return gate.run_cli(args, **kwargs)
+
+    def run_isolated_api(self, path, **kwargs):
+        with self.isolated_environ():
+            return gate.api(path, **kwargs)
+
+    def run_isolated_verify_examples(self, team_id, advisor_ids, examples):
+        with self.isolated_environ():
+            return gate.verify_examples(team_id, advisor_ids, examples)
+
+    def run_isolated_main(self):
+        with self.isolated_environ():
+            return gate.main()
+
+    def popen_isolated(self, args, **kwargs):
+        return _popen_isolated(args, env=self.isolated_env(), fixture_root=self._fixture_root, **kwargs)
+
+    def test_ok(self):
+        self.run_isolated_cli(["echo"], label="ok")
+        self.popen_isolated(["echo"])
+
+class WaitidCapabilitySelectionTest:
+    def run_without_waitid(self, args):
+        env = _build_isolated_env(home_dir="h", tmp_dir="t", fixture_root="r")
+        return _run_isolated(args, env=env, fixture_root="r")
+"""
+
+    def test_advisor_gate_test_has_no_unisolated_fixture_launches(self):
+        test_path = Path(__file__).resolve()
+        violations = _find_unisolated_fixture_launches(
+            test_path.read_text(encoding="utf-8"),
+            filename=str(test_path),
+        )
+        self.assertEqual(violations, [])
+
+    def test_structural_guard_accepts_positive_and_rejects_direct_launches(self):
+        self.assertEqual(
+            _find_unisolated_fixture_launches(self.POSITIVE_FIXTURE, filename="positive.py"),
+            [],
+        )
+        cases = (
+            (
+                "direct_gate_run_cli",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.run_cli([\"echo\"], label=\"bypass\")",
+                "gate.run_cli",
+            ),
+            (
+                "direct_gate_api",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.api(\"user\")",
+                "gate.api",
+            ),
+            (
+                "direct_gate_verify_examples",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.verify_examples(1, {2}, ())",
+                "gate.verify_examples",
+            ),
+            (
+                "direct_gate_main",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.main()",
+                "gate.main",
+            ),
+            (
+                "direct_subprocess_popen",
+                "self.popen_isolated([\"echo\"])",
+                "subprocess.Popen([\"echo\"])",
+                "subprocess.Popen",
+            ),
+            (
+                "nested_subprocess_run",
+                "self.popen_isolated([\"echo\"])",
+                "def _inner():\n            subprocess.run([\"echo\"])\n        _inner()",
+                "subprocess.run",
+            ),
+            (
+                "waitid_direct_subprocess_run",
+                "return _run_isolated(args, env=env, fixture_root=\"r\")",
+                "return subprocess.run(args, env=env)",
+                "subprocess.run",
+            ),
+            (
+                "waitid_direct_os_system",
+                "return _run_isolated(args, env=env, fixture_root=\"r\")",
+                "return os.system(\"echo\")",
+                "os.system",
+            ),
+            (
+                "aliased_subprocess_import",
+                "import subprocess",
+                "import subprocess as sp",
+                "sp.Popen",
+            ),
+            (
+                "from_subprocess_import_popen",
+                "import subprocess",
+                "import subprocess\nfrom subprocess import Popen",
+                "from subprocess import Popen",
+            ),
+            (
+                "run_isolated_missing_validate",
+                "validated = _validate_isolated_env(env, fixture_root=fixture_root)\n    return subprocess.run(args, env=validated, **kwargs)",
+                "return subprocess.run(args, env=env, **kwargs)",
+                "_validate_isolated_env",
+            ),
+            (
+                "run_isolated_missing_env_kwarg",
+                "return subprocess.run(args, env=validated, **kwargs)",
+                "return subprocess.run(args, **kwargs)",
+                "explicit `env=`",
+            ),
+            (
+                "helper_outside_isolated_environ",
+                "        with self.isolated_environ():\n            return gate.run_cli(args, **kwargs)",
+                "        return gate.run_cli(args, **kwargs)",
+                "bypasses isolated_environ",
+            ),
+            (
+                "popen_isolated_direct_popen",
+                "return _popen_isolated(args, env=self.isolated_env(), fixture_root=self._fixture_root, **kwargs)",
+                "return subprocess.Popen(args, **kwargs)",
+                "must delegate to `_popen_isolated`",
+            ),
+        )
+        for name, target, replacement, expected in cases:
+            with self.subTest(case=name):
+                mutated = self.POSITIVE_FIXTURE.replace(target, replacement, 1)
+                if name == "aliased_subprocess_import":
+                    mutated = mutated.replace(
+                        "self.popen_isolated([\"echo\"])",
+                        "sp.Popen([\"echo\"])",
+                        1,
+                    )
+                self.assertNotEqual(mutated, self.POSITIVE_FIXTURE)
+                violations = _find_unisolated_fixture_launches(mutated, filename=f"{name}.py")
+                self.assertTrue(violations, f"expected violation for {name}")
+                self.assertTrue(
+                    any(expected in item for item in violations),
+                    f"expected {expected!r} in {violations}",
+                )
+
+    def test_isolated_env_boundary_rejects_authority_config_and_missing_dirs(self):
+        with tempfile.TemporaryDirectory() as outer:
+            root = Path(outer) / "fixture"
+            outside = Path(outer) / "outside"
+            home_dir = root / "home"
+            tmp_dir = root / "tmp"
+            bin_dir = root / "bin"
+            for directory in (home_dir, tmp_dir, bin_dir, outside):
+                directory.mkdir(parents=True)
+
+            env = _build_isolated_env(
+                home_dir=home_dir,
+                tmp_dir=tmp_dir,
+                fixture_root=root,
+                bin_dir=bin_dir,
+            )
+            self.assertEqual(
+                set(env),
+                {"HOME", "TMPDIR", "PATH", "PYTHONDONTWRITEBYTECODE"},
+            )
+            for name, sentinel in _CALLER_ENV_SENTINELS.items():
+                if name != "HOME":
+                    self.assertNotIn(name, env)
+                self.assertNotIn(sentinel, env.values())
+
+            waitid_env = _build_isolated_env(
+                home_dir=home_dir,
+                tmp_dir=tmp_dir,
+                fixture_root=root,
+                require_waitid=True,
+            )
+            self.assertEqual(
+                set(waitid_env),
+                {"HOME", "TMPDIR", "PYTHONDONTWRITEBYTECODE", REQUIRE_WAITID_ENV},
+            )
+            self.assertNotIn("PATH", waitid_env)
+
+            for key, sentinel in _CALLER_ENV_SENTINELS.items():
+                if key == "HOME":
+                    continue
+                with self.subTest(disallowed=key):
+                    bad = {**env, key: sentinel}
+                    with self.assertRaisesRegex(AssertionError, key):
+                        _validate_isolated_env(bad, fixture_root=root, require_path=True)
+
+            for missing_key in ("HOME", "TMPDIR", "PYTHONDONTWRITEBYTECODE", "PATH"):
+                with self.subTest(missing=missing_key):
+                    bad = dict(env)
+                    del bad[missing_key]
+                    with self.assertRaisesRegex(AssertionError, missing_key):
+                        _validate_isolated_env(bad, fixture_root=root, require_path=True)
+
+            for name, bad, pattern in (
+                (
+                    "home_sentinel",
+                    {**env, "HOME": _CALLER_ENV_SENTINELS["HOME"]},
+                    "HOME",
+                ),
+                (
+                    "home_outside_root",
+                    {**env, "HOME": str(outside)},
+                    "HOME.*escapes",
+                ),
+                (
+                    "tmpdir_outside_root",
+                    {**env, "TMPDIR": str(outside)},
+                    "TMPDIR.*escapes",
+                ),
+                (
+                    "home_relative",
+                    {**env, "HOME": "relative/home"},
+                    "HOME.*absolute",
+                ),
+                (
+                    "home_equals_tmpdir",
+                    {**env, "HOME": str(tmp_dir)},
+                    "distinct",
+                ),
+                (
+                    "bytecode_enabled",
+                    {**env, "PYTHONDONTWRITEBYTECODE": "0"},
+                    "PYTHONDONTWRITEBYTECODE",
+                ),
+                (
+                    "require_waitid_disallowed",
+                    {**env, REQUIRE_WAITID_ENV: "1"},
+                    REQUIRE_WAITID_ENV,
+                ),
+                (
+                    "require_waitid_wrong_value",
+                    {**waitid_env, REQUIRE_WAITID_ENV: "yes"},
+                    REQUIRE_WAITID_ENV,
+                ),
+            ):
+                with self.subTest(case=name):
+                    allow_waitid = name == "require_waitid_wrong_value"
+                    with self.assertRaisesRegex(AssertionError, pattern):
+                        _validate_isolated_env(
+                            bad,
+                            fixture_root=root,
+                            require_path=not allow_waitid,
+                            allow_require_waitid=allow_waitid,
+                        )
+
+    def test_popen_isolated_isolates_real_child_from_caller_sentinels(self):
+        fixture = SubprocessContractTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        report_file = fixture.tmp / "popen-env.json"
+        cmd = fixture.make_script(
+            "env-probe",
+            f"""
+import json, os
+with open({str(report_file)!r}, "w", encoding="utf-8") as fh:
+    json.dump(dict(os.environ), fh)
+""",
+        )
+        with patch.dict(os.environ, fixture.caller_env_sentinels()):
+            proc = fixture.popen_isolated(
+                [str(cmd)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                _, stderr = proc.communicate(timeout=5)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2)
+        self.assertEqual(proc.returncode, 0, stderr.decode("utf-8", errors="replace"))
+        fixture.assert_isolated_env_report(report_file)
 
 
 class _SkipSummaryResult(unittest.TextTestResult):
