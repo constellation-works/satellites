@@ -18,6 +18,13 @@
 set -u
 
 root=${1:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)} || exit 2
+# Normalize to an absolute path so a relative root whose leading component
+# looks like an awk assignment (repo=1) or an option (-repo) is never parsed
+# as either by find or awk, and so relatives below strip cleanly. A root that
+# cannot be entered cannot be scanned, so it is a cannot-run failure.
+normalized=$(CDPATH= cd -- "$root" 2>/dev/null && pwd -P) ||
+  { printf 'mcp private runtime: cannot run: no %s\n' "$root/crates/cw-mcp/src" >&2; exit 2; }
+root=$normalized
 src="$root/crates/cw-mcp/src"
 [ -d "$src" ] || { printf 'mcp private runtime: cannot run: no %s\n' "$src" >&2; exit 2; }
 
@@ -59,6 +66,9 @@ while IFS= read -r file; do
       pattern=$named; group=$root_use_group; member=$root_use_member; split_re=';'
       why='names rmcp or tokio outside wire/' ;;
   esac
+  # The file reaches awk on stdin, never as an operand: an operand could be
+  # parsed as a variable assignment or an option, and with no file operand
+  # awk would otherwise consume the loop's heredoc as its input.
   hits=$(SCAN_PATTERN="$pattern" SCAN_GROUP="$group" SCAN_MEMBER="$member" \
     SCAN_SPLIT="$split_re" awk '
     # A member starts just after the opening brace or a comma at depth one.
@@ -98,7 +108,7 @@ while IFS= read -r file; do
         }
       }
     }
-  ' "$file") ||
+  ' < "$file") ||
     { printf 'mcp private runtime: cannot run: cannot read or scan %s\n' "$relative" >&2; exit 2; }
   [ -n "$hits" ] || continue
   printf '%s\n' "$hits" | while IFS= read -r statement; do
