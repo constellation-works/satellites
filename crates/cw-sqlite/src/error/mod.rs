@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 /// `..`, because a compatible release may add a field.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The database file or a `-wal` or `-shm` file beside it was refused or
-    /// could not be inspected or created: a link, another user's, open to a
-    /// group or other permission bit, or an I/O failure.
+    /// The database file or a `-wal`, `-shm` or `-journal` file beside it was
+    /// refused or could not be inspected or created: a link, another user's,
+    /// open to a group or other permission bit, or an I/O failure.
     #[error(transparent)]
     File(#[from] cw_fs::Error),
     /// The database does not exist yet, or (for a reader) holds nothing yet:

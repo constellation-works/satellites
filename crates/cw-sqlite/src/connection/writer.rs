@@ -216,9 +216,8 @@ fn open_with(
     missing: Missing,
 ) -> Result<(Connection, u32)> {
     let real = resolve(path)?;
-    if inspect(&real)? {
-        refuse_newer_before_writing(path, &real, migrations, deadline)?;
-    } else {
+    let exists = inspect(&real)?;
+    if !exists {
         match missing {
             Missing::Create => create_if_missing(&real)?,
             Missing::Refuse => {
@@ -236,6 +235,10 @@ fn open_with(
     )
     .map_err(|error| Error::sqlite("open", path, error))?;
     // SQLite opens a file it may not write read-only, and says nothing.
+    // Check this before probing an existing file: the probe opens through the
+    // reader path, which in a writable directory creates `-wal`/`-shm` with the
+    // database's read-only mode, and in a read-only directory with a nonempty
+    // WAL fails with `Error::Sqlite` instead of `Error::ReadOnly`.
     if conn
         .is_readonly(MAIN_DB)
         .map_err(|error| Error::sqlite("open", path, error))?
@@ -243,6 +246,9 @@ fn open_with(
         return Err(Error::ReadOnly {
             path: path.to_path_buf(),
         });
+    }
+    if exists {
+        refuse_newer_before_writing(path, &real, migrations, deadline)?;
     }
     let configure = |error| Error::sqlite("configure", path, error);
     suspect_file(&conn).map_err(configure)?;
