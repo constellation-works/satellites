@@ -41,7 +41,17 @@ _CALLER_ENV_SENTINELS = {
 _DISALLOWED_SUBPROCESS_LAUNCHES = frozenset(
     {"Popen", "run", "call", "check_call", "check_output"}
 )
-_DISALLOWED_GATE_LAUNCHES = frozenset({"run_cli", "api", "verify_examples", "main"})
+_DISALLOWED_GATE_LAUNCHES = frozenset(
+    {
+        "run_cli",
+        "api",
+        "verify_examples",
+        "main",
+        "reconcile",
+        "verify_head",
+        "trusted_team",
+    }
+)
 _GUARDED_TEST_CLASSES = frozenset(
     {"SubprocessContractTest", "WaitidCapabilitySelectionTest"}
 )
@@ -2253,6 +2263,60 @@ class WaitidCapabilitySelectionTest:
                 "self.run_isolated_cli([\"echo\"], label=\"ok\")",
                 "gate.main()",
                 "gate.main",
+            ),
+            (
+                "direct_gate_reconcile",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.reconcile(71, {51})",
+                "gate.reconcile",
+            ),
+            (
+                "direct_gate_verify_head",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.verify_head(196, \"head\", {51})",
+                "gate.verify_head",
+            ),
+            (
+                "direct_gate_trusted_team",
+                "self.run_isolated_cli([\"echo\"], label=\"ok\")",
+                "gate.trusted_team(71, {51})",
+                "gate.trusted_team",
+            ),
+            (
+                "waitid_direct_gate_reconcile",
+                "return _run_isolated(args, env=env, fixture_root=\"r\")",
+                "return gate.reconcile(71, {51})",
+                "gate.reconcile",
+            ),
+            (
+                "waitid_direct_gate_verify_head",
+                "return _run_isolated(args, env=env, fixture_root=\"r\")",
+                "return gate.verify_head(196, \"head\", {51})",
+                "gate.verify_head",
+            ),
+            (
+                "waitid_direct_gate_trusted_team",
+                "return _run_isolated(args, env=env, fixture_root=\"r\")",
+                "return gate.trusted_team(71, {51})",
+                "gate.trusted_team",
+            ),
+            (
+                "from_gate_import_reconcile",
+                "import advisor_gate as gate",
+                "import advisor_gate as gate\nfrom advisor_gate import reconcile",
+                "from advisor_gate import reconcile",
+            ),
+            (
+                "from_gate_import_verify_head",
+                "import advisor_gate as gate",
+                "import advisor_gate as gate\nfrom advisor_gate import verify_head",
+                "from advisor_gate import verify_head",
+            ),
+            (
+                "from_gate_import_trusted_team",
+                "import advisor_gate as gate",
+                "import advisor_gate as gate\nfrom advisor_gate import trusted_team",
+                "from advisor_gate import trusted_team",
             ),
             (
                 "direct_subprocess_popen",
