@@ -573,10 +573,22 @@ fn a_snapshot_never_substitutes_main_for_committed_wal_pages() -> TestResult {
     assert_eq!(snapshot(root.path())?, before);
     std::fs::remove_file(sidecar(&db, "-shm"))?;
     let before = snapshot(root.path())?;
-    assert!(matches!(
-        db.read_snapshot(),
-        Err(Error::WalUnavailable { .. })
-    ));
+    let err = db
+        .read_snapshot()
+        .err()
+        .ok_or("a snapshot was served with a nonempty WAL and missing -shm")?;
+    let Error::WalUnavailable {
+        path,
+        missing,
+        source,
+        ..
+    } = err
+    else {
+        return Err(format!("expected WalUnavailable, got {err:?}").into());
+    };
+    assert_eq!(path, db.path());
+    assert_eq!(missing, vec![sidecar(&db, "-shm")]);
+    assert!(source.is_none());
     assert_eq!(snapshot(root.path())?, before);
     Ok(())
 }

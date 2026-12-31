@@ -235,6 +235,8 @@ impl Db {
     /// [`Error::Missing`] when the database does not exist yet, or holds
     /// nothing yet (a first writer has created it and not yet committed its
     /// first migration step);
+    /// [`Error::Locked`] when another connection holds the database past the
+    /// lock wait;
     /// [`Error::Incompatible`] when the saved schema version is past this
     /// build's migration steps;
     /// [`Error::File`] when a file is refused; [`Error::Corrupt`] or
@@ -301,6 +303,8 @@ impl Db {
     /// a schedule of its own, and an ordinary read or write repairs it;
     /// [`Error::Missing`] when the
     /// database does not exist yet, or holds nothing yet;
+    /// [`Error::Locked`] when another connection holds the database past the
+    /// lock wait;
     /// [`Error::Incompatible`] when the saved schema version is past this
     /// build's migration steps;
     /// [`Error::File`] when a file is refused; [`Error::Corrupt`] or
@@ -320,7 +324,8 @@ impl Db {
     ///
     /// # Errors
     ///
-    /// As for [`Db::read_strict`], plus [`Error::Locked`] on contention,
+    /// As for [`Db::read_strict`] (including [`Error::Locked`] on contention,
+    /// here also while acquiring the snapshot's locks),
     /// [`Error::RollbackJournal`] for a rollback journal,
     /// [`Error::ReadOnly`] when a sidecar is missing and this process may not
     /// write the main file, and [`Error::Sqlite`] if the image cannot be
@@ -381,8 +386,8 @@ impl Db {
     /// and may not be visible yet; [`Error::Corrupt`] when the main file is
     /// not a SQLite database or is damaged where the call reads and not
     /// completed by the log;
-    /// [`Error::File`] when `cw-fs` refuses the database, its `-wal` or its
-    /// `-shm` (a link, another user's, open to group or other) or a file
+    /// [`Error::File`] when `cw-fs` refuses the database or its `-wal`, `-shm`
+    /// or `-journal` (a link, another user's, open to group or other) or a file
     /// cannot be read; [`Error::RollbackJournal`] when a `-journal` is beside the
     /// database; [`Error::WalUnavailable`] when the `-wal` is in a log format
     /// version the crate does not know, which SQLite refuses too;

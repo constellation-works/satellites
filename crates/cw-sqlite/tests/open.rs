@@ -10,6 +10,7 @@
 
 use cw_base::Kind;
 use cw_sqlite::rusqlite::ErrorCode;
+use cw_sqlite::rusqlite::config::DbConfig;
 use cw_sqlite::{Db, Error, Step};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,21 @@ use std::path::{Path, PathBuf};
 const MIGRATIONS: &[Step] = &[Step::sql("CREATE TABLE t (v INTEGER) STRICT;")];
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Restores directory and optional file permissions so temporary roots clean up.
+struct Restore<'a> {
+    dir: &'a Path,
+    file: Option<&'a Path>,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(self.dir, std::fs::Permissions::from_mode(0o700));
+        if let Some(file) = self.file {
+            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
 
 fn db_in(root: &Path) -> Db {
     Db::new(root.join("store.db"), MIGRATIONS)
@@ -34,6 +50,14 @@ fn touch(db: &Db) -> Result<(), Error> {
 
 fn mode(path: &Path) -> std::io::Result<u32> {
     Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+}
+
+#[expect(
+    clippy::disallowed_types,
+    reason = "open fixture checks whether this process ignores read-only modes (root)"
+)]
+fn can_open_for_write(path: &Path) -> bool {
+    std::fs::OpenOptions::new().write(true).open(path).is_ok()
 }
 
 #[test]
@@ -188,6 +212,90 @@ fn a_read_only_main_file_with_sidecars_still_allows_a_strict_read() -> TestResul
     assert_eq!(value, 42);
     assert!(sidecar(&db, "-wal").exists());
     assert!(sidecar(&db, "-shm").exists());
+    Ok(())
+}
+
+#[test]
+fn a_read_only_main_file_without_sidecars_creates_none_and_allows_write_after_chmod() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let db = db_in(root.path());
+    db.write(|tx| {
+        tx.execute("INSERT INTO t VALUES (42)", [])?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    db.checkpoint_truncate()?;
+    std::fs::remove_file(sidecar(&db, "-wal"))?;
+    std::fs::remove_file(sidecar(&db, "-shm"))?;
+    std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o400))?;
+    let _restore = Restore {
+        dir: root.path(),
+        file: Some(db.path()),
+    };
+    if can_open_for_write(db.path()) {
+        // The process ignores file modes (root): nothing to exercise.
+        return Ok(());
+    }
+    for (name, result) in [
+        ("open_writer", db.open_writer().map(drop)),
+        ("write", touch(&db)),
+        ("checkpoint_truncate", db.checkpoint_truncate()),
+    ] {
+        let Err(error @ Error::ReadOnly { .. }) = result else {
+            return Err(format!("{name}: {result:?}").into());
+        };
+        assert_eq!(error.kind(), Kind::Refused, "{name}");
+        assert!(!sidecar(&db, "-wal").exists(), "{name} created -wal");
+        assert!(!sidecar(&db, "-shm").exists(), "{name} created -shm");
+    }
+    std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o600))?;
+    db.write(|tx| {
+        tx.execute("INSERT INTO t VALUES (43)", [])?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    let reader = db.read()?;
+    let total: i64 = reader.query_row("SELECT count(*) FROM t", [], |row| row.get(0))?;
+    assert_eq!(total, 2);
+    Ok(())
+}
+
+#[test]
+fn a_read_only_main_file_in_a_read_only_dir_with_wal_and_no_shm_is_read_only() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("store");
+    std::fs::create_dir(&dir)?;
+    let db = db_in(&dir);
+    db.write(|tx| {
+        tx.execute("INSERT INTO t VALUES (42)", [])?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })?;
+    let conn = db.open_writer()?.into_connection();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.execute("INSERT INTO t VALUES (43)", [])?;
+    drop(conn);
+    std::fs::remove_file(sidecar(&db, "-shm"))?;
+    assert!(std::fs::metadata(sidecar(&db, "-wal"))?.len() > 0);
+    std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(0o400))?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))?;
+    let _restore = Restore {
+        dir: &dir,
+        file: Some(db.path()),
+    };
+    if can_open_for_write(db.path()) {
+        // The process ignores file modes (root): nothing to exercise.
+        return Ok(());
+    }
+    for (name, result) in [
+        ("open_writer", db.open_writer().map(drop)),
+        ("write", touch(&db)),
+        ("checkpoint_truncate", db.checkpoint_truncate()),
+    ] {
+        let Err(error @ Error::ReadOnly { .. }) = result else {
+            return Err(format!("{name}: {result:?}").into());
+        };
+        assert_eq!(error.kind(), Kind::Refused, "{name}");
+        assert!(!sidecar(&db, "-shm").exists(), "{name} created -shm");
+    }
     Ok(())
 }
 

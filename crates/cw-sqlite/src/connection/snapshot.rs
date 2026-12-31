@@ -66,6 +66,13 @@ impl Main {
         check(unsafe { lock(self.file, level) })
     }
 
+    fn unlock(&self, level: i32) -> rusqlite::Result<()> {
+        let unlock = self.methods.xUnlock.ok_or(rusqlite::Error::InvalidQuery)?;
+        // SAFETY: the VFS owns this open file. We only downgrade a lock we
+        // already hold, back to SHARED or NONE.
+        check(unsafe { unlock(self.file, level) })
+    }
+
     fn copy(mut self) -> rusqlite::Result<Connection> {
         let size = self
             .methods
@@ -140,6 +147,27 @@ pub(crate) fn open(path: &Path, migrations: &[Step], deadline: Deadline) -> Resu
 }
 
 fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Result<Reader> {
+    once_with_impl(path, real, migrations, deadline, || {})
+}
+
+#[cfg(test)]
+pub(super) fn once_with(
+    path: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+    before_exclusive: impl FnOnce(),
+) -> Result<Reader> {
+    let real = resolve(path)?;
+    once_with_impl(path, &real, migrations, deadline, before_exclusive)
+}
+
+fn once_with_impl(
+    path: &Path,
+    real: &Path,
+    migrations: &[Step],
+    deadline: Deadline,
+    before_exclusive: impl FnOnce(),
+) -> Result<Reader> {
     if !inspect(real)? || holds_no_page(path, real)? {
         return Err(Error::Missing {
             path: path.to_owned(),
@@ -160,6 +188,7 @@ fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Re
             path: path.to_owned(),
         });
     }
+    before_exclusive();
     // Every active WAL connection holds SHARED. Exclude even a racing first
     // writer, then recheck all companions under the exclusive lock.
     main.lock(ffi::SQLITE_LOCK_EXCLUSIVE).map_err(sqlite)?;
@@ -170,12 +199,17 @@ fn once(path: &Path, real: &Path, migrations: &[Step], deadline: Deadline) -> Re
         });
     }
     if wal_has_content(real)? {
+        let missing = missing_sidecars(real)?;
+        if missing.is_empty() {
+            // A writer created both sidecars between the SHARED check and the
+            // EXCLUSIVE lock. Downgrade back to SHARED so strict open can take
+            // its own read lock without racing last-close deletion.
+            main.unlock(ffi::SQLITE_LOCK_SHARED).map_err(sqlite)?;
+            return reader::open_strict(path, migrations, deadline);
+        }
         return Err(Error::WalUnavailable {
             path: path.to_owned(),
-            missing: missing_sidecars(real)?
-                .iter()
-                .map(|suffix| sidecar(path, suffix))
-                .collect(),
+            missing: missing.iter().map(|suffix| sidecar(path, suffix)).collect(),
             source: None,
         });
     }
