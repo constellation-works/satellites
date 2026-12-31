@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 FRESH_PROJECT = ROOT / "scripts" / "tests" / "fresh_project.py"
@@ -225,22 +226,51 @@ class FreshProjectTest(unittest.TestCase):
                     "examples/nested/helper.rs": "pub fn value() -> u8 { 42 }\n",
                 },
             )
-            done = subprocess.run(
-                [sys.executable, "-I", "-B", str(FRESH_PROJECT), str(project_root)],
-                cwd=project_root,
-                env={
-                    **os.environ,
-                    "HOME": str(project_root),
-                    "TMPDIR": str(project_root),
-                    "RUSTUP_HOME": os.environ.get(
-                        "RUSTUP_HOME", str(Path.home() / ".rustup")
-                    ),
-                },
-                capture_output=True, text=True, check=False,
+            # A host CARGO_HOME (and stray CARGO_*/XDG_* vars) must not reach
+            # the reader project: the decoy config breaks any cargo that reads it.
+            decoy = self.root / "decoy-cargo-home"
+            decoy.mkdir()
+            (decoy / "config.toml").write_text(
+                '[build]\nrustflags = ["--invalid-host-flag"]\n', encoding="utf-8"
             )
+            decoy_before = {
+                str(path.relative_to(decoy)): path.read_bytes()
+                for path in sorted(decoy.rglob("*"))
+                if path.is_file()
+            }
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "CARGO_HOME": str(decoy),
+                    "CARGO_TARGET_DIR": str(decoy / "target"),
+                    "RUSTFLAGS": "--invalid-host-flag",
+                    "XDG_CACHE_HOME": str(decoy / "xdg-cache"),
+                    "XDG_CONFIG_HOME": str(decoy / "xdg-config"),
+                },
+            ):
+                done = subprocess.run(
+                    [sys.executable, "-I", "-B", str(FRESH_PROJECT), str(project_root)],
+                    cwd=project_root,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "HOME": str(project_root),
+                        "TMPDIR": str(project_root),
+                        "CARGO_HOME": str(project_root / "cargo"),
+                        "RUSTUP_HOME": os.environ.get(
+                            "RUSTUP_HOME", str(Path.home() / ".rustup")
+                        ),
+                    },
+                    capture_output=True, text=True, check=False,
+                )
+            decoy_after = {
+                str(path.relative_to(decoy)): path.read_bytes()
+                for path in sorted(decoy.rglob("*"))
+                if path.is_file()
+            }
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout, "fresh project: 1 examples of 1 packed crates compile\n")
         self.assertEqual(done.stderr, "")
+        self.assertEqual(decoy_after, decoy_before)
 
     def test_fresh_project_rejects_examples_outside_examples_directory(self):
         source = "demo/entry.rs"
