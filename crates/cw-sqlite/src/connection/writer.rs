@@ -362,9 +362,14 @@ pub(crate) fn checkpoint_truncate(
 }
 
 /// Refuse a saved schema version past this build's migration steps before
-/// opening the database for writing. A newer build may have migrated it: a
-/// reader reads the version through SQLite, writing nothing of its own,
-/// where a read-write open would run WAL recovery. The database file is never
+/// the read-write connection executes any SQL or WAL recovery. The caller
+/// has already opened that connection and checked `is_readonly`
+/// (`Error::ReadOnly`) before calling this — opening it executed no SQL, read
+/// no page and touched no sidecar — so a read-only database with a newer
+/// version fails with `Error::ReadOnly` before this probe runs. A newer
+/// build may have migrated it: a reader reads the version through SQLite,
+/// writing nothing of its own, where letting the read-write connection read
+/// would run WAL recovery. The database file is never
 /// opened outside SQLite: closing such a descriptor would drop the POSIX
 /// locks of every SQLite connection to it in this process.
 ///
