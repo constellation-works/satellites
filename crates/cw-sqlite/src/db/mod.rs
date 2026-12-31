@@ -59,41 +59,41 @@ impl Db {
 
     /// Run `work` in one `IMMEDIATE` write transaction on a new read-write
     /// connection: committed when `work` returns `Ok`, rolled back when it
-    /// returns `Err`. Neither undoes what SQLite had already committed, if
+    /// returns `Err`. Neither undoes what SQLite had already committed if
     /// the transaction ended while `work` ran.
     ///
-    /// The connection is opened, the database created `0600` when missing,
-    /// and every migration step it has not had applied, before `work` runs. The
-    /// write lock is taken when the transaction begins, so `work` never meets a
-    /// busy database, and the schema version is checked again under it, so
-    /// `work` never runs against a schema a newer build migrated.
+    /// Opening runs the
+    /// [writer opening checks](crate::connection#writer-opening-checks),
+    /// creating a missing database `0600` and applying every pending migration
+    /// step before `work` runs. This call then begins `BEGIN IMMEDIATE`,
+    /// taking the write lock so `work` never meets a busy database, and
+    /// rechecks the schema version again under that lock so `work` never runs
+    /// against a schema a newer build migrated. Every wait in the call shares
+    /// one `lock_wait` deadline (see [`Db::lock_wait`]).
     ///
-    /// `work` must not run transaction control (`COMMIT`, `ROLLBACK`, `BEGIN`,
-    /// `SAVEPOINT` release): the transaction is this call's. After `work`
-    /// returns successfully, the call checks whether SQLite reports the
-    /// connection in autocommit mode. If so, it fails with
-    /// [`Error::TransactionEnded`]; a replacement transaction still open at
-    /// that check is not detected, so that error is bypassed and the call
-    /// commits the replacement on the normal path. That commit can itself
-    /// fail in SQLite, and the failure is returned instead (see
-    /// [`Error::TransactionEnded`]). The call commits nothing after a
-    /// `TransactionEnded` error, but what SQLite had already committed stays.
+    /// `work` must not run transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`,
+    /// or releasing its outer savepoint): the transaction is this call's. See
+    /// [`Error::TransactionEnded`] for the full post-return decision table
+    /// (including original vs. replacement transactions, commit failures, and
+    /// previously committed effects).
     ///
     /// # Errors
     ///
     /// `work`'s own error, or an [`Error`] converted into `E`. A failing
     /// migration step yields [`Error::Locked`] for SQLite busy or locked
     /// errors, [`Error::Corrupt`] for corrupt or not-a-database errors, and
-    /// [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
-    /// means `work` or a migration step returned successfully while SQLite
-    /// reported autocommit mode at the post-return check.
+    /// [`Error::Migration`] (with the step's 1-based position) for other step
+    /// errors. [`Error::TransactionEnded`] is returned with `step: None` for
+    /// `work` or `step: Some(position)` for a migration step when it returns
+    /// successfully in autocommit mode (see [`Error::TransactionEnded`] for
+    /// all transaction-state outcomes).
     ///
     /// Opening the main database read-only yields [`Error::ReadOnly`]. The call
-    /// can also fail with [`Error::Locked`] when another connection
-    /// holds the database past the lock wait, [`Error::Incompatible`] when the
-    /// saved schema version is past this build's migration steps,
-    /// [`Error::File`] when a file is refused, or
-    /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// can also fail with [`Error::Locked`] when another connection holds the
+    /// database past the lock wait, [`Error::Incompatible`] when the saved
+    /// schema version is past this build's migration steps, [`Error::File`]
+    /// when a file is refused, or [`Error::Corrupt`], [`Error::NotWal`], or
+    /// [`Error::Sqlite`] otherwise.
     pub fn write<T, E>(&self, work: impl FnOnce(&Transaction<'_>) -> Result<T, E>) -> Result<T, E>
     where
         E: From<Error>,
@@ -126,12 +126,16 @@ impl Db {
 
     /// Open an owned, configured, migrated read-write connection.
     ///
-    /// Enforces the same `cw-fs` inspection, `0600` creation when missing,
-    /// newer-version refusal at the open, WAL switch, `synchronous = FULL`,
+    /// Runs the
+    /// [writer opening checks](crate::connection#writer-opening-checks) —
+    /// enforcing the same `cw-fs` inspection, `0600` creation when missing,
+    /// newer-version refusal while opening, WAL switch, `synchronous = FULL`,
     /// `foreign_keys = ON`, `PersistWal`, optional `secure_delete`, deadline
-    /// busy handler and migrations as [`Db::write`], without starting a write
-    /// transaction. [`Db::write`] also checks the version under its write lock;
-    /// a caller of this one does that itself, as [`Writer`] shows.
+    /// busy handler, and pending migrations as [`Db::write`] — without
+    /// starting a write transaction. Unlike [`Db::write`], this call makes no
+    /// later version check after opening: callers must recheck
+    /// `PRAGMA user_version` under their own `BEGIN IMMEDIATE` write lock, as
+    /// [`Writer`] shows.
     ///
     /// Use [`Db::write`] for a single `IMMEDIATE` transaction. Use
     /// `open_writer` when a caller owns its own transaction scope (for
@@ -146,20 +150,19 @@ impl Db {
     ///
     /// A failing migration step yields [`Error::Locked`] for SQLite busy or
     /// locked errors, [`Error::Corrupt`] for corrupt or not-a-database errors,
-    /// and [`Error::Migration`] for other step errors. [`Error::TransactionEnded`]
-    /// means a step returned successfully while SQLite reported autocommit
-    /// mode at the post-return check. A replacement transaction still open at
-    /// that check is not detected, so that error is bypassed; the step's
-    /// commit on the normal path can itself fail in SQLite and be returned
-    /// instead, as [`Error::Locked`], [`Error::Corrupt`] or [`Error::Sqlite`].
-    /// When the error is returned, any changes SQLite already committed stay.
+    /// and [`Error::Migration`] (with the step's 1-based position) for other
+    /// step errors. [`Error::TransactionEnded`] (with `step: Some(position)`)
+    /// is returned when a migration step returns successfully in autocommit
+    /// mode; see [`Error::TransactionEnded`] for the full post-return decision
+    /// table, replacement-transaction commit failures, and previously
+    /// committed effects.
     ///
     /// Opening the main database read-only yields [`Error::ReadOnly`]. Opening
-    /// can also fail with [`Error::Locked`] when another connection
-    /// holds the database past the lock wait, [`Error::Incompatible`] when the
-    /// saved schema version is past this build's migration steps,
-    /// [`Error::File`] when a file is refused, or
-    /// [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`] otherwise.
+    /// can also fail with [`Error::Locked`] when another connection holds the
+    /// database past the lock wait, [`Error::Incompatible`] when the saved
+    /// schema version is past this build's migration steps, [`Error::File`]
+    /// when a file is refused, or [`Error::Corrupt`], [`Error::NotWal`], or
+    /// [`Error::Sqlite`] otherwise.
     pub fn open_writer(&self) -> Result<Writer> {
         open_writer_handle(
             &self.path,
@@ -179,37 +182,36 @@ impl Db {
     /// committed pages into the main file and truncate `-wal` to zero bytes so
     /// deleted text no longer sits in older WAL frames.
     ///
-    /// Does not create a missing database. It opens an existing writer, so it
-    /// runs the steps the database has not had, and an empty file gets the
-    /// whole schema. Its opening checks are those of [`Db::open_writer`], run
-    /// on the existing file only. The checkpoint itself adds no version check,
-    /// and neither does [`Writer::checkpoint_truncate`].
+    /// Does not create a missing database (fails with [`Error::Missing`]). It
+    /// opens an existing writer through the
+    /// [writer opening checks](crate::connection#writer-opening-checks), so it
+    /// runs any pending migration steps and an existing empty file gets the
+    /// whole schema. Every wait while opening, migrating, and checkpointing
+    /// shares one `lock_wait` deadline (see [`Db::lock_wait`]). The checkpoint
+    /// itself adds no version check, and neither does
+    /// [`Writer::checkpoint_truncate`].
     ///
     /// # Errors
     ///
-    /// A failing migration step yields [`Error::Locked`] for SQLite busy or
-    /// locked errors, [`Error::Corrupt`] for corrupt or not-a-database errors,
-    /// and [`Error::Migration`] for other step errors, whether returned by the
-    /// step or SQLite. After a successful pending step, the runner returns
-    /// [`Error::TransactionEnded`] with the step's 1-based position when the
-    /// connection is in autocommit mode at the time the step returns. Leaving
-    /// the runner's original transaction open avoids that error. A step that
-    /// ended the original transaction and left a replacement still open at
-    /// that time also avoids it; a step that opens a replacement and then
-    /// closes it before returning leaves the connection in autocommit and
-    /// still yields [`Error::TransactionEnded`]. Avoiding that error
-    /// leaves the step to the normal commit, which can itself fail in
-    /// SQLite and be returned as [`Error::Locked`], [`Error::Corrupt`] or
-    /// [`Error::Sqlite`].
+    /// A failing pending migration step yields [`Error::Locked`] for SQLite
+    /// busy or locked errors, [`Error::Corrupt`] for corrupt or not-a-database
+    /// errors, and [`Error::Migration`] (with the step's 1-based position) for
+    /// other step errors, whether returned by the step or SQLite. A pending
+    /// step that returns successfully in autocommit mode yields
+    /// [`Error::TransactionEnded`] with the step's 1-based position
+    /// (`step: Some(position)`); see [`Error::TransactionEnded`] for the full
+    /// post-return decision table (including original or replacement
+    /// transactions still open, replacement closed before return, commit
+    /// failures, and previously committed effects).
     ///
     /// Opening the writer can also fail with [`Error::ReadOnly`] when the
     /// existing database cannot be written. The call can fail with
     /// [`Error::Missing`] when the database does not exist yet,
-    /// [`Error::Locked`] when a reader or writer blocks truncation past the
-    /// lock wait, [`Error::Incompatible`] when the saved schema version is
-    /// past this build's migration steps, [`Error::File`] when a file is
-    /// refused, or [`Error::Corrupt`], [`Error::NotWal`] or [`Error::Sqlite`]
-    /// otherwise.
+    /// [`Error::Locked`] when a reader or writer blocks opening, migration, or
+    /// truncation past the lock wait, [`Error::Incompatible`] when the saved
+    /// schema version is past this build's migration steps, [`Error::File`]
+    /// when a file is refused, or [`Error::Corrupt`], [`Error::NotWal`], or
+    /// [`Error::Sqlite`] otherwise.
     pub fn checkpoint_truncate(&self) -> Result<()> {
         let deadline = Deadline::after(self.lock_wait);
         let mut conn =
@@ -346,7 +348,8 @@ impl Db {
     /// version; a caller that needs the number opens a reader. Go on only
     /// after `Ok`: every error means the store was not shown to be
     /// compatible. The answer is a moment: it reserves nothing. The guards
-    /// stay the writer's own checks: the opening checks of [`Db::open_writer`],
+    /// stay the writer's own checks: the
+    /// [writer opening checks](crate::connection#writer-opening-checks),
     /// then the check under the write lock, which [`Db::write`] makes before
     /// its callback. An owned [`Writer`]'s caller makes that check itself, as
     /// the [`Writer`] documentation shows.

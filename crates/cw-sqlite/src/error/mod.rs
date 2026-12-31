@@ -208,23 +208,64 @@ pub enum Error {
     /// successfully while SQLite reported the connection in autocommit mode,
     /// so no transaction was open when it returned.
     ///
-    /// The transaction is the crate's to manage. Finding the connection
-    /// outside any transaction, the crate did not commit the write or migration
-    /// step, and did not write the step's `user_version`. A replacement
-    /// transaction still open at that check is not detected, so this error is
-    /// bypassed. Bypassing it does not say that the later commit succeeds:
-    /// the call commits that replacement on the normal commit path, for a
-    /// [`crate::Db::write`] callback and for a migration step alike, and that
-    /// commit can itself fail in SQLite, and the failure is returned instead,
-    /// classified as [`Error::Locked`], [`Error::Corrupt`] or
-    /// [`Error::Sqlite`]. For example, SQLite can accept a row that violates
-    /// a deferred foreign key while the replacement transaction is open and
-    /// reject its `COMMIT`.
+    /// The transaction is the crate's to manage: a callback or migration step
+    /// must not run transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, or
+    /// releasing its outer savepoint). After a callback or step returns, the
+    /// crate decides the outcome as follows:
     ///
-    /// When this error is returned, it does not say what became of the
-    /// changes. What SQLite had already committed stays, including a
-    /// `user_version` the step set itself; what was rolled back is gone.
-    /// Read the database to find out.
+    /// | Return | SQLite transaction state | Outcome |
+    /// |---|---|---|
+    /// | `Err` | Open, ended, or replaced | Returns error; rolls back open tx |
+    /// | `Ok` | Original still open | Normal path: writes version (step), commits |
+    /// | `Ok` | Original ended; autocommit | `TransactionEnded`; no commit or version |
+    /// | `Ok` | Replacement closed; autocommit | `TransactionEnded`; no commit or version |
+    /// | `Ok` | Replacement still open | Bypasses error; writes version (step), commits |
+    ///
+    /// - **Unsuccessful callback or step (`Err`).** The post-return autocommit
+    ///   check does not run. [`crate::Db::write`] returns the callback's own
+    ///   error; the migration runner classifies the error as [`Error::Locked`]
+    ///   (busy/locked), [`Error::Corrupt`] (corrupt/not-a-database), or
+    ///   [`Error::Migration`] (with the step's 1-based position). Dropping the
+    ///   transaction rolls back whatever transaction is still open; the crate
+    ///   does not commit or write `user_version`.
+    /// - **Success (`Ok`) with the original transaction still open.** In this
+    ///   ordinary case the autocommit check passes. A migration step writes
+    ///   `PRAGMA user_version` to its 1-based position (classified as
+    ///   [`Error::Locked`], [`Error::Corrupt`], or [`Error::Migration`] on
+    ///   failure), and both [`crate::Db::write`] and a migration step commit.
+    /// - **Success (`Ok`) with no transaction left (autocommit).** Both ending
+    ///   the original transaction without starting another and opening a
+    ///   replacement transaction that is closed before return leave SQLite in
+    ///   autocommit mode at the check. The call returns
+    ///   [`Error::TransactionEnded`] (`step: None` for [`crate::Db::write`],
+    ///   `step: Some(position)` for a migration step), committing nothing and
+    ///   writing no `user_version`.
+    /// - **Success (`Ok`) with a replacement transaction still open.** The
+    ///   post-return check inspects only autocommit mode, so a still-open
+    ///   replacement is not detected and [`Error::TransactionEnded`] is
+    ///   bypassed. The call proceeds on the normal path: a migration step
+    ///   writes `PRAGMA user_version` in that replacement (classified as above
+    ///   on failure), and both [`crate::Db::write`] and a migration step
+    ///   commit it.
+    /// - **Possible commit failure.** Taking the normal commit path (original
+    ///   or replacement still open) does not guarantee the commit succeeds:
+    ///   SQLite can still reject `COMMIT` (for example, on a deferred
+    ///   foreign-key violation accepted while a replacement transaction was
+    ///   open), returning [`Error::Locked`], [`Error::Corrupt`], or
+    ///   [`Error::Sqlite`] instead.
+    /// - **Previously committed effects (including `user_version`).** Neither
+    ///   an `Err` return, nor [`Error::TransactionEnded`], nor a failed
+    ///   `COMMIT` undoes changes SQLite had already committed before the
+    ///   return or failure. Committed schema changes, committed rows, and any
+    ///   `user_version` the callback or step set and committed itself stay;
+    ///   what was rolled back is gone. For a migration step, if `user_version`
+    ///   did not move, the next open runs the step again over those committed
+    ///   changes; if the step moved `user_version` to a version this build's
+    ///   list reaches, the next open continues from that value; if it moved
+    ///   past this build's steps, the next open fails with
+    ///   [`Error::Incompatible`] before any step runs. Returning this error
+    ///   does not say what became of the changes; read the database to find
+    ///   out.
     #[non_exhaustive]
     #[error(
         "{} on {} returned successfully after its transaction ended",
@@ -240,11 +281,11 @@ pub enum Error {
     },
     /// A migration step failed. The crate did not commit its transaction or
     /// write its `user_version`; what was still in that transaction is rolled
-    /// back. What SQLite had already committed stays: for example, a step
-    /// that inserted a row, committed, and then failed leaves that row,
-    /// while the schema definition and `user_version` are unchanged,
-    /// because the committed change touched neither and the runner wrote
-    /// no new version. Read the database to find out what a step committed.
+    /// back. What SQLite had already committed stays (for example, a row
+    /// committed before failing remains while the schema and `user_version`
+    /// stay unchanged if neither was committed); read the database to find
+    /// out. See [`Error::TransactionEnded`] for the full transaction outcome
+    /// table.
     #[non_exhaustive]
     #[error("migration step {step} of {} failed", path.display())]
     Migration {
