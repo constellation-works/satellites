@@ -33,7 +33,7 @@ endef
 help:
 	@echo "satellites make targets"
 	@echo ""
-	@echo "  make ci-prose         Documentation and policy checks run on proven prose-only changes (no Rust builds or test suites): standards-check, architecture-map, readme-releases-test, advisor-gate-test, ci-scope-test, crate-keywords, crate-keywords-test, dependency-direction, mcp-private-runtime, source-style"
+	@echo "  make ci-prose         Documentation and policy checks run on proven prose-only changes (no Rust builds or Rust test suites): standards-check, architecture-map, readme-releases-test, advisor-gate-test, ci-scope-test, crate-keywords, crate-keywords-test, dependency-direction, mcp-private-runtime, architecture-checks-test, source-style"
 	@echo "  make ci-fast          Pre-handoff gate (no workspace build; minimum-test runs offline fixture compiles): ci-prose, minimum-test, fmt-check"
 	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
