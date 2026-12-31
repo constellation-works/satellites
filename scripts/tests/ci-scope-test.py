@@ -1030,6 +1030,32 @@ class CiScopeWorkflowTest(unittest.TestCase):
             encoding="utf-8",
         ).stdout
         self.assertIn("make ci-prose", help_text)
+        # STD-04 §R13: help text is a contract claim and must match the live
+        # ci-prose prerequisites, not merely mention the target.
+        ci_prose_help_line = next(
+            line for line in help_text.splitlines() if "make ci-prose" in line
+        )
+        self.assertIn(
+            "no Rust builds or Rust test suites",
+            ci_prose_help_line,
+            "make help ci-prose line must state (no Rust builds or Rust test suites) "
+            "to match Makefile:245 and README.md:39 (STD-04 §R13)",
+        )
+        self.assertIn(
+            "):",
+            ci_prose_help_line,
+            "make help ci-prose line must enumerate its targets after '):'",
+        )
+        listed_text = ci_prose_help_line.partition("):")[2]
+        listed_targets = [
+            target.strip() for target in listed_text.split(",") if target.strip()
+        ]
+        self.assertEqual(
+            listed_targets,
+            prose_targets,
+            "make help ci-prose line must list exactly the ci-prose prerequisites "
+            "in Makefile (STD-04 §R13)",
+        )
         normalized_help = " ".join(help_text.split())
         self.assertIn(
             "the prior-run prerequisite applies only to agent-main pushes, not pull requests",
