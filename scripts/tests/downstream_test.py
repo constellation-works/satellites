@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import downstream  # noqa: E402
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_CARGO_CONFIG_NAMES = frozenset(("config", "config.toml"))
 _TOOLCHAIN_ENV_KEYS = (
     "CC",
     "CXX",
@@ -33,6 +34,104 @@ _TOOLCHAIN_ENV_KEYS = (
     "COMSPEC",
     "PATHEXT",
 )
+
+
+def _has_ancestor_cargo_config(directory):
+    """Return True if `directory` or any ancestor contains a `.cargo/config[.toml]`."""
+    try:
+        resolved = Path(directory).resolve()
+    except OSError:
+        return True
+
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            entries = list(os.scandir(ancestor))
+        except OSError:
+            # Fail closed if an ancestor cannot be inspected? Wait: root / or
+            # restricted parents on multi-user systems may still allow direct
+            # stat of `.cargo`; probe `.cargo` directly before failing closed.
+            cargo_dir = ancestor / ".cargo"
+            try:
+                cargo_st = os.lstat(cargo_dir)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return True
+            if stat.S_ISLNK(cargo_st.st_mode) or not stat.S_ISDIR(cargo_st.st_mode):
+                return True
+            for name in ("config", "config.toml"):
+                if (cargo_dir / name).exists() or (cargo_dir / name).is_symlink():
+                    return True
+            continue
+
+        for entry in entries:
+            if entry.name.casefold() != ".cargo":
+                continue
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                return True
+            try:
+                cargo_entries = list(os.scandir(entry.path))
+            except OSError:
+                return True
+            for cargo_entry in cargo_entries:
+                if cargo_entry.name.casefold() in _CARGO_CONFIG_NAMES:
+                    return True
+    return False
+
+
+def _default_temp_candidates():
+    """Return candidate temp parent directories, preferring env TMPDIR then system temp."""
+    raw = []
+    for key in ("TMPDIR", "TEMP", "TMP"):
+        value = os.environ.get(key)
+        if value:
+            raw.append(value)
+    if hasattr(os, "confstr"):
+        try:
+            darwin_tmp = os.confstr("CS_DARWIN_USER_TEMP_DIR")
+            if darwin_tmp:
+                raw.append(darwin_tmp)
+        except (OSError, ValueError):
+            pass
+    if os.name == "nt":
+        system_root = os.environ.get("SYSTEMROOT")
+        if system_root:
+            raw.append(str(Path(system_root) / "Temp"))
+    else:
+        raw.extend(("/tmp", "/var/tmp"))
+    raw.append(tempfile.gettempdir())
+
+    seen = set()
+    candidates = []
+    for item in raw:
+        try:
+            resolved = Path(item).resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        candidates.append(resolved)
+    return candidates
+
+
+def _select_trusted_temp_parent(*, candidates=None):
+    """Pick a writable temp parent with no ancestor `.cargo/config[.toml]`; else fail closed."""
+    pool = _default_temp_candidates() if candidates is None else [Path(c) for c in candidates]
+    for candidate in pool:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if not resolved.is_dir() or not os.access(resolved, os.W_OK | os.X_OK):
+            continue
+        if _has_ancestor_cargo_config(resolved):
+            continue
+        return resolved
+    raise RuntimeError(
+        "refusing to create fixture temp root: every candidate temp directory has an "
+        "ancestor .cargo/config or is not writable"
+    )
 
 
 def _resolve_toolchain_binaries(probe_root):
@@ -337,6 +436,7 @@ def isolated_env(root, *, vendor_dir=None, toolchain=None):
         "TEMP": str(tmpdir),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CEILING_DIRECTORIES": str(root.parent),
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_AUTHOR_NAME": "downstream",
         "GIT_AUTHOR_EMAIL": "downstream@example.invalid",
@@ -395,7 +495,10 @@ def git(checkout, *arguments, env=None):
 class DownstreamTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._vendor_tmp = tempfile.TemporaryDirectory(prefix="downstream-vendor-")
+        cls._vendor_tmp = tempfile.TemporaryDirectory(
+            prefix="downstream-vendor-",
+            dir=_select_trusted_temp_parent(),
+        )
         vendor_root = Path(cls._vendor_tmp.name).resolve()
         cls.toolchain = _resolve_toolchain_binaries(vendor_root)
         host_home = os.environ.get("HOME")
@@ -416,7 +519,10 @@ class DownstreamTest(unittest.TestCase):
         cls._vendor_tmp.cleanup()
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(
+            prefix="downstream-test-",
+            dir=_select_trusted_temp_parent(),
+        )
         self.addCleanup(temporary.cleanup)
         self.temp_root = Path(temporary.name).resolve()
         self.env_root = self.temp_root / "env"
@@ -589,7 +695,7 @@ class DownstreamTest(unittest.TestCase):
         self.assertNotIn(str(target_manifest), done.stderr)
 
     def test_local_dependencies_refuses_linked_path_package_manifest(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=_select_trusted_temp_parent()) as temporary:
             root = Path(temporary).resolve()
             other = root / "other"
             other.mkdir()
@@ -1020,6 +1126,87 @@ class DownstreamTest(unittest.TestCase):
             )
         self.assertIn("non-regular archive member", str(raised.exception))
         self.assertFalse((sym_vendor / "demo-0.1.0").exists())
+
+    def test_initial_tmpdir_with_ancestor_cargo_config_is_bypassed(self):
+        caller_tmp = self.temp_root / "caller-tmpdir-with-cargo-config"
+        caller_cargo = caller_tmp / ".cargo"
+        caller_cargo.mkdir(parents=True)
+
+        wrapper_marker = self.temp_root / "ancestor-wrapper-ran"
+        wrapper_script = self.temp_root / "ancestor-wrapper.sh"
+        wrapper_script.write_text(
+            f'#!/bin/sh\necho "ancestor-wrapper $*" >> "{wrapper_marker}"\nexit 99\n',
+            encoding="utf-8",
+        )
+        os.chmod(wrapper_script, 0o700)
+
+        config_path = caller_cargo / "config.toml"
+        config_bytes = (
+            f"[build]\nrustc-wrapper = {json.dumps(str(wrapper_script))}\n"
+        ).encode("utf-8")
+        config_path.write_bytes(config_bytes)
+
+        nested_dir = caller_tmp / "nested" / "sub"
+        nested_dir.mkdir(parents=True)
+        self.assertTrue(_has_ancestor_cargo_config(caller_tmp))
+        self.assertTrue(_has_ancestor_cargo_config(nested_dir))
+
+        # Fail closed when no clean temp candidate exists.
+        with self.assertRaises(RuntimeError) as raised:
+            _select_trusted_temp_parent(candidates=[caller_tmp, nested_dir])
+        self.assertIn("ancestor .cargo/config", str(raised.exception))
+
+        # With caller TMPDIR pointing at the directory carrying .cargo/config.toml,
+        # temp selection bypasses it and runs Cargo without executing the ancestor wrapper.
+        poisoned_env = {
+            "TMPDIR": str(caller_tmp),
+            "TEMP": str(caller_tmp),
+            "TMP": str(caller_tmp),
+        }
+        with mock.patch.dict(os.environ, poisoned_env):
+            selected_parent = _select_trusted_temp_parent()
+            self.assertFalse(selected_parent.is_relative_to(caller_tmp))
+            self.assertFalse(_has_ancestor_cargo_config(selected_parent))
+
+            with tempfile.TemporaryDirectory(
+                prefix="downstream-ancestor-test-",
+                dir=selected_parent,
+            ) as isolated_tmp:
+                isolated_root = Path(isolated_tmp).resolve()
+                env_root = isolated_root / "env"
+                checkout = isolated_root / "program"
+                (checkout / "src").mkdir(parents=True)
+                (checkout / "Cargo.toml").write_text(
+                    MANIFEST.format(dependency='cw-base = "=0.1.0"'),
+                    encoding="utf-8",
+                )
+                (checkout / "src" / "lib.rs").write_text(WORKS, encoding="utf-8")
+                git_env = isolated_env(env_root)
+                git(checkout, "init", "--quiet", ".", env=git_env)
+                git(checkout, "add", "--all", env=git_env)
+                git(checkout, "commit", "--quiet", "--message", "program", env=git_env)
+
+                done = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        SCRIPT,
+                        "--target-dir",
+                        ROOT / "target" / "downstream-test",
+                        checkout,
+                    ],
+                    env=isolated_env(env_root, vendor_dir=self.vendor_dir, toolchain=self.toolchain),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("uses_the_crate ... ok", done.stdout)
+
+        self.assertFalse(wrapper_marker.exists())
+        self.assertEqual(config_path.read_bytes(), config_bytes)
+        self.assertEqual(sorted(p.name for p in caller_tmp.iterdir()), [".cargo", "nested"])
 
 
 if __name__ == "__main__":
