@@ -29,6 +29,10 @@ fail() {
 
 # A crate path through rmcp or tokio, or a bare or aliased import of either.
 named='(^|[^A-Za-z0-9_:])(::)?(rmcp|tokio)( ?::| as |[^A-Za-z0-9_]*$)'
+# A brace-grouped root import (`use { ... }` or `use ::{ ... }`) and a
+# depth-1 member naming rmcp or tokio (bare, aliased, or prefixed with ::).
+root_use_group='(^|[^A-Za-z0-9_])use ?(:: ?)?[{]'
+root_use_member='^ ?(:: ?)?(rmcp|tokio)( ?::| as | ?,| ?[}]| ?$)'
 # `pub` not followed by `(`: visible outside the crate.
 public='(^|[^A-Za-z0-9_])pub( [^(]|$)'
 
@@ -48,17 +52,47 @@ sorted=$(printf '%s\n' "$files" | LC_ALL=C sort) && [ -n "$sorted" ] ||
 while IFS= read -r file; do
   relative=${file#"$root"/}
   case "$file" in
-    "$src"/wire/*) pattern=$public; why='is public in wire/' ;;
-    *) pattern=$named; why='names rmcp or tokio outside wire/' ;;
+    "$src"/wire/*)
+      pattern=$public; group=''; member=''; split_re='[;{}]'
+      why='is public in wire/' ;;
+    *)
+      pattern=$named; group=$root_use_group; member=$root_use_member; split_re=';'
+      why='names rmcp or tokio outside wire/' ;;
   esac
-  hits=$(awk -v pattern="$pattern" '
+  hits=$(SCAN_PATTERN="$pattern" SCAN_GROUP="$group" SCAN_MEMBER="$member" \
+    SCAN_SPLIT="$split_re" awk '
+    # A member starts just after the opening brace or a comma at depth one.
+    # Nested imports such as std::{tokio, io} do not name the tokio crate.
+    function has_root_member(rest, depth, delimiter) {
+      depth = 1
+      while (depth) {
+        if (depth == 1 && rest ~ ENVIRON["SCAN_MEMBER"])
+          return 1
+        if (!match(rest, /[{},]/))
+          return 0
+        delimiter = substr(rest, RSTART, 1)
+        rest = substr(rest, RSTART + 1)
+        if (delimiter == "{") ++depth
+        if (delimiter == "}") --depth
+      }
+      return 0
+    }
+    function has_group(statement, group) {
+      if (!length(group)) return 0
+      while (match(statement, group)) {
+        statement = substr(statement, RSTART + RLENGTH)
+        if (has_root_member(statement)) return 1
+      }
+      return 0
+    }
     { sub(/\/\/.*/, ""); source = source " " $0 }
     END {
       gsub(/[[:space:]]+/, " ", source)
-      count = split(source, statements, /[;{}]/)
+      count = split(source, statements, ENVIRON["SCAN_SPLIT"])
       for (part = 1; part <= count; ++part) {
         statement = statements[part]
-        if (statement ~ pattern) {
+        if (statement ~ ENVIRON["SCAN_PATTERN"] ||
+            has_group(statement, ENVIRON["SCAN_GROUP"])) {
           sub(/^ */, "", statement)
           print substr(statement, 1, 160)
         }
