@@ -353,6 +353,46 @@ class DownstreamTest(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), sentinel)
         self.assertNotIn(str(outside), done.stderr)
 
+    def test_case_variant_manifest_symlink_is_refused_before_cargo(self):
+        (self.checkout / "src").mkdir(parents=True)
+        (self.checkout / "src" / "lib.rs").write_text(WORKS)
+        real_manifest = self.checkout / "real.toml"
+        sentinel = b"not valid toml = [\n"
+        real_manifest.write_bytes(sentinel)
+        (self.checkout / "CARGO.TOML").symlink_to("real.toml")
+        git(self.checkout, "init", "--quiet", ".")
+        git(self.checkout, "add", "--all")
+        git(self.checkout, "commit", "--quiet", "--message", "case-variant manifest link")
+        done = self.assert_refused("CARGO.TOML")
+        self.assertEqual(real_manifest.read_bytes(), sentinel)
+        self.assertNotIn("cargo metadata", done.stderr)
+
+    def test_case_variant_dot_cargo_config_symlink_is_refused_before_cargo(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        settings = self.checkout / "settings.toml"
+        sentinel = b"not valid toml = [\n"
+        settings.write_bytes(sentinel)
+        cargo_dir = self.checkout / ".CARGO"
+        cargo_dir.mkdir()
+        (cargo_dir / "CONFIG.TOML").symlink_to("../settings.toml")
+        git(self.checkout, "add", "settings.toml", ".CARGO")
+        git(self.checkout, "commit", "--quiet", "--message", "case-variant cargo config link")
+        done = self.assert_refused(".CARGO/CONFIG.TOML")
+        self.assertEqual(settings.read_bytes(), sentinel)
+        self.assertNotIn("cargo metadata", done.stderr)
+
+    def test_benign_internal_file_symlink_control_succeeds(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        (self.checkout / "AGENTS.md").write_text("guide\n")
+        (self.checkout / "CLAUDE.md").symlink_to("AGENTS.md")
+        git(self.checkout, "add", "AGENTS.md", "CLAUDE.md")
+        git(self.checkout, "commit", "--quiet", "--message", "benign internal link")
+        before = self.state()
+        done = self.run_script(sys.executable, "-c", 'print("downstream command ran")')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("downstream command ran", done.stdout)
+        self.assertEqual(self.state(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

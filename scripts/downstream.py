@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +138,24 @@ def move_pins(text, crates):
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _MAX_SYMLINK_DEPTH = 40
+_RESERVED_MANIFEST_NAMES = frozenset(("cargo.toml", "cargo.lock"))
+
+
+def _fold_segment(segment):
+    """Normalize a path segment for case- and Unicode-normalization-insensitive checks."""
+    return unicodedata.normalize("NFC", segment).casefold()
+
+
+def _is_manifest_name(name):
+    return _fold_segment(name) == "cargo.toml"
+
+
+def _is_reserved_manifest_name(name):
+    return _fold_segment(name) in _RESERVED_MANIFEST_NAMES
+
+
+def _has_cargo_config_dir(parts):
+    return any(_fold_segment(part) == ".cargo" for part in parts)
 
 
 def _open_dir_nofollow(path, *, dir_fd=None, label=None):
@@ -199,7 +218,7 @@ def _write_file_atomic_nofollow(dir_fd, filename, content, *, mode, label):
 def _reject_symlink_layout(clone_root, link_path, rel_path):
     """Refuse symlinks that escape the clone or target manifests, config, or dirs."""
     rel_text = rel_path.as_posix()
-    if rel_path.name == "Cargo.toml" or ".cargo" in rel_path.parts:
+    if _is_reserved_manifest_name(rel_path.name) or _has_cargo_config_dir(rel_path.parts):
         raise PrepareError(f"unsupported symlink in checkout: {rel_text}")
 
     current = link_path
@@ -214,7 +233,11 @@ def _reject_symlink_layout(clone_root, link_path, rel_path):
         if not candidate.is_relative_to(clone_root):
             raise PrepareError(f"unsupported symlink outside clone: {rel_text}")
         candidate_rel = candidate.relative_to(clone_root)
-        if candidate_rel == Path(".") or candidate_rel.name == "Cargo.toml" or ".cargo" in candidate_rel.parts:
+        if (
+            candidate_rel == Path(".")
+            or _is_reserved_manifest_name(candidate_rel.name)
+            or _has_cargo_config_dir(candidate_rel.parts)
+        ):
             raise PrepareError(f"unsupported symlink layout in checkout: {rel_text}")
         prefix = clone_root
         for segment in candidate_rel.parts[:-1]:
@@ -242,8 +265,13 @@ def _reject_symlink_layout(clone_root, link_path, rel_path):
 
 
 def _validate_clone_tree(clone):
-    """Reject unsupported link layouts before reading, editing, or running Cargo."""
+    """Reject unsupported link layouts before reading, editing, or running Cargo.
+
+    Returns the tracked regular manifest paths inside `clone` (matching
+    `Cargo.toml` case-insensitively).
+    """
     clone_root = clone.resolve()
+    manifests = []
     staged = output(["git", "ls-files", "--stage", "-z"], clone)
     for record in staged.split("\0"):
         if not record:
@@ -255,10 +283,12 @@ def _validate_clone_tree(clone):
         rel = Path(rel_text)
         if rel.is_absolute() or ".." in rel.parts:
             raise PrepareError(f"unsupported path in checkout: {rel_text}")
-        if rel.name == "Cargo.toml" and mode not in ("100644", "100755"):
+        if _is_reserved_manifest_name(rel.name) and mode not in ("100644", "100755"):
             raise PrepareError(f"unsupported linked or non-regular manifest: {rel_text}")
-        if ".cargo" in rel.parts and mode == "120000":
+        if _has_cargo_config_dir(rel.parts) and mode == "120000":
             raise PrepareError(f"unsupported symlink in checkout: {rel_text}")
+        if _is_manifest_name(rel.name):
+            manifests.append(rel_text)
 
     stack = [clone_root]
     while stack:
@@ -276,14 +306,15 @@ def _validate_clone_tree(clone):
                 _reject_symlink_layout(clone_root, entry_path, rel)
             elif entry.is_dir(follow_symlinks=False):
                 stack.append(entry_path)
-            elif rel.name == "Cargo.toml" and not entry.is_file(follow_symlinks=False):
+            elif _is_reserved_manifest_name(rel.name) and not entry.is_file(follow_symlinks=False):
                 raise PrepareError(f"manifest is not a regular file: {rel.as_posix()}")
+    return manifests
 
 
 def _rewrite_clone_manifest(clone_root, manifest_rel, crates):
     """Read and rewrite a regular manifest inside `clone_root` via dir_fd + O_NOFOLLOW."""
     rel = Path(manifest_rel)
-    if rel.is_absolute() or ".." in rel.parts or not rel.parts or rel.name != "Cargo.toml":
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts or not _is_manifest_name(rel.name):
         raise PrepareError(f"unsupported manifest path: {manifest_rel}")
 
     opened_dirs = []
@@ -420,13 +451,9 @@ def prepare(checkout, scratch, crates, *, target_dir=None):
     scratch_root = Path(scratch).resolve()
     clone = scratch_root / "checkout"
     output(["git", "clone", "--quiet", "--no-hardlinks", checkout, clone], scratch_root)
-    _validate_clone_tree(clone)
+    manifests = _validate_clone_tree(clone)
     moved = {}
-    for manifest in output(
-        ["git", "ls-files", "-z", "--", "Cargo.toml", "**/Cargo.toml"], clone
-    ).split("\0"):
-        if not manifest:
-            continue
+    for manifest in manifests:
         found = _rewrite_clone_manifest(clone, manifest, crates)
         moved.update({name: (old, new) for name, old, new in found})
     patch(scratch_root, crates, target_dir=target_dir)
