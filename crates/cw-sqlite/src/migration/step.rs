@@ -11,23 +11,16 @@ use std::fmt;
 ///
 /// When a step returns an error, the runner reports [`crate::Error::Locked`]
 /// for SQLite busy or locked errors, [`crate::Error::Corrupt`] for corrupt
-/// or not-a-database errors, and [`crate::Error::Migration`] for other step
-/// errors. A step that returns successfully after its transaction ended,
-/// leaving the connection in autocommit, fails with [`crate::Error::TransactionEnded`],
-/// and the runner neither commits nor writes `user_version`. A replacement
-/// transaction still open when the step returns bypasses that error: the
-/// runner writes the new `user_version` in it and commits it on the normal
-/// path, and that commit can itself fail in SQLite (for example, on a
-/// deferred foreign-key violation accepted while the replacement was open),
-/// with the failure returned instead as [`crate::Error::Locked`],
-/// [`crate::Error::Corrupt`] or [`crate::Error::Sqlite`]. What SQLite had
-/// already committed stays, whether the step then returns successfully or
-/// with an error: schema and row changes, and a `user_version` the step set
-/// itself. If the version did not move, the next open runs the step again
-/// over those changes; if the step moved it to a version this build's list
-/// reaches, the next open goes on from that value. A saved version newer
-/// than the available migrations is refused on the next open with
-/// [`crate::Error::Incompatible`], before any step runs.
+/// or not-a-database errors, and [`crate::Error::Migration`] (with the step's
+/// 1-based position) for other step errors. A step that returns successfully
+/// with no transaction open fails with [`crate::Error::TransactionEnded`]
+/// (`step: Some(position)`), and the runner neither commits nor writes
+/// `user_version`. See [`crate::Error::TransactionEnded`] for the full
+/// post-return transaction decision table, including open or closed
+/// replacement transactions, commit failures, and previously committed
+/// effects (including a `user_version` the step set itself, which decides
+/// whether the next open retries the step, continues from a reached version,
+/// or fails with [`crate::Error::Incompatible`] before any step runs).
 ///
 /// A step must not change the connection's busy handler or `busy_timeout`
 /// either: the handler is the crate's, and it holds the lock wait of the
