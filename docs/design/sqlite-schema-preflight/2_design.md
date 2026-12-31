@@ -157,7 +157,7 @@ A read-only command is not preflighted. It appends nothing.
 
 **When the caller fails closed.** Always, on any error from the preflight. An unsettled result is a refusal, never a reason to try the write and see.
 
-**The gap this leaves, and the choice.** The preflight ends before the started line is appended, and nothing is held between them. A newer build can migrate the store in that interval. Then the started line is appended. If the migration was committed before the command's writer opens, the writer's opening checks can refuse the command before it takes the write lock: an existing file is probed through a reader before the read-write open, the new connection rechecks the version before the switch to WAL, and the migration runner reads it again before deciding whether a step is pending. If the newer version becomes visible only after the writer has opened, `Db::write`'s check under its write lock refuses the command instead. Either way the outcome line records the refusal: two lines, in the kit's audit format, in the log of a store that became newer in between. The store itself is not written.
+**The gap this leaves, and the choice.** The preflight ends before the started line is appended, and nothing is held between them. A newer build can migrate the store in that interval. Then the started line is appended. If the migration was committed before the command's writer opens, the writer's opening checks can refuse the command before it takes the write lock: an existing file's read-write connection is opened and checked `is_readonly` (`Error::ReadOnly`) before a reader probes it — still before that connection executes SQL or WAL recovery — and the connection then rechecks the version before the switch to WAL, and the migration runner reads it again before deciding whether a step is pending. If the newer version becomes visible only after the writer has opened, `Db::write`'s check under its write lock refuses the command instead. Either way the outcome line records the refusal: two lines, in the kit's audit format, in the log of a store that became newer in between. The store itself is not written.
 
 There were two contracts to choose from, and the operator chose the first on 2026-11-30:
 
@@ -169,7 +169,7 @@ The [decisions](4_decisions.md) hold the reasons.
 ## 8. What does not change
 
 - `Db::read_strict` still refuses a missing `-wal` or `-shm` and never gives a row from the main file alone. Since ORB-41834 it probes the main file header and schema through SQLite and may report damage there as `Error::Corrupt`. A rollback journal suppresses the probe; with a nonempty WAL only not-a-database is reported corrupt. The probe does not inspect every table or index page, so `WalUnavailable` does not certify data pages; see the [decision](4_decisions.md#a-strict-read-may-say-that-the-main-file-is-damaged).
-- `Db::read`, `Db::write` and `Db::open_writer` are untouched, the writer's read of the version before its read-write open included.
+- `Db::read`, `Db::write` and `Db::open_writer` are untouched by the preflight, the writer's reader version probe — still before its read-write connection executes SQL or WAL recovery, and now after that connection's opening `is_readonly` check — included.
 - The on-disk format is untouched.
 - The crate's version is the operator's to bump.
 

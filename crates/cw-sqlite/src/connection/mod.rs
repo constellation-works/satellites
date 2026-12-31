@@ -133,20 +133,27 @@
 //! takes its transient recovery locks for that work without an explicit
 //! transaction here.
 //!
-//! 1. **Existing-file probe, rollback fallback, or missing-file handling.**
-//!    After resolving the directory and inspecting the database and its
-//!    `-wal`, `-shm`, and `-journal` companions through `cw-fs`:
-//!    - **Existing file:** probed first through a read-only reader before the
-//!      read-write open, so a newer database is refused without WAL recovery
-//!      by a read-write connection. The probe is attempted first in every
-//!      existing-file case — including one with a `-journal` beside it; a
-//!      `-journal`'s presence alone never skips the probe or implies fallback.
-//!      Only when that probe fails with `SQLITE_READONLY_ROLLBACK` (a
-//!      read-only connection cannot play a rollback journal back) does the
-//!      writer fall back to the read-write recovery path in step 2, letting
-//!      SQLite play the journal back to the store's last commit before step 2
-//!      checks the version on the recovered store. Any other probe error
-//!      (such as [`crate::Error::Incompatible`], [`crate::Error::Corrupt`],
+//! 1. **Existing-file read-only check and probe, rollback fallback, or
+//!    missing-file handling.** After resolving the directory and inspecting
+//!    the database and its `-wal`, `-shm`, and `-journal` companions through
+//!    `cw-fs`:
+//!    - **Existing file:** the read-write connection is opened and checked
+//!      with `is_readonly` first — [`crate::Error::ReadOnly`] if SQLite
+//!      opened the main file read-only — without executing SQL, reading a
+//!      page, or touching a sidecar. Only then is the file probed through a
+//!      read-only reader, before that read-write connection executes any SQL
+//!      or WAL recovery, so a newer database is refused without WAL recovery
+//!      by the read-write connection and a read-only database with a newer
+//!      version fails with `Error::ReadOnly` before the probe runs. The probe
+//!      is attempted in every existing-file case — including one with a
+//!      `-journal` beside it; a `-journal`'s presence alone never skips the
+//!      probe or implies fallback. Only when that probe fails with
+//!      `SQLITE_READONLY_ROLLBACK` (a read-only connection cannot play a
+//!      rollback journal back) does the writer fall back to the read-write
+//!      recovery path in step 2, letting SQLite play the journal back to the
+//!      store's last commit before step 2 checks the version on the recovered
+//!      store. Any other probe error (such as
+//!      [`crate::Error::Incompatible`], [`crate::Error::Corrupt`],
 //!      [`crate::Error::Locked`], [`crate::Error::File`], or another
 //!      [`crate::Error::Sqlite`]) fails the open immediately.
 //!    - **Missing file and missing-file race:** a file absent when the call
@@ -156,13 +163,16 @@
 //!      `create_if_missing` inspects or wins the atomic create
 //!      (`AlreadyExists`), `create_if_missing` inspects that other opener's
 //!      file and takes it as existing — with no probe of its own — rather
-//!      than failing the open; step 2 then checks its version.
+//!      than failing the open; step 2 then opens it read-write, checks
+//!      `is_readonly`, and checks its version.
 //!      [`crate::Db::checkpoint_truncate`] instead takes the refuse path for
 //!      a missing file and returns [`crate::Error::Missing`] without creating
 //!      anything.
-//! 2. **Read-write open and pre-WAL version recheck.** The new read-write
-//!    connection returns [`crate::Error::ReadOnly`] if SQLite opened the main
-//!    file read-only, installs defensive pragmas, the call deadline busy
+//! 2. **Read-write open and pre-WAL version recheck.** The read-write
+//!    connection — opened and checked with `is_readonly` in step 1 for an
+//!    existing file, opened here for a newly created or raced-in file —
+//!    returns [`crate::Error::ReadOnly`] if SQLite opened the main file
+//!    read-only, installs defensive pragmas, the call deadline busy
 //!    handler, and `PersistWal`, and — with checkpoint-on-close temporarily
 //!    disabled — rechecks `PRAGMA user_version` before switching to WAL. This
 //!    runs for every file (probed, rollback-fallback, newly created, or raced
