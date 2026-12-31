@@ -17,6 +17,12 @@ crates, published for anyone to use.
   row to the README's Crates table in the same change.
 - Update affected docs in the same change as the code. Edit this file only when a rule, a
   command or a pointer in it changes; describing a feature goes in that feature's docs.
+- When scoping a task that changes a documented `cw-cli` command, rendering rule, or output
+  contract (including design reconciliations), inspect both overview and feature sections of
+  `crates/cw-cli/README.md` and `crates/cw-cli/src/lib.rs` before filing, checking each
+  affected mode separately (for example JSON vs. human text and error paths). Add only the
+  files whose claims need edits to `context_files` at creation; leave read-only references
+  and unrelated internal changes unlocked, and keep feature details in the crate.
 - Never commit secrets: not in code, docs, records, commit messages or filenames.
 
 ## Branching
