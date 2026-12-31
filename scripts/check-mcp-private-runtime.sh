@@ -37,7 +37,7 @@ fail() {
 # A crate path through rmcp or tokio, or a bare or aliased import of either.
 named='(^|[^A-Za-z0-9_:])(::)?(rmcp|tokio)( ?::| as |[^A-Za-z0-9_]*$)'
 # A brace-grouped root import (`use { ... }` or `use ::{ ... }`) and a
-# depth-1 member naming rmcp or tokio (bare, aliased, or prefixed with ::).
+# root-level member naming rmcp or tokio (bare, aliased, or prefixed with ::).
 root_use_group='(^|[^A-Za-z0-9_])use ?(:: ?)?[{]'
 root_use_member='^ ?(:: ?)?(rmcp|tokio)( ?::| as | ?,| ?[}]| ?$)'
 # `pub` not followed by `(`: visible outside the crate.
@@ -71,19 +71,27 @@ while IFS= read -r file; do
   # awk would otherwise consume the loop's heredoc as its input.
   hits=$(SCAN_PATTERN="$pattern" SCAN_GROUP="$group" SCAN_MEMBER="$member" \
     SCAN_SPLIT="$split_re" awk '
-    # A member starts just after the opening brace or a comma at depth one.
-    # Nested imports such as std::{tokio, io} do not name the tokio crate.
-    function has_root_member(rest, depth, delimiter) {
+    # A member starts just after the opening brace or a comma in a root-level
+    # group. Unprefixed nested groups such as {tokio} or ::{tokio} inside
+    # use { ... } stay at root level; path-prefixed groups such as
+    # std::{tokio, io} and anything nested inside them do not.
+    function has_root_member(rest, depth, delimiter, prefix, is_root) {
       depth = 1
+      is_root[1] = 1
       while (depth) {
-        if (depth == 1 && rest ~ ENVIRON["SCAN_MEMBER"])
+        if (is_root[depth] && rest ~ ENVIRON["SCAN_MEMBER"])
           return 1
         if (!match(rest, /[{},]/))
           return 0
+        prefix = substr(rest, 1, RSTART - 1)
         delimiter = substr(rest, RSTART, 1)
         rest = substr(rest, RSTART + 1)
-        if (delimiter == "{") ++depth
-        if (delimiter == "}") --depth
+        if (delimiter == "{") {
+          is_root[depth + 1] = is_root[depth] && (prefix ~ /^ ?(:: ?)?$/)
+          ++depth
+        } else if (delimiter == "}") {
+          --depth
+        }
       }
       return 0
     }

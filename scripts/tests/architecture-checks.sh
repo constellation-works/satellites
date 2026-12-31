@@ -96,7 +96,18 @@ for declaration in \
     'pub use {::tokio, std::io};' \
     'pub use ::{rmcp, std::io};' \
     'pub use{tokio, std::io};' \
-    'pub use {std::{io, fmt}, tokio, core::mem};'; do
+    'pub use {std::{io, fmt}, tokio, core::mem};' \
+    'pub use {std::io, {tokio}, core::fmt};' \
+    'pub use {::{tokio}, std::io};' \
+    'pub use ::{{tokio}, std::io};' \
+    'pub use {std::io, ::{rmcp}, core::fmt};' \
+    'pub use {{{tokio}}, std::io};' \
+    'pub use {{tokio, std::io}};' \
+    'pub use {std::io, { :: { rmcp as sdk } }, core::fmt};' \
+    'pub use {std::{io}, {::tokio}};' \
+    'pub use {std::io, {}, tokio};' \
+    'pub use {std::io, {tokio::spawn}, core::fmt};' \
+    'pub use {std::io, {rmcp::{self, Server}}, core::fmt};'; do
     printf '%s\n' "$declaration" >"$mcp/lib.rs"
     check "$declaration" mcp-private-runtime 1 'names rmcp or tokio outside wire/'
 done
@@ -107,6 +118,13 @@ for declaration in \
     'use {foo::tokio, std::io};' \
     'use foo::{tokio, bar};' \
     'pub use {std::{tokio, io}, core::fmt};' \
+    'pub use {std::{{tokio, io}}, core::fmt};' \
+    'pub use foo::{{tokio, bar}};' \
+    'pub use {::{std::{tokio, io}}, core::fmt};' \
+    'pub use {std::{io, {tokio}}, core::fmt};' \
+    'pub use {std::io, {tokio_util::codec}, core::fmt};' \
+    'pub use {std::io, {foo::tokio}, core::fmt};' \
+    'pub use {std::io, ::foo::{rmcp, bar}};' \
     'pub use {tokio_util::codec, std::io};' \
     '// pub use {tokio, std::io};'; do
     printf '%s\n' "$declaration" >"$mcp/lib.rs"
