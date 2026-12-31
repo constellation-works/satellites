@@ -66,9 +66,33 @@ printf 'let _ = std::io::stdin();\n' >"$app/src/lib.rs"
 check 'stdin outside confirmation' dependency-direction 1 'outside src/confirmation/'
 : >"$app/src/lib.rs"
 
-for declaration in 'pub use tokio;' 'pub use tokio as runtime;' 'use rmcp as sdk;'; do
+for declaration in \
+    'pub use tokio;' \
+    'pub use tokio as runtime;' \
+    'use rmcp as sdk;' \
+    'pub use {tokio, std::io};' \
+    'use {rmcp, std::io};' \
+    'pub use {std::io, tokio, std::fmt};' \
+    'pub use {rmcp as sdk, std::io};' \
+    'pub use {std::io, tokio as rt, std::fmt};' \
+    'pub use {::tokio, std::io};' \
+    'pub use ::{rmcp, std::io};' \
+    'pub use{tokio, std::io};' \
+    'pub use {std::{io, fmt}, tokio, core::mem};'; do
     printf '%s\n' "$declaration" >"$mcp/lib.rs"
     check "$declaration" mcp-private-runtime 1 'names rmcp or tokio outside wire/'
+done
+printf 'pub use {\n    tokio,\n    std::io,\n};\n' >"$mcp/lib.rs"
+check 'multiline brace-grouped tokio import' mcp-private-runtime 1 'names rmcp or tokio outside wire/'
+for declaration in \
+    'pub use {std::io, core::fmt};' \
+    'use {foo::tokio, std::io};' \
+    'use foo::{tokio, bar};' \
+    'pub use {std::{tokio, io}, core::fmt};' \
+    'pub use {tokio_util::codec, std::io};' \
+    '// pub use {tokio, std::io};'; do
+    printf '%s\n' "$declaration" >"$mcp/lib.rs"
+    check "$declaration" mcp-private-runtime 0 ''
 done
 : >"$mcp/lib.rs"
 printf 'pub struct Service;\n' >"$mcp/wire/mod.rs"
