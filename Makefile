@@ -48,13 +48,15 @@ help:
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 R1 singular names and offline layout/names checker tests (layout runs in standards-check)"
 	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + examples-test + fresh-project-test + downstream-test + hostile-env-test)"
-	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml). Pull requests"
-	@echo "                        outside main proven to change only unshipped prose Markdown, and agent-main"
-	@echo "                        pushes proven to change only unshipped prose Markdown with a passing prior"
-	@echo "                        CI run on agent-main for the pushed base, run make ci-prose on Linux instead"
-	@echo "                        and skip Linux builds, tests and packaging with an explicit notice. For scope selection,"
-	@echo "                        the prior-run prerequisite applies only to agent-main pushes, not pull requests."
-	@echo "                        Native macOS runs only on mac-ci PRs and manual dispatches."
+	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml)."
+	@echo "                        CI scope:"
+	@echo "                          CI runs full Linux checks except on changes outside main proven to touch only"
+	@echo "                          unshipped prose Markdown, where Linux runs make ci-prose and skips builds, tests"
+	@echo "                          and packaging with an explicit notice. For scope selection, the prior-run"
+	@echo "                          prerequisite applies only to agent-main pushes, not pull requests: an agent-main"
+	@echo "                          push needs the latest completed push or workflow_dispatch CI run on agent-main"
+	@echo "                          for its base commit to have succeeded. Native macOS runs only on mac-ci PRs and"
+	@echo "                          manual dispatches. Linux scope never selects native runs."
 	@echo "                        Before tagging, verify native success on the exact release commit."
 	@echo "                        Full Linux CI also runs the following checks:"
 	@echo "                        sh scripts/semver.sh, cargo package --workspace --locked,"
@@ -252,15 +254,8 @@ ci-fast: ci-prose minimum-test fmt-check
 
 ci-lint: clippy doc deny
 
-# Shared check suite. Linux CI runs make ci-prose instead on pull requests
-# outside main proven to change only unshipped prose Markdown, and on
-# agent-main pushes proven to change only unshipped prose Markdown with a
-# passing prior CI run on agent-main for the pushed base (the prior-run
-# prerequisite applies only to agent-main pushes, not pull requests), skipping
-# Rust builds, tests, packaging and Linux release checks with an explicit notice.
-# Native macOS runs independently for mac-ci PRs and manual dispatches.
-# Full Linux CI adds semver, package, minimum-dependency and Rust 1.89 checks in
-# .github/workflows/ci.yml.
+# Shared check suite. For CI scope selection and extra Linux release checks,
+# see `make help` above, README.md and .github/workflows/ci.yml.
 ci: ci-fast ci-lint test examples-test fresh-project-test downstream-test hostile-env-test
 
 redact-bench:

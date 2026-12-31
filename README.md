@@ -45,19 +45,24 @@ because the runtime check uses a shared build directory. Keep target sources und
 `examples/` so the fresh-project check can copy them at their original paths, including
 `examples/<name>/main.rs`.
 
-[CI](.github/workflows/ci.yml) runs the full Linux suite and the release checks below.
-For a change proven to touch only unshipped prose Markdown outside `main`, Linux runs
-`make ci-prose` and reports the skipped build, tests and packaging. Only pushes to
-`agent-main` require the latest completed CI run for the base commit on that branch,
-among `push` and `workflow_dispatch` runs, to have succeeded to take this shortcut.
-Build inputs, shipped files, mixed changes, uncertain scope and manual runs keep full
-Linux checks. A newer integration push replaces a pending push in dispatch order.
+<!-- ci-scope-summary:begin -->
+[CI](.github/workflows/ci.yml) runs full Linux checks except on changes outside `main`
+proven to touch only unshipped prose Markdown, where Linux runs `make ci-prose` and
+skips builds, tests and packaging with an explicit notice. For scope selection, the
+prior-run prerequisite applies only to `agent-main` pushes, not pull requests: an
+`agent-main` push needs the latest completed `push` or `workflow_dispatch` CI run on
+`agent-main` for its base commit to have succeeded. Native macOS runs only on `mac-ci`
+PRs and manual dispatches. Linux scope never selects native runs.
+<!-- ci-scope-summary:end -->
+
+Full Linux runs execute the shared suite and the release checks below. Build inputs,
+shipped files, mixed changes, uncertain scope and manual runs keep full Linux checks.
+A newer integration push replaces a pending push in dispatch order.
 
 The only required CI check for `agent-main` is `ci (ubuntu-latest)`. We reserve scarce
-macOS runners for explicit requests and release verification. Native macOS CI
-runs on pull requests labeled `mac-ci` and on manual dispatch. Otherwise GitHub
-reports the macOS jobs as skipped, even when uncertain scope or missing base
-coverage triggers the full Linux suite.
+macOS runners for explicit requests and release verification. Without `mac-ci` on a PR
+or a manual dispatch, GitHub reports the macOS jobs as skipped, even when uncertain
+scope or missing base coverage triggers the full Linux suite.
 
 Apply the label to the version PR before the final push. PRs touching `cw-sandbox`,
 `cw-supervise` or `cw-fs` must carry `mac-ci` from the start. Use it for other
