@@ -51,10 +51,50 @@ def cargo(project, *arguments, target=None):
     )
 
 
+def copy_example_tree(crate, project, example_root):
+    """Copy every file under examples/ to its original path in `project`.
+
+    A nested example needs the module files beside its entry point, and a
+    shared module under examples/ must arrive at its original path too, or
+    the reader's build cannot recreate the crate's. A file or directory
+    that resolves outside examples/, including through a symlink, is an
+    error.
+    """
+    root = example_root.resolve()
+    if not root.is_relative_to(Path(crate).resolve()):
+        raise RuntimeError(
+            f"examples/ resolves outside the crate: {os.path.relpath(example_root, crate)}"
+        )
+    pending = [(example_root, frozenset())]
+    while pending:
+        directory, ancestors = pending.pop()
+        resolved = directory.resolve()
+        if resolved in ancestors:
+            continue
+        if not resolved.is_relative_to(root):
+            raise RuntimeError(
+                "example file resolves outside examples/: "
+                f"{os.path.relpath(directory, crate)}"
+            )
+        for entry in sorted(directory.iterdir(), key=lambda path: path.name):
+            if entry.is_dir():
+                pending.append((entry, ancestors | {resolved}))
+            elif entry.is_file() or entry.is_symlink():
+                if not entry.resolve().is_relative_to(root):
+                    raise RuntimeError(
+                        "example file resolves outside examples/: "
+                        f"{os.path.relpath(entry, crate)}"
+                    )
+                output = project / os.path.relpath(entry, crate)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(entry.read_bytes())
+
+
 def write_examples(crate, project, targets):
     """Copy the target sources and declare them under their Cargo names."""
     declarations = []
     example_root = crate / "examples"
+    validated = []
     for target in targets:
         source = Path(os.path.normpath(target["src_path"]))
         relative = os.path.relpath(source, crate)
@@ -64,9 +104,17 @@ def write_examples(crate, project, targets):
             raise RuntimeError(
                 f'example {target["name"]} has a source outside examples/: {relative}'
             )
-        output = project / relative
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(source.read_bytes())
+        validated.append((target, relative))
+    # Copy the whole examples/ tree, not only each entry point, so the
+    # companion files a nested example's modules need travel with it.
+    if example_root.is_dir():
+        copy_example_tree(crate, project, example_root)
+    else:
+        for _target, relative in validated:
+            output = project / relative
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes((crate / relative).read_bytes())
+    for target, relative in validated:
         declarations.append(
             f'\n[[example]]\nname = {json.dumps(target["name"])}\n'
             f'path = {json.dumps(relative)}\n'

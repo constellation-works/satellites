@@ -62,6 +62,9 @@ if [ "$step" = "$STUB_FAIL_STEP" ]; then
 fi
 if [ "$step" = check ] && [ -n "$STUB_EXAMPLE_NAME" ]; then
     test -f "$STUB_EXAMPLE_PATH"
+    if [ -n "${STUB_HELPER_PATH:-}" ]; then
+        test -f "$STUB_HELPER_PATH"
+    fi
     expected=$(printf 'name = "%s"' "$STUB_EXAMPLE_NAME")
     while IFS= read -r line; do
         if [ "$line" = "$expected" ]; then
@@ -85,7 +88,8 @@ def crate_files(name, version, manifest_tail, examples):
     }
 
 
-def write_crate_archive(path, name, version, *, readme=None, manifest_tail="", examples=None):
+def write_crate_archive(path, name, version, *, readme=None, manifest_tail="", examples=None,
+                        contents=None):
     """Write a minimal `.crate` tarball with the given Cargo example layout."""
     stem = f"{name}-{version}"
     if examples is None:
@@ -93,6 +97,9 @@ def write_crate_archive(path, name, version, *, readme=None, manifest_tail="", e
     files = crate_files(name, version, manifest_tail, examples)
     if readme is not None:
         files["README.md"] = readme.encode("utf-8")
+    if contents:
+        for rel_name, payload in contents.items():
+            files[rel_name] = payload.encode("utf-8") if isinstance(payload, str) else payload
     path.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path, "w:gz") as archive:
         for rel_name, payload in files.items():
@@ -137,7 +144,8 @@ class FreshProjectTest(unittest.TestCase):
         )
 
     def run_project(self, *, failure="", diagnostic="", terminate=False, manifest_tail="",
-                    examples=None, expected_name="", expected_path=""):
+                    examples=None, expected_name="", expected_path="", expected_helper_path="",
+                    contents=None):
         with tempfile.TemporaryDirectory(dir=self.root) as scratch:
             project_root = Path(scratch)
             stub = project_root / "cargo"
@@ -148,7 +156,7 @@ class FreshProjectTest(unittest.TestCase):
             write_crate_archive(
                 project_root / "demo-0.1.0.crate", "demo", "0.1.0",
                 readme="cargo add demo registry-dependency\ncargo add later-dependency\n",
-                manifest_tail=manifest_tail, examples=examples,
+                manifest_tail=manifest_tail, examples=examples, contents=contents,
             )
             done = subprocess.run(
                 [sys.executable, "-I", "-B", str(FRESH_PROJECT), str(project_root)],
@@ -163,6 +171,7 @@ class FreshProjectTest(unittest.TestCase):
                     "STUB_TERMINATE": "1" if terminate else "0",
                     "STUB_EXAMPLE_NAME": expected_name,
                     "STUB_EXAMPLE_PATH": expected_path,
+                    "STUB_HELPER_PATH": expected_helper_path,
                     "REAL_CARGO": shutil.which("cargo"),
                     "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")),
                 },
@@ -188,6 +197,50 @@ class FreshProjectTest(unittest.TestCase):
                     done.stdout, "fresh project: 1 examples of 1 packed crates compile\n"
                 )
                 self.assertEqual(calls, ["add-path", "add-registry", "add-registry", "check"])
+
+    def test_fresh_project_copies_nested_example_companion_files(self):
+        done, calls = self.run_project(
+            examples=("examples/nested/main.rs", "examples/nested/helper.rs"),
+            expected_name="nested", expected_path="examples/nested/main.rs",
+            expected_helper_path="examples/nested/helper.rs",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "fresh project: 1 examples of 1 packed crates compile\n")
+        self.assertEqual(calls, ["add-path", "add-registry", "add-registry", "check"])
+
+    def test_fresh_project_compiles_multi_file_nested_example(self):
+        """A packed nested example with a sibling module compiles as a reader builds it."""
+        with tempfile.TemporaryDirectory(dir=self.root) as scratch:
+            project_root = Path(scratch).resolve()
+            write_crate_archive(
+                project_root / "demo-0.1.0.crate", "demo", "0.1.0",
+                examples=("examples/nested/main.rs", "examples/nested/helper.rs"),
+                contents={
+                    "src/lib.rs": "pub fn answer() -> u8 { 42 }\n",
+                    "README.md": "cargo add demo\n",
+                    "examples/nested/main.rs": (
+                        "mod helper;\n"
+                        "fn main() { assert_eq!(helper::value(), demo::answer()); }\n"
+                    ),
+                    "examples/nested/helper.rs": "pub fn value() -> u8 { 42 }\n",
+                },
+            )
+            done = subprocess.run(
+                [sys.executable, "-I", "-B", str(FRESH_PROJECT), str(project_root)],
+                cwd=project_root,
+                env={
+                    **os.environ,
+                    "HOME": str(project_root),
+                    "TMPDIR": str(project_root),
+                    "RUSTUP_HOME": os.environ.get(
+                        "RUSTUP_HOME", str(Path.home() / ".rustup")
+                    ),
+                },
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "fresh project: 1 examples of 1 packed crates compile\n")
+        self.assertEqual(done.stderr, "")
 
     def test_fresh_project_rejects_examples_outside_examples_directory(self):
         source = "demo/entry.rs"
