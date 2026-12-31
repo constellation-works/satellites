@@ -44,6 +44,24 @@ check() {
     fi
 }
 
+# Run the mcp-private-runtime check from $scratch with a relative root, so a
+# leading component that looks like an awk assignment or an option reaches
+# the script exactly as a caller in that directory would pass it.
+check_relative() {
+    label=$1 relroot=$2 expected=$3 needle=$4 needle2=$5
+    actual=0
+    (cd -- "$scratch" && sh "$scripts/check-mcp-private-runtime.sh" "$relroot") \
+        >"$scratch/output" 2>&1 || actual=$?
+    if [ "$actual" -ne "$expected" ] ||
+        { [ -n "$needle" ] && ! grep -Fq -- "$needle" "$scratch/output"; } ||
+        { [ -n "$needle2" ] && ! grep -Fq -- "$needle2" "$scratch/output"; }; then
+        printf '%s: expected status %s and diagnostics %s / %s, got %s\n' \
+            "$label" "$expected" "$needle" "$needle2" "$actual" >&2
+        cat "$scratch/output" >&2
+        failures=$((failures + 1))
+    fi
+}
+
 check 'allowed imports and absent optional examples' dependency-direction 0 ''
 check 'allowed wire visibility and comments' mcp-private-runtime 0 ''
 for module in fs env process; do
@@ -98,6 +116,29 @@ done
 printf 'pub struct Service;\n' >"$mcp/wire/mod.rs"
 check 'public wire item' mcp-private-runtime 1 'is public in wire/'
 : >"$mcp/wire/mod.rs"
+
+# A relative root must not reach awk as an operand: repo=1 looks like an awk
+# assignment, which also lets awk consume the scan loop's stdin and skip the
+# remaining files, and -repo looks like an option. Both files must be
+# flagged, and an unreadable file must still be a cannot-run failure.
+rel_root="$scratch/repo=1"
+mkdir -p "$rel_root/crates/cw-mcp/src/wire"
+printf 'pub(crate) struct Service;\n' >"$rel_root/crates/cw-mcp/src/wire/mod.rs"
+printf 'pub use tokio;\n' >"$rel_root/crates/cw-mcp/src/a.rs"
+printf 'pub use rmcp;\n' >"$rel_root/crates/cw-mcp/src/b.rs"
+check_relative 'relative root with = parsed as awk assignment' 'repo=1' 1 \
+    'crates/cw-mcp/src/a.rs names rmcp or tokio outside wire/' \
+    'crates/cw-mcp/src/b.rs names rmcp or tokio outside wire/'
+printf '// clean\n' >"$rel_root/crates/cw-mcp/src/a.rs"
+printf '// clean\n' >"$rel_root/crates/cw-mcp/src/b.rs"
+mv "$rel_root/crates/cw-mcp/src/b.rs" "$scratch/source.rs"
+ln -s "$scratch/missing.rs" "$rel_root/crates/cw-mcp/src/b.rs"
+check_relative 'relative root with = and unreadable file' 'repo=1' 2 'cannot read or scan' ''
+mv -f "$scratch/source.rs" "$rel_root/crates/cw-mcp/src/b.rs"
+mv "$rel_root" "$scratch/-repo"
+printf 'pub use tokio;\n' >"$scratch/-repo/crates/cw-mcp/src/a.rs"
+check_relative 'relative root starting with -' '-repo' 1 \
+    'crates/cw-mcp/src/a.rs names rmcp or tokio outside wire/' ''
 
 # Inject producer failures without relying on the current user's permissions.
 for tool in find sort; do
