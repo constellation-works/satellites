@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "downstream.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import downstream  # noqa: E402
 
 MANIFEST = """\
 [package]
@@ -75,15 +77,19 @@ class DownstreamTest(unittest.TestCase):
         git(self.checkout, "commit", "--quiet", "--message", "other crate")
 
     def state(self):
-        files = {
-            path.relative_to(self.checkout): path.read_bytes()
-            for path in self.checkout.rglob("*")
-            if path.is_file() and ".git" not in path.parts
-        }
+        entries = {}
+        for path in sorted(self.checkout.rglob("*")):
+            if ".git" in path.parts:
+                continue
+            rel = path.relative_to(self.checkout)
+            if path.is_symlink():
+                entries[rel] = ("symlink", os.readlink(path))
+            elif path.is_file():
+                entries[rel] = ("file", path.read_bytes())
         return (
             git(self.checkout, "rev-parse", "HEAD"),
             git(self.checkout, "status", "--porcelain", "--ignored"),
-            files,
+            entries,
         )
 
     def run_script(self, *command):
@@ -205,26 +211,187 @@ class DownstreamTest(unittest.TestCase):
         other = self.checkout / "other"
         (other / "src").mkdir(parents=True)
         (other / "src" / "lib.rs").write_text("")
-        (other / "Cargo.toml").symlink_to(ROOT / "crates" / "cw-base" / "Cargo.toml")
+        target_manifest = ROOT / "crates" / "cw-base" / "Cargo.toml"
+        before_target = target_manifest.read_bytes()
+        (other / "Cargo.toml").symlink_to(target_manifest)
         git(self.checkout, "add", "other")
         git(self.checkout, "commit", "--quiet", "--message", "linked manifest")
-        done = self.assert_refused("resolved packages do not match this checkout")
-        self.assertIn("/other/Cargo.toml", done.stderr)
+        done = self.assert_refused("other/Cargo.toml")
+        self.assertEqual(target_manifest.read_bytes(), before_target)
+        self.assertNotIn(str(target_manifest), done.stderr)
 
-    def test_a_linked_manifest_outside_the_clone_is_left_alone(self):
+    def test_local_dependencies_refuses_linked_path_package_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            other = root / "other"
+            other.mkdir()
+            linked_manifest = other / "Cargo.toml"
+            linked_manifest.symlink_to(ROOT / "crates" / "cw-base" / "Cargo.toml")
+            crates = downstream.local_crates()
+            version, _ = crates["cw-base"]
+            graph = {
+                "packages": [
+                    {
+                        "id": "path+file:///program#0.1.0",
+                        "name": "program",
+                        "version": "0.1.0",
+                        "source": None,
+                        "manifest_path": str(root / "Cargo.toml"),
+                    },
+                    {
+                        "id": f"path+file://{other}#cw-base@{version}",
+                        "name": "cw-base",
+                        "version": version,
+                        "source": None,
+                        "manifest_path": str(linked_manifest),
+                    },
+                ],
+                "resolve": {
+                    "nodes": [
+                        {
+                            "id": "path+file:///program#0.1.0",
+                            "dependencies": [f"path+file://{other}#cw-base@{version}"],
+                        }
+                    ]
+                },
+            }
+            with self.assertRaises(downstream.PrepareError) as raised:
+                downstream.local_dependencies(graph, crates)
+            self.assertIn("resolved packages do not match this checkout", str(raised.exception))
+            self.assertIn("/other/Cargo.toml", str(raised.exception))
+
+    def test_root_manifest_symlink_to_outside_sentinel_is_refused(self):
+        outside = self.checkout.parent / "outside-root.toml"
+        sentinel = (
+            MANIFEST.format(dependency='cw-base = "=0.1.0"')
+            .replace("\n", "\r\n")
+            .encode("utf-8")
+        )
+        outside.write_bytes(sentinel)
+        (self.checkout / "src").mkdir(parents=True)
+        (self.checkout / "src" / "lib.rs").write_text(WORKS)
+        (self.checkout / "Cargo.toml").symlink_to(outside)
+        git(self.checkout, "init", "--quiet", ".")
+        git(self.checkout, "add", "--all")
+        git(self.checkout, "commit", "--quiet", "--message", "root link")
+        done = self.assert_refused("Cargo.toml")
+        self.assertEqual(outside.read_bytes(), sentinel)
+        self.assertNotIn(str(outside), done.stderr)
+
+    def test_nested_manifest_symlink_to_outside_sentinel_is_refused(self):
         self.program('cw-base = "=0.1.0"', WORKS)
         outside = self.checkout.parent / "outside.toml"
-        original = MANIFEST.format(dependency='cw-base = "=0.1.0"')
-        outside.write_text(original)
-        fixture = self.checkout / "fixture"
-        fixture.mkdir()
+        sentinel = (
+            MANIFEST.format(dependency='cw-base = "=0.1.0"')
+            .replace("\n", "\r\n")
+            .encode("utf-8")
+        )
+        outside.write_bytes(sentinel)
+        fixture = self.checkout / "fixture" / "sub"
+        fixture.mkdir(parents=True)
         (fixture / "Cargo.toml").symlink_to(outside)
         git(self.checkout, "add", "fixture")
         git(self.checkout, "commit", "--quiet", "--message", "linked fixture")
-        done = self.run_script()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("uses_the_crate ... ok", done.stdout)
-        self.assertEqual(outside.read_text(), original)
+        done = self.assert_refused("fixture/sub/Cargo.toml")
+        self.assertEqual(outside.read_bytes(), sentinel)
+        self.assertNotIn(str(outside), done.stderr)
+
+    def test_nested_directory_symlink_to_outside_sentinel_is_refused(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        outside_dir = self.checkout.parent / "outside-member"
+        (outside_dir / "src").mkdir(parents=True)
+        (outside_dir / "src" / "lib.rs").write_text("")
+        sentinel_manifest = outside_dir / "Cargo.toml"
+        sentinel = MANIFEST.format(dependency='cw-base = "=0.1.0"').encode("utf-8")
+        sentinel_manifest.write_bytes(sentinel)
+        nested = self.checkout / "nested"
+        nested.mkdir()
+        (nested / "member").symlink_to(outside_dir)
+        git(self.checkout, "add", "nested")
+        git(self.checkout, "commit", "--quiet", "--message", "nested dir link")
+        done = self.assert_refused("nested/member")
+        self.assertEqual(sentinel_manifest.read_bytes(), sentinel)
+        self.assertNotIn(str(outside_dir), done.stderr)
+
+    def test_internal_linked_manifest_is_refused(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        nested = self.checkout / "nested"
+        nested.mkdir()
+        (nested / "Cargo.toml").symlink_to("../Cargo.toml")
+        git(self.checkout, "add", "nested")
+        git(self.checkout, "commit", "--quiet", "--message", "internal linked manifest")
+        self.assert_refused("nested/Cargo.toml")
+
+    def test_checkout_named_dot_cargo_does_not_alias_scratch_config(self):
+        self.checkout = self.checkout.parent / ".cargo"
+        self.program('cw-base = "=0.1.0"', WORKS)
+        outside = self.checkout.parent / "outside-config.toml"
+        sentinel = b"# caller sentinel config\n"
+        outside.write_bytes(sentinel)
+        (self.checkout / "AGENTS.md").write_text("guide\n")
+        (self.checkout / "CLAUDE.md").symlink_to("AGENTS.md")
+        git(self.checkout, "add", "AGENTS.md", "CLAUDE.md")
+        git(self.checkout, "commit", "--quiet", "--message", "benign internal link")
+        before = self.state()
+        done = self.run_script(sys.executable, "-c", 'print("downstream command ran")')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("downstream command ran", done.stdout)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(outside.read_bytes(), sentinel)
+
+    def test_tracked_dot_cargo_config_symlink_is_refused(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        outside = self.checkout.parent / "outside-cargo-config.toml"
+        sentinel = b"# caller sentinel cargo config\n"
+        outside.write_bytes(sentinel)
+        cargo_dir = self.checkout / ".cargo"
+        cargo_dir.mkdir()
+        (cargo_dir / "config.toml").symlink_to(outside)
+        git(self.checkout, "add", ".cargo")
+        git(self.checkout, "commit", "--quiet", "--message", "linked cargo config")
+        done = self.assert_refused(".cargo/config.toml")
+        self.assertEqual(outside.read_bytes(), sentinel)
+        self.assertNotIn(str(outside), done.stderr)
+
+    def test_case_variant_manifest_symlink_is_refused_before_cargo(self):
+        (self.checkout / "src").mkdir(parents=True)
+        (self.checkout / "src" / "lib.rs").write_text(WORKS)
+        real_manifest = self.checkout / "real.toml"
+        sentinel = b"not valid toml = [\n"
+        real_manifest.write_bytes(sentinel)
+        (self.checkout / "CARGO.TOML").symlink_to("real.toml")
+        git(self.checkout, "init", "--quiet", ".")
+        git(self.checkout, "add", "--all")
+        git(self.checkout, "commit", "--quiet", "--message", "case-variant manifest link")
+        done = self.assert_refused("CARGO.TOML")
+        self.assertEqual(real_manifest.read_bytes(), sentinel)
+        self.assertNotIn("cargo metadata", done.stderr)
+
+    def test_case_variant_dot_cargo_config_symlink_is_refused_before_cargo(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        settings = self.checkout / "settings.toml"
+        sentinel = b"not valid toml = [\n"
+        settings.write_bytes(sentinel)
+        cargo_dir = self.checkout / ".CARGO"
+        cargo_dir.mkdir()
+        (cargo_dir / "CONFIG.TOML").symlink_to("../settings.toml")
+        git(self.checkout, "add", "settings.toml", ".CARGO")
+        git(self.checkout, "commit", "--quiet", "--message", "case-variant cargo config link")
+        done = self.assert_refused(".CARGO/CONFIG.TOML")
+        self.assertEqual(settings.read_bytes(), sentinel)
+        self.assertNotIn("cargo metadata", done.stderr)
+
+    def test_benign_internal_file_symlink_control_succeeds(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        (self.checkout / "AGENTS.md").write_text("guide\n")
+        (self.checkout / "CLAUDE.md").symlink_to("AGENTS.md")
+        git(self.checkout, "add", "AGENTS.md", "CLAUDE.md")
+        git(self.checkout, "commit", "--quiet", "--message", "benign internal link")
+        before = self.state()
+        done = self.run_script(sys.executable, "-c", 'print("downstream command ran")')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("downstream command ran", done.stdout)
+        self.assertEqual(self.state(), before)
 
 
 if __name__ == "__main__":
