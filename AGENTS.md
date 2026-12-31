@@ -38,16 +38,22 @@ crates, published for anyone to use.
 - [Advisor review rules](docs/advisor-review.md) describe the GitHub controls,
   their prerequisites and how to verify enforcement. Treat missing evidence as a hold.
 - `make ci-fast` and `make ci-lint` must pass before a task moves to review.
-- [CI](.github/workflows/ci.yml) runs full Linux checks except on proven unshipped
-  prose outside `main`. There Linux runs `make ci-prose`. Only `agent-main` pushes need a
-  successful latest completed `push` or `workflow_dispatch` CI run on the base SHA
-  and branch for this shortcut. See [check selection](README.md).
+- Check selection (see [README.md](README.md#development)):
+  <!-- ci-scope-summary:begin -->
+  [CI](.github/workflows/ci.yml) runs full Linux checks except on changes outside
+  `main` proven to touch only unshipped prose Markdown, where Linux runs
+  `make ci-prose` and skips builds, tests and packaging with an explicit notice.
+  For scope selection, the prior-run prerequisite applies only to `agent-main`
+  pushes, not pull requests: an `agent-main` push needs the latest completed
+  `push` or `workflow_dispatch` CI run on `agent-main` for its base commit to
+  have succeeded. Native macOS runs only on `mac-ci` PRs and manual dispatches.
+  Linux scope never selects native runs.
+  <!-- ci-scope-summary:end -->
 - Add `mac-ci` to version PRs and PRs touching `cw-sandbox`, `cw-supervise` or
-  `cw-fs`, and optionally to other Mac-specific changes. Native macOS checks run
-  on labeled PRs and manual dispatches only. Sandbox candidates need successful
-  native evidence for the exact candidate revision; before tagging, verify a
-  successful native job and gate on the exact release commit. A skipped check gives
-  no coverage.
+  `cw-fs`, and optionally to other Mac-specific changes. Sandbox candidates need
+  successful native evidence for the exact candidate revision; before tagging,
+  verify a successful native job and gate on the exact release commit. A skipped
+  check gives no coverage.
 
 ## Tests
 

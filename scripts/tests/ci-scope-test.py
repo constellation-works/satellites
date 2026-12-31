@@ -16,6 +16,221 @@ import urllib.parse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+GUIDE_PATH = REPO_ROOT / "AGENTS.md"
+README_PATH = REPO_ROOT / "README.md"
+
+PRIOR_RUN_SCOPE_CLAIM = (
+    "the prior-run prerequisite applies only to agent-main pushes, not pull requests"
+)
+NATIVE_MACOS_SCOPE_CLAIM = (
+    "Native macOS runs only on mac-ci PRs and manual dispatches."
+)
+SCOPE_SUMMARY_BEGIN = "<!-- ci-scope-summary:begin -->"
+SCOPE_SUMMARY_END = "<!-- ci-scope-summary:end -->"
+CANON_BEGIN = "<!-- canon:begin -->"
+CANON_END = "<!-- canon:end -->"
+HELP_SCOPE_HEADER = "CI scope:"
+_SCOPE_MARKER_RE = re.compile(
+    rf"(?P<begin>{re.escape(SCOPE_SUMMARY_BEGIN)})"
+    rf"|(?P<end>{re.escape(SCOPE_SUMMARY_END)})"
+)
+_HELP_SCOPE_HEADER_RE = re.compile(
+    rf"^(?P<indent>[ \t]*){re.escape(HELP_SCOPE_HEADER)}(?P<rest>.*)$"
+)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)\s]+(?:\s+\"[^\"]*\")?\)")
+_MD_CODE_RE = re.compile(r"(`+)(.+?)\1", re.S)
+
+
+def check_ci_scope_summary_parity(guide_text, readme_text, help_text):
+    """Compare bounded CI scope summaries across AGENTS.md, README.md and make help."""
+    summaries = {
+        "AGENTS.md": normalize_scope_summary(
+            extract_markdown_scope_summary(
+                guide_text, "AGENTS.md", exclude_canon_block=True
+            )
+        ),
+        "README.md": normalize_scope_summary(
+            extract_markdown_scope_summary(
+                readme_text, "README.md", exclude_canon_block=False
+            )
+        ),
+        "make help": normalize_scope_summary(
+            extract_help_scope_summary(help_text, "make help")
+        ),
+    }
+
+    grouped = {}
+    for surface, summary in summaries.items():
+        grouped.setdefault(summary, []).append(surface)
+
+    if len(grouped) > 1:
+        outliers = [
+            (surfaces[0], summary)
+            for summary, surfaces in grouped.items()
+            if len(surfaces) == 1
+        ]
+        majority = [
+            (surfaces, summary)
+            for summary, surfaces in grouped.items()
+            if len(surfaces) == 2
+        ]
+        if len(outliers) == 1 and len(majority) == 1:
+            divergent_surface, divergent_text = outliers[0]
+            aligned_surfaces, aligned_text = majority[0]
+            raise AssertionError(
+                f"divergent CI scope summary in {divergent_surface} "
+                f"(does not match {', '.join(aligned_surfaces)}): "
+                f"got {divergent_text!r}, expected {aligned_text!r} (STD-04 §R13)"
+            )
+        details = "; ".join(
+            f"{surface}={summary!r}" for surface, summary in summaries.items()
+        )
+        raise AssertionError(
+            "divergent CI scope summaries across AGENTS.md, README.md, make help: "
+            f"{details} (STD-04 §R13)"
+        )
+
+    canonical = next(iter(grouped))
+    if PRIOR_RUN_SCOPE_CLAIM not in canonical:
+        raise AssertionError(
+            "aligned CI scope summary across AGENTS.md, README.md, make help must "
+            f"preserve the prior-run scope claim {PRIOR_RUN_SCOPE_CLAIM!r} (STD-04 §R13)"
+        )
+    if NATIVE_MACOS_SCOPE_CLAIM not in canonical:
+        raise AssertionError(
+            "aligned CI scope summary across AGENTS.md, README.md, make help must "
+            f"preserve the native macOS claim {NATIVE_MACOS_SCOPE_CLAIM!r} (STD-04 §R13)"
+        )
+    return canonical
+
+
+def extract_markdown_scope_summary(text, surface, *, exclude_canon_block=False):
+    """Extract the single bounded CI scope summary from a Markdown document."""
+    searchable = _strip_canon_managed_block(text) if exclude_canon_block else text
+    blocks = []
+    open_end = None
+    for match in _SCOPE_MARKER_RE.finditer(searchable):
+        if match.group("begin") is not None:
+            if open_end is not None:
+                raise AssertionError(
+                    f"{surface}: repeated {SCOPE_SUMMARY_BEGIN} before "
+                    f"{SCOPE_SUMMARY_END} (STD-04 §R13)"
+                )
+            open_end = match.end()
+        else:
+            if open_end is None:
+                raise AssertionError(
+                    f"{surface}: unexpected {SCOPE_SUMMARY_END} without "
+                    f"matching {SCOPE_SUMMARY_BEGIN} (STD-04 §R13)"
+                )
+            blocks.append(searchable[open_end : match.start()])
+            open_end = None
+
+    if open_end is not None:
+        raise AssertionError(
+            f"{surface}: unclosed {SCOPE_SUMMARY_BEGIN} (STD-04 §R13)"
+        )
+    if not blocks:
+        scope_note = " outside the canon managed block" if exclude_canon_block else ""
+        raise AssertionError(
+            f"{surface}: missing bounded CI scope summary{scope_note} "
+            f"({SCOPE_SUMMARY_BEGIN} ... {SCOPE_SUMMARY_END}) (STD-04 §R13)"
+        )
+    if len(blocks) > 1:
+        raise AssertionError(
+            f"{surface}: repeated bounded CI scope summary "
+            f"(found {len(blocks)}) (STD-04 §R13)"
+        )
+    if not blocks[0].strip():
+        raise AssertionError(
+            f"{surface}: empty bounded CI scope summary (STD-04 §R13)"
+        )
+    return blocks[0]
+
+
+def _strip_canon_managed_block(text):
+    """Remove the read-only canon managed block from AGENTS.md before scanning."""
+    kept_lines = []
+    in_canon = False
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if not in_canon and stripped == CANON_BEGIN:
+            in_canon = True
+            continue
+        if in_canon:
+            if stripped == CANON_END:
+                in_canon = False
+            continue
+        kept_lines.append(line)
+    return "".join(kept_lines)
+
+
+def extract_help_scope_summary(help_text, surface="make help"):
+    """Extract the single bounded CI scope summary from rendered `make help`."""
+    lines = help_text.splitlines()
+    blocks = []
+    index = 0
+    while index < len(lines):
+        match = _HELP_SCOPE_HEADER_RE.match(lines[index])
+        if match is None or (match.group("rest") and not match.group("rest")[0].isspace()):
+            index += 1
+            continue
+        header_indent = len(match.group("indent").expandtabs(8))
+        parts = []
+        inline_rest = match.group("rest").strip()
+        if inline_rest:
+            parts.append(inline_rest)
+        index += 1
+        while index < len(lines):
+            candidate = lines[index]
+            if not candidate.strip():
+                break
+            next_header = _HELP_SCOPE_HEADER_RE.match(candidate)
+            if next_header is not None and (
+                not next_header.group("rest") or next_header.group("rest")[0].isspace()
+            ):
+                break
+            leading = candidate[: len(candidate) - len(candidate.lstrip(" \t"))]
+            if len(leading.expandtabs(8)) <= header_indent:
+                break
+            parts.append(candidate.strip())
+            index += 1
+        blocks.append("\n".join(parts))
+
+    if not blocks:
+        raise AssertionError(
+            f"{surface}: missing bounded CI scope summary ({HELP_SCOPE_HEADER}) (STD-04 §R13)"
+        )
+    if len(blocks) > 1:
+        raise AssertionError(
+            f"{surface}: repeated bounded CI scope summary "
+            f"({HELP_SCOPE_HEADER} found {len(blocks)} times) (STD-04 §R13)"
+        )
+    if not blocks[0].strip():
+        raise AssertionError(
+            f"{surface}: empty bounded CI scope summary under {HELP_SCOPE_HEADER} (STD-04 §R13)"
+        )
+    return blocks[0]
+
+
+def normalize_scope_summary(raw_text):
+    """Normalize line wrapping and Markdown presentation without altering wording."""
+    text = re.sub(r"(?m)^\s*>\s?", "", raw_text)
+    text = re.sub(r"^\s*[-*]\s+", "", text.strip())
+    text = _MD_LINK_RE.sub(r"\1", text)
+    text = _MD_CODE_RE.sub(_strip_code_span, text)
+    text = re.sub(r"(?<!\w)\*\*([^*]+)\*\*(?!\w)", r"\1", text)
+    text = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", text)
+    text = re.sub(r"(?<!\w)__([^_]+)__(?!\w)", r"\1", text)
+    text = re.sub(r"(?<!\w)_([^_]+)_(?!\w)", r"\1", text)
+    return " ".join(text.split())
+
+
+def _strip_code_span(match):
+    inner = match.group(2)
+    if inner.startswith(" ") and inner.endswith(" ") and inner.strip(" "):
+        return inner[1:-1]
+    return inner
 
 
 def _strip_comment(line):
@@ -1058,13 +1273,14 @@ class CiScopeWorkflowTest(unittest.TestCase):
         )
         normalized_help = " ".join(help_text.split())
         self.assertIn(
-            "the prior-run prerequisite applies only to agent-main pushes, not pull requests",
+            PRIOR_RUN_SCOPE_CLAIM,
             normalized_help,
             "make help must scope the prior-CI-run prerequisite to agent-main pushes (STD-04 §R13)",
         )
         self.assertIn(
-            "Native macOS runs only on mac-ci PRs and manual dispatches.",
+            NATIVE_MACOS_SCOPE_CLAIM,
             normalized_help,
+            "make help must state that native macOS runs only on mac-ci PRs and manual dispatches (STD-04 §R13)",
         )
 
     def _assert_help_identifies_command(self, help_text, command):
@@ -2219,6 +2435,227 @@ class CiScopeClassifierTest(unittest.TestCase):
             {"EVENT_NAME": "pull_request", "BASE_REF": "agent-main", "PR_BASE": base_sha2},
         )
         self.assertEqual(outputs2.get("prose_only"), "false")
+
+
+class CiScopeSummaryParityTest(unittest.TestCase):
+    CANONICAL_SUMMARY = (
+        "CI runs full Linux checks except on changes outside main proven to touch only "
+        "unshipped prose Markdown, where Linux runs make ci-prose and skips builds, tests "
+        "and packaging with an explicit notice. For scope selection, the prior-run "
+        "prerequisite applies only to agent-main pushes, not pull requests: an agent-main "
+        "push needs the latest completed push or workflow_dispatch CI run on agent-main "
+        "for its base commit to have succeeded. Native macOS runs only on mac-ci PRs and "
+        "manual dispatches. Linux scope never selects native runs."
+    )
+
+    def _build_aligned_fixtures(self):
+        guide = (
+            "# satellites — agent guide\n\n"
+            "## Gates\n\n"
+            "- Check selection (see [README.md](README.md#development)):\n"
+            f"  {SCOPE_SUMMARY_BEGIN}\n"
+            "  [CI](.github/workflows/ci.yml) runs full Linux checks except on changes\n"
+            "  outside `main` proven to touch only unshipped prose Markdown, where Linux\n"
+            "  runs `make ci-prose` and skips builds, tests and packaging with an explicit\n"
+            "  notice. For scope selection, the prior-run prerequisite applies **only** to\n"
+            "  `agent-main` pushes, not pull requests: an `agent-main` push needs the\n"
+            "  latest completed `push` or `workflow_dispatch` CI run on `agent-main` for\n"
+            "  its base commit to have succeeded. Native macOS runs only on `mac-ci` PRs\n"
+            "  and manual dispatches. Linux scope never selects native runs.\n"
+            f"  {SCOPE_SUMMARY_END}\n\n"
+            f"{CANON_BEGIN}\n"
+            "## Standards from the constellation canon\n"
+            f"{CANON_END}\n"
+        )
+        readme = (
+            "## Development\n\n"
+            f"{SCOPE_SUMMARY_BEGIN}\n"
+            "[CI](.github/workflows/ci.yml) runs full Linux checks except on changes outside `main` proven to touch only unshipped prose Markdown,\n"
+            "where Linux runs `make ci-prose` and skips builds, tests and packaging with an explicit notice. For scope selection,\n"
+            "the prior-run prerequisite applies only to `agent-main` pushes, not pull requests: an `agent-main` push needs the latest completed `push` or `workflow_dispatch` CI run on `agent-main` for its base commit to have succeeded.\n"
+            "Native macOS runs only on `mac-ci` PRs and manual dispatches. Linux scope never selects native runs.\n"
+            f"{SCOPE_SUMMARY_END}\n\n"
+            "Before tagging, dispatch `ci.yml` on the release branch.\n"
+        )
+        help_text = (
+            "satellites make targets\n\n"
+            "  make ci               Shared check suite\n"
+            "                        Linux CI runs more after make ci (.github/workflows/ci.yml).\n"
+            "                        CI scope:\n"
+            "                          CI runs full Linux checks except on changes outside main proven\n"
+            "                          to touch only unshipped prose Markdown, where Linux runs\n"
+            "                          make ci-prose and skips builds, tests and packaging with an\n"
+            "                          explicit notice. For scope selection, the prior-run\n"
+            "                          prerequisite applies only to agent-main pushes, not pull\n"
+            "                          requests: an agent-main push needs the latest completed push\n"
+            "                          or workflow_dispatch CI run on agent-main for its base\n"
+            "                          commit to have succeeded. Native macOS runs only on mac-ci\n"
+            "                          PRs and manual dispatches. Linux scope never selects native\n"
+            "                          runs.\n"
+            "                        Before tagging, verify native success on the exact release commit.\n"
+        )
+        return {"guide": guide, "readme": readme, "help": help_text}
+
+    def test_live_guide_readme_and_make_help_scope_summaries_match(self):
+        # STD-04 §R13 structural guard: keep the bounded CI selection summary aligned
+        # across AGENTS.md (outside the canon managed block), README.md and rendered make help.
+        guide_text = GUIDE_PATH.read_text(encoding="utf-8")
+        readme_text = README_PATH.read_text(encoding="utf-8")
+        help_text = subprocess.run(
+            ["make", "help"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        ).stdout
+        canonical = check_ci_scope_summary_parity(guide_text, readme_text, help_text)
+        self.assertIn(PRIOR_RUN_SCOPE_CLAIM, canonical)
+        self.assertIn(NATIVE_MACOS_SCOPE_CLAIM, canonical)
+
+    def test_fixtures_accept_matching_summaries_with_different_wrapping_and_markdown(self):
+        fixtures = self._build_aligned_fixtures()
+        canonical = check_ci_scope_summary_parity(
+            fixtures["guide"], fixtures["readme"], fixtures["help"]
+        )
+        self.assertEqual(canonical, self.CANONICAL_SUMMARY)
+
+        # Also accept bulleted Markdown wrapping and single-line inline `CI scope:` help text.
+        bulleted_guide = (
+            f"{SCOPE_SUMMARY_BEGIN}\n"
+            "- [CI](.github/workflows/ci.yml) runs *full* Linux checks except on changes outside\n"
+            "  `main` proven to touch only unshipped prose Markdown, where Linux runs `make ci-prose`\n"
+            "  and skips builds, tests and packaging with an explicit notice. For scope selection,\n"
+            "  the prior-run prerequisite applies only to `agent-main` pushes, not pull requests:\n"
+            "  an `agent-main` push needs the latest completed `push` or `workflow_dispatch` CI run\n"
+            "  on `agent-main` for its base commit to have succeeded. Native macOS runs only on\n"
+            "  `mac-ci` PRs and manual dispatches. Linux scope never selects native runs.\n"
+            f"{SCOPE_SUMMARY_END}\n"
+        )
+        inline_help = (
+            "  make ci               Shared check suite\n"
+            f"                        CI scope: {self.CANONICAL_SUMMARY}\n"
+            "                        Before tagging, verify native success.\n"
+        )
+        self.assertEqual(
+            check_ci_scope_summary_parity(bulleted_guide, fixtures["readme"], inline_help),
+            self.CANONICAL_SUMMARY,
+        )
+
+    def test_fixtures_reject_missing_and_repeated_summaries_identifying_surface(self):
+        fixtures = self._build_aligned_fixtures()
+        guide = fixtures["guide"]
+        readme = fixtures["readme"]
+        help_text = fixtures["help"]
+        guide_in_canon_only = (
+            "# satellites — agent guide\n\n"
+            f"{CANON_BEGIN}\n"
+            f"{SCOPE_SUMMARY_BEGIN}\n"
+            f"{self.CANONICAL_SUMMARY}\n"
+            f"{SCOPE_SUMMARY_END}\n"
+            f"{CANON_END}\n"
+        )
+        repeated_block = (
+            f"\n{SCOPE_SUMMARY_BEGIN}\n{self.CANONICAL_SUMMARY}\n{SCOPE_SUMMARY_END}\n"
+        )
+        cases = [
+            ("missing summary in AGENTS.md", "# guide only\n", readme, help_text, "AGENTS.md", "missing"),
+            ("summary only inside AGENTS.md canon block", guide_in_canon_only, readme, help_text, "AGENTS.md", "missing"),
+            ("unclosed summary marker in AGENTS.md", f"{SCOPE_SUMMARY_BEGIN}\n{self.CANONICAL_SUMMARY}\n", readme, help_text, "AGENTS.md", "unclosed"),
+            ("repeated summary in AGENTS.md", guide + repeated_block, readme, help_text, "AGENTS.md", "repeated"),
+            ("missing summary in README.md", guide, "# readme only\n", help_text, "README.md", "missing"),
+            ("orphan end marker in README.md", guide, f"{self.CANONICAL_SUMMARY}\n{SCOPE_SUMMARY_END}\n", help_text, "README.md", "unexpected"),
+            ("empty summary in README.md", guide, f"{SCOPE_SUMMARY_BEGIN}\n   \n{SCOPE_SUMMARY_END}\n", help_text, "README.md", "empty"),
+            ("repeated summary in README.md", guide, readme + repeated_block, help_text, "README.md", "repeated"),
+            ("missing summary in make help", guide, readme, "  make ci   Shared check suite\n", "make help", "missing"),
+            (
+                "empty summary under CI scope in make help",
+                guide,
+                readme,
+                "  make ci   Shared check suite\n            CI scope:\n            Before tagging.\n",
+                "make help",
+                "empty",
+            ),
+            (
+                "repeated summary in make help",
+                guide,
+                readme,
+                help_text + f"                        CI scope:\n                          {self.CANONICAL_SUMMARY}\n",
+                "make help",
+                "repeated",
+            ),
+        ]
+        for label, bad_guide, bad_readme, bad_help, expected_surface, expected_kind in cases:
+            with self.subTest(label=label):
+                with self.assertRaises(AssertionError) as raised:
+                    check_ci_scope_summary_parity(bad_guide, bad_readme, bad_help)
+                message = str(raised.exception)
+                self.assertIn(expected_surface, message)
+                self.assertIn(expected_kind, message)
+
+    def _replace_wrapped_phrase(self, text, pattern, replacement):
+        updated, count = re.subn(pattern, replacement, text, count=1)
+        self.assertEqual(
+            count,
+            1,
+            f"fixture mutation pattern {pattern!r} must match exactly once",
+        )
+        return updated
+
+    def test_fixtures_reject_isolated_surface_divergence_and_policy_drift(self):
+        fixtures = self._build_aligned_fixtures()
+        guide = fixtures["guide"]
+        readme = fixtures["readme"]
+        help_text = fixtures["help"]
+        mutations = [
+            (
+                "extend prior-run rule to PRs",
+                r"not\s+pull\s+requests",
+                "and pull requests",
+            ),
+            (
+                "claim native selection by path",
+                r"Native\s+macOS\s+runs\s+only\s+on",
+                "Native macOS runs by changed path and on",
+            ),
+        ]
+        for mutation_label, pattern, replacement in mutations:
+            mutated_guide = self._replace_wrapped_phrase(guide, pattern, replacement)
+            mutated_readme = self._replace_wrapped_phrase(readme, pattern, replacement)
+            mutated_help = self._replace_wrapped_phrase(help_text, pattern, replacement)
+            surface_cases = [
+                ("AGENTS.md", mutated_guide, readme, help_text),
+                ("README.md", guide, mutated_readme, help_text),
+                ("make help", guide, readme, mutated_help),
+            ]
+            for affected_surface, bad_guide, bad_readme, bad_help in surface_cases:
+                with self.subTest(mutation=mutation_label, surface=affected_surface):
+                    with self.assertRaises(AssertionError) as raised:
+                        check_ci_scope_summary_parity(bad_guide, bad_readme, bad_help)
+                    message = str(raised.exception)
+                    self.assertIn(f"divergent CI scope summary in {affected_surface}", message)
+
+            # Even if all three surfaces drift together, the reused help claims reject both regressions.
+            with self.subTest(mutation=f"all surfaces {mutation_label}"):
+                with self.assertRaises(AssertionError) as raised:
+                    check_ci_scope_summary_parity(
+                        mutated_guide,
+                        mutated_readme,
+                        mutated_help,
+                    )
+                self.assertIn("preserve", str(raised.exception))
+
+        # Three-way divergence reports all three surfaces.
+        with self.subTest(mutation="three-way divergence"):
+            with self.assertRaises(AssertionError) as raised:
+                check_ci_scope_summary_parity(
+                    self._replace_wrapped_phrase(guide, r"not\s+pull\s+requests", "and pull requests"),
+                    self._replace_wrapped_phrase(readme, r"Native\s+macOS\s+runs\s+only\s+on", "Native macOS runs by path on"),
+                    help_text,
+                )
+            message = str(raised.exception)
+            for surface in ("AGENTS.md", "README.md", "make help"):
+                self.assertIn(surface, message)
 
 
 if __name__ == "__main__":
