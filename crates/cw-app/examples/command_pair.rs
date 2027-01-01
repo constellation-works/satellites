@@ -30,6 +30,8 @@ enum Command {
 enum TallyError {
     #[error("cannot add zero")]
     Zero,
+    #[error("adding {amount} to {current} passes the largest tally")]
+    Overflow { current: u64, amount: u64 },
     #[error("{}: the tally is not a whole number", path.display())]
     Corrupt { path: PathBuf },
     #[error(transparent)]
@@ -40,6 +42,7 @@ impl From<TallyError> for Error {
     fn from(error: TallyError) -> Self {
         match &error {
             TallyError::Zero => Error::new(Kind::Usage, "tally_zero", error),
+            TallyError::Overflow { .. } => Error::new(Kind::Refused, "tally_overflow", error),
             TallyError::Corrupt { .. } => Error::new(Kind::Corrupt, "tally_corrupt", error),
             TallyError::Fs(fs) => Error::new(fs.kind(), "tally_io", error),
         }
@@ -66,7 +69,9 @@ impl App for Tally {
         match command {
             Command::Add(0) => Err(TallyError::Zero),
             Command::Add(amount) => {
-                let next = current.saturating_add(amount);
+                let next = current
+                    .checked_add(amount)
+                    .ok_or(TallyError::Overflow { current, amount })?;
                 cw_fs::write_atomic(&ctx.state().tally, next.to_string().as_bytes())?;
                 Ok(next)
             }
