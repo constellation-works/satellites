@@ -42,8 +42,9 @@ lock/
 sync.rs
 ```
 
-- `dir/` — private directories, trusted root paths, sorted listing and staged tree exchange
-  with generation-checked reads, using `error`, `file`, `inspect` and `sync`.
+- `dir/` — private directories, trusted root paths, sorted listing, staged tree exchange
+  with generation-checked reads and non-replacing renames to a free name (Linux and macOS),
+  using `error`, `file`, `inspect` and `sync`.
 - `error/` — file operation errors and lock-holder details, using
   `cw-base` for error kinds.
 - `file/` — file writes, bounded reads and removals, using `error`, `inspect`
