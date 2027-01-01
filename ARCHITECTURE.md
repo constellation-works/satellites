@@ -43,8 +43,10 @@ sync.rs
 ```
 
 - `dir/` — private directories, trusted root paths, sorted listing, staged tree exchange
-  with generation-checked reads and non-replacing renames to a free name (Linux and macOS),
-  using `error`, `file`, `inspect` and `sync`.
+  with generation-checked reads and non-replacing renames (Linux and macOS). On macOS, a
+  destination naming the source succeeds without replacing anything: the same path stays
+  as it is, while a case-only spelling can take effect on a case-insensitive volume. Uses
+  `error`, `file`, `inspect` and `sync`.
 - `error/` — file operation errors and lock-holder details, using
   `cw-base` for error kinds.
 - `file/` — file writes, bounded reads and removals, using `error`, `inspect`
