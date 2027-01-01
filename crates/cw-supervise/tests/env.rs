@@ -4,7 +4,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 #![expect(
     clippy::disallowed_methods,
-    reason = "env fixture: reads this process variables to build the expected child environment"
+    reason = "env fixture: the isolated helper reads where to write, and the test reads what it \
+        wrote"
 )]
 
 mod support;
@@ -16,6 +17,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use support::TestResult;
+
+/// Set for the isolated helper: the file it writes the child's environment to.
+const RESULT: &str = "CW_SUPERVISE_ENV_RESULT";
 
 /// What `/usr/bin/env` prints when run with `command`'s environment, as
 /// sorted lines.
@@ -34,14 +38,40 @@ fn child_env(command: Command) -> Result<Vec<String>, Box<dyn std::error::Error>
 
 #[test]
 fn allow_passes_only_the_named_variables_that_are_set() -> TestResult {
-    let unset = "CW_SUPERVISE_TEST_NEVER_SET";
-    assert!(std::env::var_os(unset).is_none(), "{unset} must not be set");
-    let path = std::env::var("PATH")?;
+    let root = tempfile::tempdir()?;
+    let result = root.path().join("child-env");
+    // `env::allow` reads this process's environment, so the test harness is
+    // run again as a helper whose whole environment is set here.
+    let mut helper = Command::new(std::env::current_exe()?);
+    helper
+        .args(["--exact", "allow_helper", "--ignored"])
+        .env_clear()
+        .env("HOME", root.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("CW_SUPERVISE_TEST_UNLISTED", "kept back")
+        .env(RESULT, &result);
 
+    let outcome = Run::new(helper, Duration::from_secs(30)).run()?;
+
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success()),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read_to_string(result)?, "PATH=/usr/bin:/bin");
+    Ok(())
+}
+
+/// Entry point of the helper `allow_passes_only_the_named_variables_that_are_set`
+/// starts.
+#[test]
+#[ignore = "entry point for the isolated allowlist helper"]
+fn allow_helper() -> TestResult {
+    let Some(result) = std::env::var_os(RESULT) else {
+        return Ok(());
+    };
     let mut command = Command::new("/usr/bin/env");
-    env::allow(&mut command, &["PATH", unset]);
-
-    assert_eq!(child_env(command)?, [format!("PATH={path}")]);
+    env::allow(&mut command, &["PATH", "CW_SUPERVISE_TEST_NEVER_SET"]);
+    std::fs::write(result, child_env(command)?.join("\n"))?;
     Ok(())
 }
 

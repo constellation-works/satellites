@@ -1,60 +1,100 @@
-//! Shared by the run tests: a shell command and a guard that kills the
-//! processes a test learns of, so a failed assertion leaves none behind.
+//! Shared by the run tests: shell and perl fixtures, and a [`Reaper`] that
+//! ends the processes they leave, so a failed assertion leaves none behind.
+//!
+//! A test cannot know whether a process id it was told of is still the same
+//! process, so nothing here signals one. A fixture process instead waits on
+//! the reaper's leash, a file the reaper keeps locked, and ends when the
+//! reaper is dropped. [`Reaper::sh`] and the perl fixtures have
+//! `hold SECONDS`, a sleep the reaper cuts short; perl also has `held()`,
+//! for a loop.
 
 #![allow(dead_code, reason = "each test binary uses part of it")]
 #![expect(
     clippy::disallowed_methods,
-    reason = "support helper: reads a file a child wrote, to compare its bytes"
+    clippy::disallowed_types,
+    reason = "support helper: reads a file a child wrote, and locks and removes the leash its \
+        fixtures wait on"
 )]
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
-use std::path::PathBuf;
+use rustix::process::{Pid, test_kill_process};
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// The variable that names the leash to a fixture process.
+pub const LEASH: &str = "CW_SUPERVISE_TEST_LEASH";
+
+/// `held()` and `hold($seconds)`. A process that finds no leash is not held.
+/// `hold` looks again every 10 ms rather than block in `flock`, so a signal
+/// handler of the fixture's runs when its signal arrives. It holds no single
+/// quote, so a shell can pass it in a pair of them.
+const PERL_LEASH: &str = r"
+    use Fcntl ();
+    sub leash {
+        open my $leash, q(<), $ENV{CW_SUPERVISE_TEST_LEASH} or return;
+        return $leash;
+    }
+    sub released { return flock $_[0], Fcntl::LOCK_SH() | Fcntl::LOCK_NB() }
+    sub held { my $leash = leash(); return $leash && !released($leash) }
+    sub hold {
+        alarm shift;
+        my $leash = leash() or exit 1;
+        select undef, undef, undef, 0.01 until released($leash);
+        exit 0;
+    }
+";
+
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// Kills, on drop, every process id it was told of and not since found gone,
-/// and the one written in each pid file it watches, whether the test passed
-/// or panicked. Declare it after anything it reads (a pid file's temporary
-/// directory), so it drops first.
-#[derive(Default)]
+/// Ends, on drop, every fixture process that waits on its leash, whether the
+/// test passed, returned early or panicked. It keeps no process id and sends
+/// no signal: only a process that was given the leash can be ended by it.
+/// Declare it after the temporary directory of its leash, so it drops first.
 pub struct Reaper {
-    pids: Vec<i32>,
-    pid_files: Vec<PathBuf>,
+    path: PathBuf,
+    lock: File,
 }
 
 impl Reaper {
-    pub fn pid(&mut self, pid: i32) {
-        self.pids.push(pid);
+    /// A reaper whose leash is a new file in `dir`.
+    pub fn new(dir: &Path) -> io::Result<Self> {
+        let path = leash_in(dir);
+        let lock = File::create_new(&path)?;
+        lock.lock()?;
+        Ok(Self { path, lock })
     }
 
-    pub fn pid_file(&mut self, path: PathBuf) {
-        self.pid_files.push(path);
+    /// [`holding_sh`] with this reaper's leash.
+    pub fn sh(&self, script: &str, args: &[&str]) -> Command {
+        let mut command = holding_sh(script, args);
+        command.env(LEASH, &self.path);
+        command
     }
 
-    /// Whether `pid` is gone within `within`. A pid found gone is forgotten,
-    /// so the drop never signals an id that may since have been reused.
-    pub fn gone_within(&mut self, pid: i32, within: Duration) -> bool {
-        let gone = gone_within(pid, within);
-        if gone {
-            self.pids.retain(|&other| other != pid);
-            self.pid_files.retain(|path| pid_in_file(path) != Some(pid));
-        }
-        gone
+    /// [`holding_perl`] with this reaper's leash, in an otherwise empty
+    /// environment.
+    pub fn perl(&self, script: &str) -> Command {
+        let mut command = holding_perl(script);
+        command.env_clear().env(LEASH, &self.path);
+        command
     }
 }
 
 impl Drop for Reaper {
     fn drop(&mut self) {
-        let from_files = self.pid_files.iter().filter_map(|path| pid_in_file(path));
-        for pid in self.pids.iter().copied().chain(from_files) {
-            if let Some(pid) = Pid::from_raw(pid) {
-                let _ = kill_process(pid, Signal::KILL);
-            }
-        }
+        // Removed first, so a process that starts late finds no leash; then
+        // unlocked, so one that waits goes on.
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.lock.unlock();
     }
+}
+
+/// Where the reaper of `dir` keeps its leash.
+pub fn leash_in(dir: &Path) -> PathBuf {
+    dir.join("leash")
 }
 
 /// `/bin/sh -c <script>`, with any further words as `$1`, `$2`, ….
@@ -64,8 +104,19 @@ pub fn sh(script: &str, args: &[&str]) -> Command {
     command
 }
 
-fn pid_in_file(path: &std::path::Path) -> Option<i32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+/// [`sh`] with `hold SECONDS`, which replaces the shell, or the background
+/// job, it is called in. The environment it runs in must name the leash.
+pub fn holding_sh(script: &str, args: &[&str]) -> Command {
+    let hold = format!("hold() {{ exec /usr/bin/perl -e '{PERL_LEASH} hold(shift)' \"$1\"; }}");
+    sh(&format!("{hold}\n{script}"), args)
+}
+
+/// `perl -e <script>` with `held()` and `hold($seconds)`. Further words become
+/// `@ARGV`. The environment it runs in must name the leash.
+pub fn holding_perl(script: &str) -> Command {
+    let mut command = Command::new("/usr/bin/perl");
+    command.arg("-e").arg(format!("{PERL_LEASH}\n{script}"));
+    command
 }
 
 /// The process ids printed one per line in `text`.
@@ -76,9 +127,10 @@ pub fn pids(text: &[u8]) -> Vec<i32> {
         .collect()
 }
 
-/// Whether `pid` is gone within `within`. A killed descendant is reparented
-/// and reaped by init, so it may linger briefly as a zombie.
-fn gone_within(pid: i32, within: Duration) -> bool {
+/// Whether `pid` is gone within `within`. This only asks, and signals nothing.
+/// A killed descendant is reparented and reaped by init, so it may linger
+/// briefly as a zombie.
+pub fn gone_within(pid: i32, within: Duration) -> bool {
     let Some(pid) = Pid::from_raw(pid) else {
         return true;
     };
@@ -89,6 +141,25 @@ fn gone_within(pid: i32, within: Duration) -> bool {
         }
         if Instant::now() >= until {
             return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The bytes of `path`, once it is there. Gives up after 10 s, or when `live`
+/// says that the run which should write it has ended. A writer of more than
+/// an empty mark writes under another name and renames, so the file is never
+/// read half written.
+pub fn written(path: &Path, live: impl Fn() -> bool) -> io::Result<Vec<u8>> {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let running = live();
+        match std::fs::read(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            read => return read,
+        }
+        if !running || Instant::now() >= until {
+            return Err(io::Error::other(format!("{path:?} was not written")));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
