@@ -40,7 +40,7 @@ A table with one truncatable column fits exactly as it did before this change.
 - **The readable width is 20 columns.** *Changed after review and approved by the operator on 2026-11-29: the first version said 24. Twenty is what the one shipped table that already does this reserves for its prose.*
 - **The same when the line cannot fit at all:** optional columns go, in order, before anything in section 4 happens.
 - **Applies to any marked column:** optional-column removal runs after empty-column filtering and does not exempt the first original column if it is marked optional. The last column shown always stays, optional or not, so each record still has its text; when it alone is wider than the terminal, it is cut as section 4 says.
-- **The reader is told.** The sink writes one stderr notice naming the columns left out, in table order, left to right: `left out to fit the terminal: TOPICS, ROUTE`. Stdout carries the table only.
+- **The reader is told, unless stdout is latched shut.** On the fitted-table path only, the sink writes one stderr notice naming the columns left out, in table order, left to right: `left out to fit the terminal: TOPICS, ROUTE`. It does so only while stdout is still open after the table write; if the latch was already shut, or that write shuts it, no notice is written. Stdout carries the table only. Tab-separated and JSON output are not fitted, keep every field and never carry this notice.
 - **Mark only a column shown elsewhere,** in a detail command or the JSON.
 
 ## 3. Empty columns
@@ -57,7 +57,7 @@ With no width, which is a table sent through a pipe with `--format table`, every
 
 *Changed after review and approved by the operator on 2026-11-29: the first version let a table of fixed columns run past the terminal.*
 
-When the line is still wider than the terminal after empty-column filtering, every optional column is gone, and every truncatable column is at its floor, the table leaves out further remaining columns from the right until it fits, and the notice names them too. The first remaining column—which may be a later original column if the first original column was empty across every row or marked optional—is never left out by this fallback. If that first remaining column alone is wider than the terminal, it is cut with `…` like a truncatable column.
+When the line is still wider than the terminal after empty-column filtering, every optional column is gone, and every truncatable column is at its floor, the table leaves out further remaining columns from the right until it fits, and the same notice names them too, under the latch condition in section 2. The first remaining column—which may be a later original column if the first original column was empty across every row or marked optional—is never left out by this fallback. If that first remaining column alone is wider than the terminal, it is cut with `…` like a truncatable column.
 
 A line is measured as printed: when a cut wide character leaves the lines at the floors no wider than the terminal, though the floors add up to more, they are kept, as the kit did before.
 
@@ -84,7 +84,7 @@ A public function wraps text for a detail view: `wrap(text, width, indent)`.
 
 - **Sharing:** at a pinned width, two truncatable columns end at the same width, a column narrower than the cap is whole, and a column with a wide header stays at its header's width.
 - **One truncatable column:** where the table fits, the rendering is byte-identical to the current one at several widths.
-- **Optional columns:** below the readable width, columns go in ascending order whatever their position, and the notice names them in table order. At a wider width they are present and there is no notice.
+- **Optional columns:** below the readable width, columns go in ascending order whatever their position, and, with stdout open, the notice names them in table order. At a wider width they are present and there is no notice. With stdout latched shut the table is still fitted but no notice is written (`tests/closed_stdout.rs`).
 - **Empty columns:** a column of absent and empty-text cells (including the first column when another holds a value) is left out with a width and present without one; when every column is absent, the first stays with a width; a column holding one `Cell::new("-")` stays.
 - **Never wrapping:** at every width from 1 to 200, no line of a table is wider than the width; when the first original column is marked optional or empty, optional removal can drop it and the right-edge fallback keeps (and cuts if too wide) the first remaining column.
 - **Wrap:** no printed line wider than the width with the indent counted, the indent on every later line, a long word broken, and the text unchanged with no width or under eight columns of room.

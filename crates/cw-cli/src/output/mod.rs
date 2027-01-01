@@ -7,11 +7,16 @@
 //!
 //! - [`Mode::Table`]: a borderless table ([`Table`]), fitted to the
 //!   terminal's width when there is one, and nothing at all when it has no
-//!   rows. When columns were left out to fit, one notice on stderr names
-//!   them: `left out to fit the terminal: TOPICS, ROUTE`;
-//! - [`Mode::Plain`]: the same rows, tab-separated, with no header;
+//!   rows. This fitted-table path is the only one that names columns left
+//!   out to fit: when some were left out, one notice on stderr names them
+//!   in table order, `left out to fit the terminal: TOPICS, ROUTE`, but
+//!   only while stdout is still open after the write. If the latch was
+//!   already shut, or that write shuts it, no notice is written;
+//! - [`Mode::Plain`]: the same rows, tab-separated, with no header, never
+//!   fitted and never carrying that notice;
 //! - [`Mode::Json`]: the payload as one JSON document, compact by default
-//!   and indented with [`Sink::pretty_json`].
+//!   and indented with [`Sink::pretty_json`], likewise never fitted and
+//!   never carrying it.
 //!
 //! stdout is latched: a closed reader (`tool list | head -1`) stops the
 //! writes but not the command, which runs to its end; [`Sink::finish`] then
@@ -108,6 +113,13 @@ impl<O: Write, E: Write> Sink<O, E> {
 
     /// Write `payload`: as JSON in [`Mode::Json`], else as the table `human`
     /// builds from it.
+    ///
+    /// Only the table path emits the notice for columns left out to fit,
+    /// naming them in table order on stderr; [`Mode::Plain`] and
+    /// [`Mode::Json`] are never fitted and carry no such notice. The notice
+    /// is written only while stdout is still open after the table write:
+    /// if the latch was already shut, or that write shuts it, it is
+    /// suppressed.
     ///
     /// # Errors
     ///

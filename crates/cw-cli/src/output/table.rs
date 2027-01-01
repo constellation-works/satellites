@@ -107,7 +107,8 @@ impl Column {
     /// columns go in ascending `order`, whatever their position; of two with
     /// the same `order` the rightmost goes first. They go while the cut
     /// prose would be narrower than 20 columns, or while the line cannot fit
-    /// at all, and the sink names them in one notice on stderr. The last
+    /// at all, and, on that fitted-table path with stdout still open, the
+    /// sink names them in one notice on stderr, in table order. The last
     /// column shown always stays, optional or not, so every record keeps its
     /// text; it is cut when it alone is too wide. Combines
     /// with [`Column::right`] and [`Column::truncatable`]. Mark only a column
