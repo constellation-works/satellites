@@ -240,18 +240,18 @@ mod stamp;
 mod wal;
 mod writer;
 
+pub(crate) use crate::sqlite::{get_pragma, set_pragma, user_version};
 pub(crate) use deadline::Deadline;
 pub(crate) use file::{create_if_missing, inspect, resolve};
-pub(crate) use pragma::{get as get_pragma, set as set_pragma, suspect_file, user_version};
+pub(crate) use pragma::suspect_file;
 pub(crate) use preflight::preflight;
 pub use reader::Reader;
 pub(crate) use reader::{open as open_reader, open_strict as open_strict_reader};
 pub(crate) use snapshot::open as open_snapshot;
 pub use writer::Writer;
 pub(crate) use writer::{
-    CheckpointAttempt, checkpoint_truncate, open as open_writer,
-    open_existing as open_existing_writer, open_handle as open_writer_handle,
-    try_checkpoint_truncate_once,
+    checkpoint_truncate, open as open_writer, open_existing as open_existing_writer,
+    open_handle as open_writer_handle,
 };
 
 #[cfg(test)]

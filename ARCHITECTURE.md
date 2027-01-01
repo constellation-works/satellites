@@ -137,6 +137,7 @@ connection/
 db/
 error/
 migration/
+sqlite/
 test_support/
 ```
 
@@ -146,6 +147,8 @@ test_support/
 - `db/` — the database a project names once, and what it does.
 - `error/` — what a database operation fails with.
 - `migration/` — the schema as an ordered, append-only list of steps.
+- `sqlite/` — shared low-level deadlines, pragma operations and checkpoint attempts.
+  Both `connection` and `migration` use it; it uses neither.
 - `test_support/` — for a project's own tests, behind the `test-support`
   feature: a database in a temporary root, and staging at an older schema
   version.

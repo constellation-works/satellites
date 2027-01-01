@@ -4,10 +4,10 @@ use rusqlite::{Connection, TransactionBehavior};
 use std::path::Path;
 
 use super::Step;
-use crate::connection::{
+use crate::error::{Error, Result};
+use crate::sqlite::{
     CheckpointAttempt, Deadline, set_pragma, try_checkpoint_truncate_once, user_version,
 };
-use crate::error::{Error, Result};
 
 /// Outcome of a step's outside-transaction WAL `TRUNCATE` checkpoint barrier.
 enum Barrier {
