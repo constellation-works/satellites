@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2891,6 +2892,373 @@ class CheckoutCredentialPersistenceTest(unittest.TestCase):
                 with self.assertRaises(AssertionError) as raised:
                     check_workflow_checkout_persist_credentials(workflow)
                 self.assertIn(expected_job, str(raised.exception))
+
+
+MAKEFILE_PATH = REPO_ROOT / "Makefile"
+REQUIRED_CI_GATE_TOOLS = ("cargo-deny", "cargo-nextest")
+CI_TOOL_PIN_JOBS = ("linux", "macos-direct", "macos-scoped")
+_PINNED_TOOL_RE = re.compile(r"^([A-Za-z0-9_.-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)$")
+_UNVERIFIED_INSTALL_RE = re.compile(
+    r"\bcargo\s+b?install\b|\bcurl\b|\bwget\b|\bbrew\s+install\b",
+    re.IGNORECASE,
+)
+
+
+def extract_ci_tool_pins(
+    workflow,
+    required_tools=REQUIRED_CI_GATE_TOOLS,
+    required_jobs=CI_TOOL_PIN_JOBS,
+):
+    """Extract pinned taiki-e/install-action tool versions across CI check jobs."""
+    if not isinstance(workflow, dict):
+        raise AssertionError("workflow root must be a mapping")
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise AssertionError("workflow must define a non-empty jobs mapping")
+
+    pins = {}
+    job_pins = {}
+    for job_name in required_jobs:
+        job = jobs.get(job_name)
+        if not isinstance(job, dict):
+            raise AssertionError(f"required workflow job {job_name!r} is missing")
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            raise AssertionError(f"workflow job {job_name!r} steps must be a list")
+        current = {}
+        for idx, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            if uses.strip().split("@", 1)[0].casefold() != "taiki-e/install-action":
+                continue
+            with_map = step.get("with")
+            tool_spec = with_map.get("tool") if isinstance(with_map, dict) else None
+            if not isinstance(tool_spec, str) or not tool_spec.strip():
+                raise AssertionError(
+                    f"job {job_name!r} step {idx} install-action must specify a non-empty tool string"
+                )
+            for raw_entry in tool_spec.split(","):
+                entry = raw_entry.strip()
+                match = _PINNED_TOOL_RE.fullmatch(entry)
+                if match is None:
+                    raise AssertionError(
+                        f"job {job_name!r} step {idx} install-action entry must pin tool@version: {entry!r}"
+                    )
+                tool_name, version = match.groups()
+                if tool_name in current and current[tool_name] != version:
+                    raise AssertionError(
+                        f"job {job_name!r} pins conflicting versions for {tool_name}: "
+                        f"{current[tool_name]!r} vs {version!r}"
+                    )
+                current[tool_name] = version
+        job_pins[job_name] = current
+
+    for tool_name in required_tools:
+        for job_name in required_jobs:
+            if tool_name not in job_pins[job_name]:
+                raise AssertionError(
+                    f"required CI gate tool {tool_name!r} is not pinned in job {job_name!r}"
+                )
+            version = job_pins[job_name][tool_name]
+            if tool_name in pins and pins[tool_name] != version:
+                raise AssertionError(
+                    f"CI gate tool {tool_name!r} pin mismatch across jobs: "
+                    f"{pins[tool_name]!r} vs {version!r} in {job_name!r}"
+                )
+            pins[tool_name] = version
+    return pins
+
+
+def check_missing_tool_guidance(output, tool, expected_version):
+    """Verify local missing-tool warning pins the exact CI version and avoids unverified installs."""
+    if "warning:" not in output.lower():
+        raise AssertionError(
+            f"local missing-tool output for {tool} must preserve a warning message: {output!r}"
+        )
+    if _UNVERIFIED_INSTALL_RE.search(output) is not None:
+        raise AssertionError(
+            f"local missing-tool output for {tool} must not recommend unverified installation: {output!r}"
+        )
+    exact_pattern = re.compile(
+        rf"\b{re.escape(tool)}(?:@|\s+v?){re.escape(expected_version)}(?![0-9A-Za-z._-])"
+    )
+    if exact_pattern.search(output) is None:
+        raise AssertionError(
+            f"local missing-tool output for {tool} must name exact CI version "
+            f"{expected_version!r}: {output!r}"
+        )
+    mentioned_versions = re.findall(
+        rf"\b{re.escape(tool)}(?:@|\s+v?)([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)",
+        output,
+    )
+    mismatched = [ver for ver in mentioned_versions if ver != expected_version]
+    if mismatched:
+        raise AssertionError(
+            f"local missing-tool output for {tool} mentions version(s) {mismatched!r} "
+            f"different from CI pin {expected_version!r}: {output!r}"
+        )
+
+
+def _write_executable(path, content):
+    path.write_text(content, encoding="utf-8")
+    os.chmod(path, 0o700)
+
+
+class MissingToolGuidanceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.ci_pins = extract_ci_tool_pins(cls.workflow)
+
+    def _run_make_missing_tool(self, target, *, ci):
+        make_path = shutil.which("make")
+        if make_path is None:
+            self.fail("make executable not found on PATH")
+
+        tmp = tempfile.TemporaryDirectory(prefix="satellites-missing-tool-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        os.chmod(root, 0o700)
+
+        ws_dir = root / "ws"
+        bin_dir = root / "bin"
+        home_dir = root / "home"
+        tmp_dir = root / "tmp"
+        xdg_config = root / "xdg_config"
+        xdg_cache = root / "xdg_cache"
+        xdg_data = root / "xdg_data"
+        xdg_state = root / "xdg_state"
+        for directory in (
+            ws_dir,
+            ws_dir / "crates" / "stub",
+            ws_dir / "scripts" / "tests",
+            bin_dir,
+            home_dir,
+            tmp_dir,
+            xdg_config,
+            xdg_cache,
+            xdg_data,
+            xdg_state,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+            os.chmod(directory, 0o700)
+
+        # Populate a minimal member crate so Makefile does not replace CARGO with `true`.
+        (ws_dir / "crates" / "stub" / "Cargo.toml").write_text(
+            '[package]\nname = "stub"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        # Stub script hooks invoked before `cargo nextest` in `make test`.
+        _write_executable(
+            ws_dir / "scripts" / "tests" / "cleanup-branches.sh",
+            "#!/bin/sh\nexit 0\n",
+        )
+        (ws_dir / "scripts" / "tests" / "fresh_project_test.py").write_text(
+            "raise SystemExit(0)\n",
+            encoding="utf-8",
+        )
+
+        # Pin `python3` in our isolated PATH to the running interpreter.
+        _write_executable(
+            bin_dir / "python3",
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n",
+        )
+
+        log_path = root / "cargo-stub.log"
+        cargo_stub = bin_dir / "cargo"
+        _write_executable(
+            cargo_stub,
+            (
+                "#!/bin/sh\n"
+                'printf "%s\\n" "$*" >> "$STUB_LOG"\n'
+                'case "$1" in\n'
+                "  deny|nextest) exit 1 ;;\n"
+                "  test) exit 0 ;;\n"
+                '  *) printf "unexpected cargo stub call: %s\\n" "$*" >&2; exit 99 ;;\n'
+                "esac\n"
+            ),
+        )
+
+        path_dirs = []
+        for candidate in (
+            str(bin_dir),
+            str(Path(make_path).resolve().parent),
+            "/usr/bin",
+            "/bin",
+        ):
+            if candidate not in path_dirs:
+                path_dirs.append(candidate)
+
+        # Allowlisted child environment (STD-03 R20 / STD-05 R10): no caller
+        # CARGO_HOME, RUSTUP_HOME, MAKEFLAGS, proxies or host config paths leak.
+        env = {
+            "PATH": os.pathsep.join(path_dirs),
+            "HOME": str(home_dir),
+            "TMPDIR": str(tmp_dir),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_STATE_HOME": str(xdg_state),
+            "CARGO_HOME": str(home_dir / ".cargo"),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "STUB_LOG": str(log_path),
+            "CI": "true" if ci else "",
+        }
+        proc = subprocess.run(
+            [make_path, "-f", str(MAKEFILE_PATH), f"CARGO={cargo_stub}", target],
+            cwd=ws_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        calls = (
+            log_path.read_text(encoding="utf-8").splitlines()
+            if log_path.exists()
+            else []
+        )
+        return proc, calls
+
+    def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
+        proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
+        self.assertEqual(proc_deny.returncode, 0, proc_deny.stderr)
+        check_missing_tool_guidance(
+            proc_deny.stderr, "cargo-deny", self.ci_pins["cargo-deny"]
+        )
+        self.assertEqual(deny_calls, ["deny --version"])
+
+        proc_test, test_calls = self._run_make_missing_tool("test", ci=False)
+        self.assertEqual(proc_test.returncode, 0, proc_test.stderr)
+        check_missing_tool_guidance(
+            proc_test.stderr, "cargo-nextest", self.ci_pins["cargo-nextest"]
+        )
+        self.assertIn("nextest --version", test_calls)
+        self.assertIn("test --workspace --all-targets --locked", test_calls)
+        self.assertIn("test --workspace --doc --locked", test_calls)
+        self.assertFalse(any(call.startswith("install") for call in test_calls))
+
+    def test_ci_missing_tool_paths_still_fail_closed(self):
+        for target, tool, probe in (
+            ("deny", "cargo-deny", "deny --version"),
+            ("test", "cargo-nextest", "nextest --version"),
+        ):
+            with self.subTest(target=target):
+                proc, calls = self._run_make_missing_tool(target, ci=True)
+                self.assertIn(proc.returncode, (1, 2), proc.stderr)
+                self.assertIn("error:", proc.stderr.lower())
+                self.assertNotIn("warning:", proc.stderr.lower())
+                self.assertIn(tool, proc.stderr)
+                self.assertIn(self.ci_pins[tool], proc.stderr)
+                self.assertIsNone(_UNVERIFIED_INSTALL_RE.search(proc.stderr))
+                self.assertEqual(calls, [probe])
+
+    def test_guidance_checker_rejects_unpinned_install_and_version_drift(self):
+        cases = [
+            (
+                "legacy unpinned cargo install",
+                (
+                    "warning: cargo-deny not installed; continuing without the supply-chain check.\n"
+                    "         install: cargo install cargo-deny --locked\n"
+                ),
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "pinned cargo install without verification",
+                (
+                    "warning: cargo-deny not installed (CI requires cargo-deny 0.19.9).\n"
+                    "         install: cargo install cargo-deny --version 0.19.9 --locked\n"
+                ),
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "cargo binstall recommendation",
+                (
+                    "warning: cargo-nextest not installed (CI requires cargo-nextest 0.9.136).\n"
+                    "         install: cargo binstall cargo-nextest@0.9.136\n"
+                ),
+                "cargo-nextest",
+                "0.9.136",
+            ),
+            (
+                "stale tool version",
+                "warning: cargo-deny not installed; required tool: cargo-deny 0.19.8\n",
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "version prefix collision",
+                "warning: cargo-deny not installed; required tool: cargo-deny 0.19.90\n",
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "missing version",
+                "warning: cargo-nextest not installed; continuing without per-test timeouts.\n",
+                "cargo-nextest",
+                "0.9.136",
+            ),
+            (
+                "missing warning prefix",
+                "required tool: cargo-deny 0.19.9\n",
+                "cargo-deny",
+                "0.19.9",
+            ),
+        ]
+        for label, sample, tool, version in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(AssertionError):
+                    check_missing_tool_guidance(sample, tool, version)
+
+    def test_ci_tool_pin_extractor_rejects_unpinned_or_drifted_workflow(self):
+        base = (
+            "name: ci\n"
+            "jobs:\n"
+            "  linux:\n"
+            "    steps: &checks\n"
+            "      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172\n"
+            '        with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }\n'
+            "  macos-direct:\n"
+            "    steps: *checks\n"
+            "  macos-scoped:\n"
+            "    steps: *checks\n"
+        )
+        self.assertEqual(
+            extract_ci_tool_pins(parse_workflow_yaml(base)),
+            {"cargo-deny": "0.19.9", "cargo-nextest": "0.9.136"},
+        )
+
+        bad_cases = [
+            (
+                "unpinned tool entry",
+                base.replace("cargo-nextest@0.9.136", "cargo-nextest"),
+            ),
+            (
+                "missing cargo-deny pin",
+                base.replace(",cargo-deny@0.19.9", ""),
+            ),
+            (
+                "cross-job version drift",
+                base.replace(
+                    "  macos-direct:\n    steps: *checks\n",
+                    (
+                        "  macos-direct:\n"
+                        "    steps:\n"
+                        "      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172\n"
+                        '        with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.8" }\n'
+                    ),
+                ),
+            ),
+        ]
+        for label, yaml_text in bad_cases:
+            with self.subTest(case=label):
+                with self.assertRaises(AssertionError):
+                    extract_ci_tool_pins(parse_workflow_yaml(yaml_text))
 
 
 if __name__ == "__main__":
