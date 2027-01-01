@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise Make gate command boundaries in isolated temporary checkouts."""
+import ctypes
 import errno
 import os
 from pathlib import Path
@@ -84,6 +85,22 @@ def _leader_exited(proc):
     return False
 
 
+def _only_exited_leader(proc):
+    """Whether Darwin lists nothing in the child's group but its exited, unreaped leader."""
+    if sys.platform != "darwin" or not _leader_exited(proc):
+        return False
+    try:
+        list_group = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpgrppids
+        list_group.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        list_group.restype = ctypes.c_int
+        # Two slots distinguish the leader alone from any additional member.
+        members = (ctypes.c_int * 2)()
+        count = list_group(proc.pid, members, ctypes.sizeof(members))
+    except (AttributeError, OSError):
+        return False
+    return count == 1 and members[0] == proc.pid
+
+
 def _signal_group(proc, sig):
     if proc.returncode is not None:
         return
@@ -92,6 +109,10 @@ def _signal_group(proc, sig):
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # Darwin refuses to signal a group that holds only its zombie leader.
+            if not _only_exited_leader(proc):
+                raise
     elif sig == signal.SIGTERM:
         proc.terminate()
     else:
@@ -587,6 +608,45 @@ if args and args[0] == "test":
                 )
                 for _, at in events[1:]:
                     self.assertAlmostEqual(at, escalated, delta=POLL_INTERVAL_SECONDS)
+
+    def test_refused_group_signal_needs_only_the_exited_leader(self):
+        leader, other = 4242, 4243
+        # (case, platform, leader exited, listed members or None if unlistable, accepted)
+        cases = (
+            ("exited leader alone", "darwin", True, [leader], True),
+            ("another member", "darwin", True, [other, leader], False),
+            ("only another member", "darwin", True, [other], False),
+            ("empty listing", "darwin", True, [], False),
+            ("unlistable group", "darwin", True, None, False),
+            ("running leader", "darwin", False, [leader], False),
+            ("not Darwin", "linux", True, [leader], False),
+        )
+        for case, platform, exited, listed, accepted in cases:
+            with self.subTest(case):
+                proc = mock.Mock(pid=leader, returncode=None)
+
+                def list_group(pgid, members, size):
+                    self.assertEqual(pgid, leader)
+                    members[:len(listed)] = listed
+                    return len(listed)
+
+                library = mock.Mock()
+                library.proc_listpgrppids.side_effect = list_group
+                load = {"side_effect": OSError} if listed is None else {"return_value": library}
+                refusal = PermissionError(errno.EPERM, "Operation not permitted")
+
+                with mock.patch.object(os, "killpg", side_effect=refusal) as killpg, \
+                        mock.patch.object(ctypes, "CDLL", **load), \
+                        mock.patch.object(sys, "platform", platform), \
+                        mock.patch.dict(globals(), _leader_exited=lambda _: exited):
+                    if accepted:
+                        _stop_process_group(proc, sweep_only=True)
+                        proc.wait.assert_called_once()
+                    else:
+                        with self.assertRaises(PermissionError):
+                            _stop_process_group(proc, sweep_only=True)
+                        proc.wait.assert_not_called()
+                    killpg.assert_called_once_with(leader, signal.SIGKILL)
 
     def test_help(self):
         help_text = self.run_make("help").stdout
