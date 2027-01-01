@@ -56,6 +56,7 @@ pub mod connection;
 pub mod db;
 pub mod error;
 pub mod migration;
+mod sqlite;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
