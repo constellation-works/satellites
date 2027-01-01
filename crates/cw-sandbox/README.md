@@ -233,8 +233,8 @@ Inside the sandbox the child calls `broker::exchange` and gets the handler's byt
 use cw_sandbox::broker::{Timing, exchange};
 use std::time::{Duration, Instant};
 
-// Ten seconds for each read and write, and at most 64 KiB of answer. The call may take
-// five minutes, but a server that takes nobody is given up after five seconds.
+// The five-minute deadline replaces the ten-second operation timeout.
+// Allow five seconds to connect and at most 64 KiB of answer.
 let timing = Timing::new(Duration::from_secs(10), 64 * 1024)
     .deadline(Instant::now() + Duration::from_secs(300))
     .connect(Duration::from_secs(5));
@@ -336,7 +336,8 @@ Seatbelt's:
   deny is written with a second deny on renaming or removing the same paths. A
   confined process cannot rename a read-denied entry, move a file out of a
   read-denied directory, or swap the directory with another, and so cannot read any
-  of it under a new name. `read_boundary` holds each tree it denies the same way,
+  of it under a new name. `read_boundary` keeps narrower denies inside readable trees.
+  It holds each tree it denies the same way,
   except the readable trees it re-allows inside, which stay free to change.
 - **No profile, no run.** `probe` tries a profile before a caller builds on one, and
   asks the kernel first whether this process is already sandboxed. If a profile
@@ -405,9 +406,11 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   compared with the cap before any body is read or allocated. A request that is not
   whole by its deadline is closed, however steadily it arrives. One connection
   carries one exchange.
-- **Waiting is bounded.** Every socket read and write has a timeout. The request
-  deadline starts when a worker takes the connection, not when it was queued. At
-  most `Limits::in_flight` calls run (from 1 through `Limits::MAX_IN_FLIGHT`) and
+- **Waiting is bounded.** Every socket read and write has a timeout.
+  A zero `Limits::operation` is refused before binding. If a worker cannot start
+  its cancellation watcher, it closes the connection without dispatching.
+  The request deadline starts when a worker takes the connection.
+  At most `Limits::in_flight` calls run (from 1 through `Limits::MAX_IN_FLIGHT`) and
   `Limits::queued` wait (at most `Limits::MAX_QUEUED`). The admission channel and
   the worker list are allocated for that capacity before the socket is bound, and
   anything larger is `Error::Limits`. The next authenticated peer is answered
@@ -494,8 +497,8 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   drops them first when the child holds the other end. A Landlock ruleset stays open
   the same way, close-on-exec, until its command is dropped.
 - A relative path is not resolved against a working directory: the crate reads none.
-  `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one. `physical`
-  collapses it by name and leaves it relative.
+  `rule::expand`, `rule::expand_each`, `Boundary::grants`, `Ruleset::new` and
+  `create_write_root` refuse one. `physical` collapses it by name and leaves it relative.
 
 - `Profile::raw` is not read. A caller's line can allow anything, and a line placed
   after a deny outranks it. On macOS 27 a line that names a single operation, such as

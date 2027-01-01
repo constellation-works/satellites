@@ -72,6 +72,7 @@ pub fn expand(rules: &[String]) -> Result<BTreeSet<PathBuf>> {
 
 /// Every existing path matched by each of `rules`, keyed by rule.
 ///
+/// Rules must be absolute. A relative rule returns [`Error::NoAncestor`].
 /// Rules are grouped by the directory their literal prefix resolves to, and
 /// each such directory is walked once, however many rules share it. A
 /// candidate is canonicalized at most once, however many rules it matches.
@@ -95,6 +96,12 @@ pub fn expand_each<'a>(rules: impl IntoIterator<Item = &'a str>) -> Result<Match
         matches.insert(rule, BTreeSet::new());
         let glob = Glob::new(rule)?;
         let prefix = static_prefix(rule);
+        if !prefix.is_absolute() {
+            return Err(Error::NoAncestor {
+                what: "glob root",
+                path: PathBuf::from(rule),
+            });
+        }
         let display_root = existing_ancestor(&prefix)?;
         let root = canonical_existing(&display_root, "glob search root")?;
         by_root
@@ -235,13 +242,11 @@ pub(crate) fn static_prefix(rule: &str) -> PathBuf {
     let rule = rule.strip_prefix('!').unwrap_or(rule);
     let wildcard = rule.find(['*', '?']).unwrap_or(rule.len());
     let literal = &rule[..wildcard];
-    let boundary = literal.rfind('/').unwrap_or(0);
-    let prefix = if wildcard == rule.len() {
-        literal
-    } else if boundary == 0 {
-        "/"
-    } else {
-        &literal[..boundary]
+    let prefix = match literal.rfind('/') {
+        _ if wildcard == rule.len() => literal,
+        Some(0) => "/",
+        Some(index) => &literal[..index],
+        None => "",
     };
     PathBuf::from(prefix)
 }

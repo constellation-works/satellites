@@ -17,7 +17,6 @@ use std::process::Command;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::sync::Arc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::{Duration, Instant};
 
 /// The host's side of the calls: here, one that upper-cases its request.

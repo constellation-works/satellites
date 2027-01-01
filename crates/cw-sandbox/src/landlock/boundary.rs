@@ -333,7 +333,7 @@ fn read_exclusion_paths<'a>(
     let mut asked = Vec::new();
     let mut wildcard = Vec::new();
     for rule in rules {
-        let body = rule.strip_suffix("/**").unwrap_or(rule);
+        let body = crate::rule::subtree_root(rule);
         if body.contains(['*', '?']) {
             // `Boundary::grants` refused a relative rule, so the rule starts
             // with `/` and there is a `/` before its first wildcard.

@@ -37,7 +37,7 @@ pub enum Network {
 pub struct ReadBoundary<'a> {
     /// The directories the child must not read beneath.
     pub denied_subpaths: &'a [PathBuf],
-    /// The directories readable again, with everything beneath them.
+    /// The directories readable again, except for narrower denied trees.
     pub readable_subpaths: &'a [PathBuf],
     /// The single files readable again.
     pub readable_files: &'a [PathBuf],
@@ -395,7 +395,8 @@ impl Profile {
     }
 
     /// Deny reads beneath each of the boundary's denied directories, then
-    /// re-allow its readable directories and files.
+    /// re-allow its readable directories and files. A readable directory
+    /// leaves more specific denied directories closed.
     ///
     /// A re-allowed path inside a denied tree is reached through
     /// directories that stay denied. Each of those gets a metadata read on
@@ -431,16 +432,7 @@ impl Profile {
         let mut clauses = holder_pins(&denied)?;
         for path in &denied {
             let filter = format!("(subpath \"{}\")", escape(path));
-            let kept: String = trees
-                .iter()
-                .filter(|tree| Path::new(tree).starts_with(path))
-                .map(|tree| format!(" (require-not (subpath \"{}\"))", escape(tree)))
-                .collect();
-            let held = if kept.is_empty() {
-                filter.clone()
-            } else {
-                format!("(require-all {filter}{kept})")
-            };
+            let held = subpath_except(path, trees.iter());
             clauses.push_str(&format!(
                 "(deny {READ} {filter})\n(deny file-write-unlink {held})\n"
             ));
@@ -465,13 +457,28 @@ impl Profile {
             ));
         }
         for path in &trees {
-            clauses.push_str(&format!("(allow {READ} (subpath \"{}\"))\n", escape(path)));
+            let filter = subpath_except(path, denied.iter().filter(|deny| *deny != path));
+            clauses.push_str(&format!("(allow {READ} {filter})\n"));
         }
         for path in &leaves {
             clauses.push_str(&format!("(allow {READ} (literal \"{}\"))\n", escape(path)));
         }
         self.text.push_str(&clauses);
         Ok(())
+    }
+}
+
+/// Match a tree except for more specific subtrees of the opposite policy.
+fn subpath_except<'a>(path: &str, exceptions: impl Iterator<Item = &'a String>) -> String {
+    let filter = format!("(subpath \"{}\")", escape(path));
+    let excluded: String = exceptions
+        .filter(|tree| Path::new(tree).starts_with(path))
+        .map(|tree| format!(" (require-not (subpath \"{}\"))", escape(tree)))
+        .collect();
+    if excluded.is_empty() {
+        filter
+    } else {
+        format!("(require-all {filter}{excluded})")
     }
 }
 
