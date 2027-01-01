@@ -93,14 +93,17 @@ env/
 error/
 run/
 signal/
+stop_signal.rs
 ```
 
 - `env/` — clear a child's environment and pass only what the caller names.
 - `error/` — what a run fails with.
 - `run/` — one bounded run of a child process: the builder and what it
-  returns. Owns the macOS group membership probe in `run/group/darwin.rs`.
+  returns, using `signal` and `stop_signal`. Owns the macOS group membership probe in `run/group/darwin.rs`.
 - `signal/` — process-wide holding, restoration and redelivery of default
-  stop signals. Owns the crate's unsafe POSIX signal calls.
+  stop signals, using `stop_signal`. Owns the crate's unsafe POSIX signal calls.
+- `stop_signal.rs` — the `StopSignal` value type and its signal name,
+  compiled on every target. Both `run` and `signal` use it; it uses neither.
 
 ## `cw-git` — bounded Git calls and object reads
 

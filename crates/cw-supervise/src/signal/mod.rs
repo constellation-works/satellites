@@ -10,7 +10,7 @@ use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use crate::StopSignal;
+use crate::stop_signal::StopSignal;
 
 pub(crate) use mask::MaskGuard;
 

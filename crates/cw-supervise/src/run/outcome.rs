@@ -2,6 +2,8 @@
 
 use std::process::ExitStatus;
 
+use crate::stop_signal::StopSignal;
+
 /// How a run ended, with what each stream gave.
 #[derive(Debug)]
 #[must_use]
@@ -61,29 +63,6 @@ pub enum End {
     /// have triggered a polite stop, the signal may have been noticed during
     /// cleanup, or it may have prevented the child from starting.
     Interrupted(StopSignal),
-}
-
-/// A stop signal received by the supervising process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StopSignal {
-    /// Terminal interrupt (`SIGINT`).
-    Interrupt,
-    /// Termination request (`SIGTERM`).
-    Terminate,
-    /// Hangup (`SIGHUP`).
-    Hangup,
-}
-
-impl StopSignal {
-    /// The conventional signal name: `SIGINT`, `SIGTERM` or `SIGHUP`.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Interrupt => "SIGINT",
-            Self::Terminate => "SIGTERM",
-            Self::Hangup => "SIGHUP",
-        }
-    }
 }
 
 /// The bytes read from one stream, and whether anything is missing.
