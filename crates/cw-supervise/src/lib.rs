@@ -64,7 +64,10 @@
 //!   hold without a child to sweep or reap. When the last live run releases its
 //!   hold, the supervisor restores the previous actions and sends the recorded
 //!   signal to its own process. When several arrive while runs are live, the
-//!   last one is reported and sent again. A leader still pending after the reap wait has
+//!   last one recorded is the one sent again. A run whose pre-spawn check or
+//!   watcher saw a signal reports that one, even if another arrives later; a
+//!   run that first sees a signal as it releases its hold reports the last one
+//!   recorded by then. A leader still pending after the reap wait has
 //!   transferred to the background collector and can outlive the boundary. If
 //!   the process continues and the run returns [`End::Interrupted`], the caller
 //!   should treat it as failed without retrying.

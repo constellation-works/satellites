@@ -30,7 +30,7 @@ let outcome = Run::new(command, Duration::from_secs(30)) // the deadline is requ
 | `Outcome` | `end`, the `stdout` and `stderr` captures, and `swept` (verified group cleanup and leader reap, or a held signal prevented spawn) |
 | `End` | `Exited(ExitStatus)`, `TimedOut`, `OutputLimit` or `Interrupted(StopSignal)` |
 | `StopSignal` | `Interrupt` (`SIGINT`), `Terminate` (`SIGTERM`) or `Hangup` (`SIGHUP`) |
-| `Captured` | `bytes`, `truncated` (more than the cap was written), `complete` (read to its end) |
+| `Captured` | `bytes`, `truncated` (more than the cap was written), `complete` (reading ended at end of file or at a kill cap) |
 | `Finish` | What a stoppable run returns: `Ended(Outcome)` or `Stopped(Stopped)` |
 | `Stopped` | `started` (whether there was a child), both captures and `swept`; no exit status |
 | `Cap` | `truncate(n)`: keep `n` bytes, drain the rest; `kill(n)`: keep `n` bytes and request a final group sweep; check `Outcome::swept` to verify cleanup |
@@ -83,8 +83,10 @@ match run.run()? {
   output for up to 2 s before release. A pre-spawn interruption or error releases any
   acquired hold without a child to sweep or reap. When the last live run releases its
   hold, the supervisor restores its previous actions and sends the recorded signal to its
-  own process. When several arrive while runs are live, the last one is reported and sent
-  again. A leader still pending after the reap wait has moved to the background
+  own process. When several arrive while runs are live, the last one recorded is the one sent
+  again. A run whose pre-spawn check or watcher saw a signal reports that one, even if another
+  arrives later; a run that first sees a signal as it releases its hold reports the last one
+  recorded by then. A leader still pending after the reap wait has moved to the background
   collector and can outlive this boundary. If the process continues and the run returns an
   interrupted outcome, the caller should treat it as failed without retrying.
 - **Every spawned child gets a final sweep attempt**, a clean exit included: `SIGKILL`
