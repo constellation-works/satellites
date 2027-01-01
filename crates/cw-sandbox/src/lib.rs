@@ -55,6 +55,10 @@ pub mod fd;
 pub mod landlock;
 #[cfg(unix)]
 pub mod path;
+// Rule expansion needs only the lexical join. Keep the physical path API on Unix.
+#[cfg(not(unix))]
+#[path = "path/join.rs"]
+mod path;
 #[cfg(unix)]
 mod process;
 pub mod rule;
@@ -67,3 +71,23 @@ pub use error::{Error, Result, Right};
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+/// Portable rules do not make the Unix path or enforcement APIs available.
+///
+/// ```compile_fail
+/// use cw_sandbox::path;
+/// ```
+///
+/// ```compile_fail
+/// use cw_sandbox::landlock;
+/// ```
+///
+/// ```compile_fail
+/// use cw_sandbox::bwrap;
+/// ```
+///
+/// ```compile_fail
+/// use cw_sandbox::seatbelt;
+/// ```
+#[cfg(all(doctest, not(unix)))]
+struct UnsupportedPlatform;

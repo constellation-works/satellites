@@ -73,15 +73,15 @@ your own that must hold on both names each operation it is about:
   as `(deny network*)` is, gives way to every clause with one.
 
 ```rust,no_run
-# use cw_sandbox::rule::WriteScope;
-# use cw_sandbox::seatbelt::{self, Network, Profile};
+# #[cfg(unix)]
 # fn confine(
 #     read: &[String],
 #     modify: &[String],
-#     scope: &WriteScope<'_>,
+#     scope: &cw_sandbox::rule::WriteScope<'_>,
 #     scratch: &[std::path::PathBuf],
 #     own_clauses: &str,
 # ) -> Result<std::process::Command, Box<dyn std::error::Error>> {
+# use cw_sandbox::seatbelt::{self, Network, Profile};
 // A trial, not a file check: a process already inside a Seatbelt sandbox
 // cannot apply another profile.
 if !seatbelt::probe().available() {
@@ -195,13 +195,13 @@ so check that `test-support` is absent from the production dependency graph.
 Always use `Anchor::for_sandbox` in production. Its checks are unchanged.
 
 ```rust,no_run
-# use std::sync::Arc;
-# use cw_sandbox::broker::{Anchor, Handler, Limits, RunSocket, Server};
+# #[cfg(unix)]
 # fn serve(
 #     parent: &std::path::Path,
-#     handler: Arc<dyn Handler>,
+#     handler: std::sync::Arc<dyn cw_sandbox::broker::Handler>,
 #     sandbox: &mut std::process::Command,
 # ) -> Result<(), Box<dyn std::error::Error>> {
+# use cw_sandbox::broker::{Anchor, Limits, RunSocket, Server};
 // A private directory for this run, and the server on its socket. Until an
 // anchor is set, nobody is served.
 let server = Server::bind(RunSocket::create(parent)?, handler, Limits::default())?;
