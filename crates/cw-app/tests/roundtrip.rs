@@ -157,7 +157,9 @@ fn arbitrary_text_makes_exactly_one_line_and_reads_back() -> TestResult {
         }
         let records = read(&log);
         prop_assert!(records.is_ok(), "{records:?}");
-        for found in records.into_iter().flatten() {
+        let records: Vec<_> = records.into_iter().flatten().collect();
+        prop_assert_eq!(records.len(), 2, "{:?}", records);
+        for found in records {
             prop_assert!(
                 matches!(&found, Ok(found) if *found == expected),
                 "{found:?}"

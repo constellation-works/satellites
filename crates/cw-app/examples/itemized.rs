@@ -23,7 +23,17 @@ impl App for Tag {
     }
 
     fn run(ctx: &Ctx<'_, ()>, ids: Vec<&'static str>) -> Result<usize, Error> {
+        // Check the whole request before the transaction changes anything.
+        if ids.is_empty() {
+            return Err(Error::new(
+                Kind::Usage,
+                "tag_nothing",
+                std::io::Error::other("no ids"),
+            ));
+        }
         // ... the transaction's writes happen here ...
+        // A refused id is not tagged, so it is not counted.
+        let tagged = ids.iter().filter(|id| !id.is_empty()).count();
         let items: Vec<Item> = ids
             .iter()
             .map(|id| {
@@ -38,14 +48,7 @@ impl App for Tag {
         // started line. If it fails, return the error and roll back.
         ctx.audit().admit(items)?;
         // ... the transaction commits here ...
-        if ids.is_empty() {
-            return Err(Error::new(
-                Kind::Usage,
-                "tag_nothing",
-                std::io::Error::other("no ids"),
-            ));
-        }
-        Ok(ids.len())
+        Ok(tagged)
     }
 
     // Never called for an itemized command: each item names its own subject.
@@ -70,10 +73,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let origin = Origin::new(Surface::CLI, None);
 
     let (result, warning) = exec::<Tag>(&runtime, &origin, vec!["n-1", "", "n-3"]).settle();
-    assert_eq!(result?, 3);
+    let tagged = result?;
+    assert_eq!(tagged, 2);
     assert!(warning.is_none());
 
     let mut out = std::io::stdout().lock();
+    writeln!(out, "tagged: {tagged}")?;
     for record in runtime.audit_log().read(Cap::bytes(1 << 16))? {
         let record = record?;
         writeln!(

@@ -145,7 +145,7 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   Formats 1 through 5 upgrade through their declared steps. Direct `AuditLog::append` calls
   are written in the newest format. A newer line is refused in its place while other lines
   are read. A torn last line is left out by the reader and closed with a line break by the
-  next append. An append reads the last 64 KiB under the lock and refuses a log whose newest
+  next append. An append reads the last 128 KiB under the lock and refuses a log whose newest
   readable format is newer than this build or cannot be found in a tail cut from a longer log.
 - **Existing logs.** Lines in formats 1 through 5 read with both instruction IDs absent.
   In formats 1 through 4, `actor` reads as `self_reported_actor` and `euid` reads as `None`.
@@ -164,7 +164,10 @@ ctx.audit().admit(items)?;   // Item::wrote(subject) or Item::refused(subject, "
   another command than its start, or with status unknown, is a `Corrupt` line and the start
   stays `Status::Unknown`.
 - **Torn lines.** A last line that lost only its line break is complete, so it is read once the
-  next append closes it. Anything shorter is then reported as one `Corrupt` line.
+  next append closes it. Anything shorter is then reported as one `Corrupt` line. The 128 KiB an
+  append reads holds a torn line of the maximum length after a whole one of the maximum length,
+  so one torn line does not stop later appends. A second tear, before any whole line follows a
+  long torn one, can fill it; the next append is then refused with `Error::UnknownLog`.
 - **Failed appends.** When the append of the started lines fails partway, or its sync fails,
   whole started lines can remain and read as `Status::Unknown`. The command still does not
   commit. This holds for a single command and for an itemized one.
