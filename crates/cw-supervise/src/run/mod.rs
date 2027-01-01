@@ -42,8 +42,9 @@ use crate::Error;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use supervise::{Finished, Unstoppable};
 
+pub use crate::stop_signal::StopSignal;
 pub use cap::{Cap, Overflow};
-pub use outcome::{Captured, End, Outcome, StopSignal};
+pub use outcome::{Captured, End, Outcome};
 pub use stop::{Finish, StopHandle, StoppableRun, Stopped};
 
 /// The grace after `SIGTERM` when the caller sets none.

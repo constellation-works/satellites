@@ -176,9 +176,10 @@ pub mod run;
     reason = "POSIX signal actions and masks require the libc boundary"
 )]
 mod signal;
+mod stop_signal;
 
 pub use error::Error;
 pub use run::{
-    Cap, Captured, End, Finish, Outcome, Overflow, Run, StopHandle, StopSignal, StoppableRun,
-    Stopped,
+    Cap, Captured, End, Finish, Outcome, Overflow, Run, StopHandle, StoppableRun, Stopped,
 };
+pub use stop_signal::StopSignal;
