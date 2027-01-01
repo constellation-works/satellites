@@ -4,10 +4,19 @@ use crate::{Finding, Redactor};
 
 const LINE_LIMIT: usize = 8192;
 
+// The rendered segment that a moved token came from. It is matched again as
+// left context, so a rule that covers the token still does after the move.
+#[derive(Default)]
+struct Before {
+    input: String,
+    live: Vec<Finding>,
+}
+
 #[derive(Default)]
 pub(super) struct Line {
     input: String,
     live: Vec<Finding>,
+    before: Before,
     pem: Pem,
     left_identifier: bool,
     waiting: bool,
@@ -15,10 +24,33 @@ pub(super) struct Line {
 
 impl Line {
     fn candidates(&self, filter: &Redactor) -> Vec<Finding> {
-        let active = filter.matcher.active(&self.input);
-        let mut hits = filter.candidates(&self.input, &self.live, &active);
+        let mut hits = if self.before.input.is_empty() {
+            let active = filter.matcher.active(&self.input);
+            filter.candidates(&self.input, &self.live, &active)
+        } else {
+            self.in_context(filter)
+        };
         if self.left_identifier {
             hits.retain(|hit| hit.span.start != 0 || !filter.rules.token(hit));
+        }
+        hits
+    }
+
+    fn in_context(&self, filter: &Redactor) -> Vec<Finding> {
+        let cut = self.before.input.len();
+        let text = format!("{}{}", self.before.input, self.input);
+        let mut live = self.before.live.clone();
+        live.extend(self.live.iter().cloned().map(|mut hit| {
+            hit.span.start += cut;
+            hit.span.end += cut;
+            hit
+        }));
+        let active = filter.matcher.active(&text);
+        let mut hits = filter.candidates(&text, &live, &active);
+        hits.retain(|hit| hit.span.end > cut);
+        for hit in &mut hits {
+            hit.span.start = hit.span.start.saturating_sub(cut);
+            hit.span.end -= cut;
         }
         hits
     }
@@ -145,6 +177,7 @@ impl Line {
         hits.append(&mut self.live);
         filter.render(&self.input, crate::scan::merge(hits), out);
         self.input.clear();
+        self.before = Before::default();
         self.pem = Pem::default();
     }
 
@@ -190,6 +223,7 @@ impl Line {
         spans.extend(self.live.iter().cloned());
         let end = self.input.len();
         let mut forced_split = false;
+        let mut moved = false;
         if let Some(hit) = crate::scan::merge(spans).into_iter().find(|hit| {
             hit.span.start < cut && (hit.span.end > cut || cut == end && hit.span.end == end)
         }) {
@@ -197,6 +231,7 @@ impl Line {
             // segment. The live union still takes precedence over the cap.
             if hit.span.start > 0 || end < LINE_LIMIT {
                 cut = hit.span.start;
+                moved = true;
             } else {
                 // When a header prefix has to stay behind, its dashes are
                 // inside the matched token. Keep masking the complete prefix.
@@ -224,6 +259,10 @@ impl Line {
                 .chars()
                 .next()
                 .is_some_and(|ch| filter.rules.identifier(ch));
+        let before = moved.then(|| Before {
+            input: self.input.clone(),
+            live: self.live.clone(),
+        });
         self.segment(filter, out, Some(joined));
         for hit in &mut later {
             hit.span.start -= cut;
@@ -233,6 +272,7 @@ impl Line {
         self.pem.delimiter = candidate.map(|start| start - cut);
         self.input = tail;
         self.live = later;
+        self.before = before.unwrap_or_default();
     }
 }
 

@@ -712,6 +712,91 @@ fn a_token_longer_than_the_line_has_its_first_line_masked() {
 }
 
 #[test]
+fn a_moved_token_keeps_the_context_before_the_cut() {
+    let filter = Redactor::builder().build().unwrap();
+    let head = format!("ghs_{}", "A".repeat(40));
+    let prefixes = [
+        "api_key=",
+        "api_key=\"",
+        "api_key='",
+        "see x-api-key: ",
+        "\nx-api-key: ",
+        "\nauthorization: token ",
+        "note authorization: token ",
+        "bearer ",
+        "?key=",
+        "aws_secret_access_key = ",
+        "https://user:",
+    ];
+    // The last scalar suppresses the token rule, so only context can mask it.
+    let tails = [
+        "é@host",
+        ".é@host",
+        ".BBBBé@host",
+        ".BBBB_é@host next",
+        "BBBBé@host\nnext",
+    ];
+    for prefix in prefixes {
+        let pad = ";".repeat(8192 - head.len() - prefix.len());
+        for tail in tails {
+            let input = format!("{pad}{prefix}{head}{tail}");
+            let one_shot = filter.text(&input);
+            assert!(!one_shot.contains("ghs_"), "{prefix:?} {tail:?}");
+            for flush in [false, true] {
+                let mut stream = filter.stream();
+                let mut out = stream.push(&input[..8192]).unwrap();
+                if flush {
+                    out += &stream.flush().unwrap();
+                }
+                for ch in tail.chars() {
+                    out += &stream.push(&ch.to_string()).unwrap();
+                }
+                out += &stream.finish().unwrap();
+                assert!(!out.contains("ghs_"), "{prefix:?} {tail:?}");
+                assert!(!out.contains("BBBB"), "{prefix:?} {tail:?}");
+                // A scheme word stays in the first segment with its own marker.
+                if !prefix.contains("token") {
+                    assert_eq!(out, one_shot, "{prefix:?} {tail:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_moved_token_keeps_live_matches_and_key_blocks_around_it() {
+    let filter = Redactor::builder().value("live", "WXYZ").build().unwrap();
+    let head = format!("ghs_{}", "A".repeat(40));
+    let prefix = "WXYZ; api_key=";
+    let pad = ";".repeat(8192 - head.len() - prefix.len());
+    for tail in [
+        ".é; WXYZ end\nWXYZ",
+        ".é; -----BEGIN PRIVATE KEY-----\nfixture\n",
+        ".é\napi_key=demo; plain",
+    ] {
+        let input = format!("{pad}{prefix}{head}{tail}");
+        let mut stream = filter.stream();
+        let mut out = stream.push(&input[..8192]).unwrap();
+        for ch in tail.chars() {
+            out += &stream.push(&ch.to_string()).unwrap();
+        }
+        out += &stream.finish().unwrap();
+        assert_eq!(out, filter.text(&input), "{tail:?}");
+    }
+
+    // The cut before a possible key header also moves back to the token.
+    let head = format!("{head}-----BE");
+    let pad = ";".repeat(8192 - head.len() - prefix.len());
+    let input = format!("{pad}{prefix}{head}Gé; plain");
+    let mut stream = filter.stream();
+    let mut out = stream.push(&input[..8192]).unwrap();
+    out += &stream.push(&input[8192..]).unwrap();
+    out += &stream.finish().unwrap();
+    assert!(!out.contains("ghs_"));
+    assert_eq!(out, filter.text(&input));
+}
+
+#[test]
 fn waiting_for_a_token_edge_respects_caps_and_partial_headers() {
     let filter = Redactor::builder().build().unwrap();
     let token = format!("sk-{}", "A".repeat(25));

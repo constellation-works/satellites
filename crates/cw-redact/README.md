@@ -69,7 +69,8 @@ A segment ending in a possible token can stay buffered across flushes.
 The stream needs the next finalized character or EOF to decide the token’s
 right boundary. A continuation can extend the token within the line limit.
 It can be an identifier character or one that the token’s own rule accepts,
-such as the dot in a `ghs_` token. At the limit a longer shape can still
+such as the dot in a `ghs_` token. A token moved to the next line is still
+matched with the text before it. At the limit a longer shape can still
 split. A provider token longer than the line has its first line masked,
 even if a later identifier character would have suppressed it. The rest can
 be missed. Always collect `finish()`.
@@ -83,10 +84,11 @@ A possible PEM header and an unfinished private-key block stay buffered
 separately. A missing footer masks the block through EOF.
 
 `max_pending_bytes` limits the live bytes still undecided after a push
-(default 65,536). It excludes the current line and PEM buffer. Budget for
-those separately when reading unbounded input. On `Error::PendingLimit`
-the stream has accepted none of that chunk. Retry with a different slice
-or finish the accepted prefix. Never forward the refused bytes unchanged.
+(default 65,536). It excludes the current line, the line kept before a moved
+token and the PEM buffer. Budget for those separately when reading unbounded
+input. On `Error::PendingLimit` the stream has accepted none of that chunk.
+Retry with a different slice or finish the accepted prefix. Never forward
+the refused bytes unchanged.
 
 A marker callback sees a public label and the byte length. It must be
 deterministic and safe in every surrounding and return the same marker at
