@@ -2658,5 +2658,240 @@ class CiScopeSummaryParityTest(unittest.TestCase):
                 self.assertIn(surface, message)
 
 
+CHECKOUT_REQUIRED_JOBS = ("changes", "linux", "macos-direct", "macos-scoped")
+PINNED_CHECKOUT_ACTION = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+
+
+def _is_checkout_action(uses):
+    if not isinstance(uses, str):
+        return False
+    action = uses.strip().split("@", 1)[0].casefold()
+    return action == "actions/checkout" or action.startswith("actions/checkout/")
+
+
+def check_workflow_checkout_persist_credentials(
+    workflow, required_jobs=CHECKOUT_REQUIRED_JOBS
+):
+    """Verify every effective actions/checkout step explicitly sets persist-credentials: false."""
+    if not isinstance(workflow, dict):
+        raise AssertionError("workflow root must be a mapping")
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise AssertionError("workflow must define a non-empty jobs mapping")
+
+    checked_jobs = {}
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict):
+            raise AssertionError(f"workflow job {job_name!r} must be a mapping")
+        steps = job.get("steps")
+        if steps is None:
+            continue
+        if not isinstance(steps, list):
+            raise AssertionError(f"workflow job {job_name!r} steps must be a list")
+        for idx, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if not _is_checkout_action(uses):
+                continue
+            with_map = step.get("with")
+            if (
+                not isinstance(with_map, dict)
+                or "persist-credentials" not in with_map
+                or with_map["persist-credentials"] is not False
+            ):
+                raise AssertionError(
+                    f"job {job_name!r} step {idx} ({uses!r}) must explicitly set "
+                    f"with.persist-credentials to boolean false, got {with_map!r}"
+                )
+            checked_jobs[job_name] = checked_jobs.get(job_name, 0) + 1
+
+    for req_job in required_jobs:
+        if req_job not in jobs:
+            raise AssertionError(f"required workflow job {req_job!r} is missing")
+        if checked_jobs.get(req_job, 0) < 1:
+            raise AssertionError(
+                f"required workflow job {req_job!r} has no actions/checkout step"
+            )
+    return checked_jobs
+
+
+class CheckoutCredentialPersistenceTest(unittest.TestCase):
+    BASE_FIXTURE = (
+        "name: ci\n"
+        "permissions:\n"
+        "  contents: read\n"
+        "jobs:\n"
+        "  changes:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        f"      - uses: {PINNED_CHECKOUT_ACTION}\n"
+        "        with: { fetch-depth: 0, persist-credentials: false }\n"
+        "  linux:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps: &checks\n"
+        f"      - uses: {PINNED_CHECKOUT_ACTION}\n"
+        "        with: { persist-credentials: false }\n"
+        "  macos-direct:\n"
+        "    runs-on: macos-latest\n"
+        "    steps: *checks\n"
+        "  macos-scoped:\n"
+        "    runs-on: macos-latest\n"
+        "    steps: *checks\n"
+    )
+
+    def test_live_workflow_disables_checkout_credential_persistence(self):
+        workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        checked = check_workflow_checkout_persist_credentials(workflow)
+        for job_name in CHECKOUT_REQUIRED_JOBS:
+            self.assertGreaterEqual(checked.get(job_name, 0), 1)
+
+        self.assertEqual(workflow.get("permissions"), {"contents": "read"})
+        changes_checkout = workflow["jobs"]["changes"]["steps"][0]
+        self.assertEqual(changes_checkout["uses"], PINNED_CHECKOUT_ACTION)
+        self.assertEqual(changes_checkout["with"]["fetch-depth"], 0)
+        self.assertIs(changes_checkout["with"]["persist-credentials"], False)
+
+        for job_name in ("linux", "macos-direct", "macos-scoped"):
+            checkout_step = workflow["jobs"][job_name]["steps"][0]
+            self.assertEqual(checkout_step["uses"], PINNED_CHECKOUT_ACTION)
+            self.assertIs(checkout_step["with"]["persist-credentials"], False)
+
+    def test_fixtures_accept_flow_and_block_mappings(self):
+        workflow = parse_workflow_yaml(self.BASE_FIXTURE)
+        checked = check_workflow_checkout_persist_credentials(workflow)
+        self.assertEqual(
+            checked,
+            {"changes": 1, "linux": 1, "macos-direct": 1, "macos-scoped": 1},
+        )
+
+        block_fixture = self.BASE_FIXTURE.replace(
+            "        with: { persist-credentials: false }\n",
+            "        with:\n          persist-credentials: false\n",
+        )
+        block_workflow = parse_workflow_yaml(block_fixture)
+        self.assertEqual(
+            check_workflow_checkout_persist_credentials(block_workflow),
+            {"changes": 1, "linux": 1, "macos-direct": 1, "macos-scoped": 1},
+        )
+
+    def test_fixtures_reject_omitted_enabled_or_non_boolean_persistence(self):
+        cases = [
+            (
+                "changes omits persist-credentials",
+                self.BASE_FIXTURE.replace(
+                    "with: { fetch-depth: 0, persist-credentials: false }",
+                    "with: { fetch-depth: 0 }",
+                ),
+                "changes",
+            ),
+            (
+                "changes enables persist-credentials",
+                self.BASE_FIXTURE.replace(
+                    "with: { fetch-depth: 0, persist-credentials: false }",
+                    "with: { fetch-depth: 0, persist-credentials: true }",
+                ),
+                "changes",
+            ),
+            (
+                "changes sets string false",
+                self.BASE_FIXTURE.replace(
+                    "with: { fetch-depth: 0, persist-credentials: false }",
+                    'with: { fetch-depth: 0, persist-credentials: "false" }',
+                ),
+                "changes",
+            ),
+            (
+                "shared checks omits with block",
+                self.BASE_FIXTURE.replace(
+                    "        with: { persist-credentials: false }\n",
+                    "",
+                ),
+                "linux",
+            ),
+            (
+                "shared checks enables persist-credentials",
+                self.BASE_FIXTURE.replace(
+                    "        with: { persist-credentials: false }\n",
+                    "        with: { persist-credentials: true }\n",
+                ),
+                "linux",
+            ),
+            (
+                "shared checks sets string false",
+                self.BASE_FIXTURE.replace(
+                    "        with: { persist-credentials: false }\n",
+                    '        with: { persist-credentials: "false" }\n',
+                ),
+                "linux",
+            ),
+            (
+                "macos-scoped diverges and omits persist-credentials",
+                self.BASE_FIXTURE.replace(
+                    "  macos-scoped:\n    runs-on: macos-latest\n    steps: *checks\n",
+                    (
+                        "  macos-scoped:\n"
+                        "    runs-on: macos-latest\n"
+                        "    steps:\n"
+                        f"      - uses: {PINNED_CHECKOUT_ACTION}\n"
+                    ),
+                ),
+                "macos-scoped",
+            ),
+            (
+                "macos-direct diverges and enables persist-credentials",
+                self.BASE_FIXTURE.replace(
+                    "  macos-direct:\n    runs-on: macos-latest\n    steps: *checks\n",
+                    (
+                        "  macos-direct:\n"
+                        "    runs-on: macos-latest\n"
+                        "    steps:\n"
+                        f"      - uses: {PINNED_CHECKOUT_ACTION}\n"
+                        "        with: { persist-credentials: true }\n"
+                    ),
+                ),
+                "macos-direct",
+            ),
+            (
+                "extra job with mixed-case actions/checkout omits persist-credentials",
+                self.BASE_FIXTURE
+                + (
+                    "  extra-job:\n"
+                    "    runs-on: ubuntu-latest\n"
+                    "    steps:\n"
+                    f"      - uses: Actions/Checkout@{PINNED_CHECKOUT_ACTION.split('@', 1)[1]}\n"
+                ),
+                "extra-job",
+            ),
+            (
+                "missing required job cannot pass vacuously",
+                self.BASE_FIXTURE.replace(
+                    "  macos-scoped:\n    runs-on: macos-latest\n    steps: *checks\n",
+                    "",
+                ),
+                "macos-scoped",
+            ),
+            (
+                "required job without checkout step cannot pass vacuously",
+                self.BASE_FIXTURE.replace(
+                    "  macos-direct:\n    runs-on: macos-latest\n    steps: *checks\n",
+                    (
+                        "  macos-direct:\n"
+                        "    runs-on: macos-latest\n"
+                        "    steps:\n"
+                        "      - run: echo ok\n"
+                    ),
+                ),
+                "macos-direct",
+            ),
+        ]
+        for label, yaml_text, expected_job in cases:
+            with self.subTest(case=label):
+                workflow = parse_workflow_yaml(yaml_text)
+                with self.assertRaises(AssertionError) as raised:
+                    check_workflow_checkout_persist_credentials(workflow)
+                self.assertIn(expected_job, str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
