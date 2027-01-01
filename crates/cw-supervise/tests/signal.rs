@@ -355,7 +355,8 @@ fn stop_with_signal() -> TestResult {
     let (live, stop) = Run::new(child, DEADLINE).grace(WAIT + WAIT).stoppable();
     let live = thread::spawn(move || live.run());
     fixture::block_term()?;
-    wait_for_path(Path::new("child"))?;
+    // The pid is written whole only once the child's handler is in place.
+    read_pid(Path::new("child"))?;
     assert!(stop.stop(), "the live run takes the request");
     // The child got the polite stop, so its run watches no longer and is in
     // its grace until `resume`. Then the signal arrives, and the slow run's
