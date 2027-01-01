@@ -61,6 +61,18 @@ crates, published for anyone to use.
   [STD-04](docs/standards/STD-04-testing-and-verification/STD-04.md) §R1, §R2, §R16.
 - Host state in tests: [STD-03](docs/standards/STD-03-concurrency-and-process-safety/STD-03.md) §R20.
 
+## Security review checklist
+
+A security review checks each item whose surface the change touches, and refuses what it
+cannot decide. A confirmed defect needs a regression test through the public API.
+
+- **Redaction boundaries
+  ([STD-05](docs/standards/STD-05-security-boundaries/STD-05.md) §R13, §R14).** A recognized
+  credential stays masked wherever its value can end: a closing or escaped quote, a
+  separator, LF, CRLF, the end of input, or the start of another credential. When the end is
+  ambiguous, mask more. Check `Redactor::text` and `Stream` at every split, and text that has
+  already been redacted.
+
 ## Updating adopted standards
 
 The copies in `docs/standards/` are generated and read-only. Follow the
