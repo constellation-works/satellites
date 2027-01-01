@@ -242,49 +242,38 @@ fn the_answer_and_the_result_always_agree() -> TestResult {
     assert!(accepted);
     assert!(stopped(finish)?.started);
 
-    // Then the child ends first. It leaves a member in its group, which only
-    // the sweep ends, and a process outside it that keeps the run reading. The
-    // member is gone only once the run has refused later requests.
+    // Then the run decides its own end first: its deadline passes, so it
+    // closes the stop handle before sending SIGTERM and waiting through the
+    // grace. The child stays in its handler until the test drops the gate
+    // after calling stop, so the refusal does not depend on orphan reaping or
+    // beating the fixed output-drain cutoff.
     let scratch = tempfile::tempdir()?;
-    let reaper = Reaper::new(scratch.path())?;
-    let member = scratch.path().join("member");
-    let mut command = reaper.perl(
+    let child_gate = Reaper::new(scratch.path())?;
+    let closed = scratch.path().join("closed");
+    let mut command = child_gate.perl(
         r#"
-        use POSIX ();
-        my $member = fork // die "fork: $!";
-        if (!$member) { close STDOUT; close STDERR; hold(20) }
-        pipe my $left, my $leaving or die "pipe: $!";
-        my $escaped = fork // die "fork: $!";
-        if (!$escaped) {
-            POSIX::setsid() or die "setsid: $!";
-            close $leaving;
+        $SIG{TERM} = sub {
+            open my $file, ">", "$ARGV[0].new" or die "open: $!";
+            print $file "closed\n" or die "print: $!";
+            close $file or die "close: $!";
+            rename "$ARGV[0].new", $ARGV[0] or die "rename: $!";
             hold(20);
-        }
-        close $leaving;
-        <$left>;
-        open my $file, ">", "$ARGV[0].new" or die "open: $!";
-        print $file "$member\n";
-        close $file;
-        rename "$ARGV[0].new", $ARGV[0] or die "rename: $!";
+        };
+        hold(20);
         "#,
     );
-    command.arg(&member);
-    let (run, handle) = Run::new(command, DEADLINE).stoppable();
+    command.arg(&closed);
+    let (run, handle) = Run::new(command, Duration::from_secs(1))
+        .grace(DEADLINE)
+        .stoppable();
     let run = thread::spawn(move || run.run());
-    let ids = pids(&written(&member, || !run.is_finished())?);
-    let [member] = ids.as_slice() else {
-        return Err(format!("expected one pid: {ids:?}").into());
-    };
-    assert!(gone_within(*member, SOON), "the group was swept");
-    assert!(!run.is_finished(), "asked while the run still reads");
+    written(&closed, || !run.is_finished())?;
     let accepted = handle.stop();
+    drop(child_gate);
     let finish = run.join().map_err(|_panic| "the run panicked")??;
     assert!(!accepted);
     let outcome = ended(finish)?;
-    assert!(
-        matches!(outcome.end, End::Exited(status) if status.success()),
-        "{outcome:?}"
-    );
+    assert!(matches!(outcome.end, End::TimedOut), "{outcome:?}");
     Ok(())
 }
 
