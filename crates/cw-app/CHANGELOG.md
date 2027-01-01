@@ -15,6 +15,8 @@
 ### Documentation
 
 - The examples refuse a tally they cannot parse, and check their input before the commit point.
+- The `command_pair` example refuses an addition that passes the largest tally, keeps the tally
+  and audits the failure, instead of saturating and reporting success.
 
 ## 0.2.0
 
