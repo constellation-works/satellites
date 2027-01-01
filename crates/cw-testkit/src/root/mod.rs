@@ -15,9 +15,7 @@ use std::process::Command;
 
 use crate::Error;
 use crate::child;
-
-/// What separates `PATH` entries.
-pub(crate) const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+use crate::child::PATH_SEPARATOR;
 
 /// A private temporary directory for one test, removed on drop.
 ///
@@ -202,7 +200,17 @@ impl TempRoot {
     /// exact binary cargo built.
     #[must_use]
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        child::isolated(program.as_ref(), self)
+        child::isolated(
+            program.as_ref(),
+            child::LaunchPaths {
+                working_dir: self.path(),
+                home: &self.home(),
+                bin: &self.bin(),
+                root_var: self.root_var(),
+                app_root: &self.app_root(),
+                git_ceiling: self.git_ceiling(),
+            },
+        )
     }
 
     /// Remove the temp root and everything in it, returning what went wrong

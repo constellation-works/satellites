@@ -10,14 +10,9 @@ mod timestamp;
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::Error;
+use crate::error::{Error, UPDATE_VAR};
 
 pub use timestamp::{TIMESTAMP_PLACEHOLDER, redact_timestamps};
-
-/// The variable that rewrites goldens instead of comparing: set it to `1`
-/// (`UPDATE_GOLDENS=1 cargo test`), then review the diff as a contract
-/// change. Any other value, or none, compares.
-pub const UPDATE_VAR: &str = "UPDATE_GOLDENS";
 
 /// The golden files of one test target, in one folder.
 ///
