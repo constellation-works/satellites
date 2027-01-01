@@ -27,6 +27,15 @@ impl Line {
         hit.span.end == self.input.len() && filter.rules.token(hit)
     }
 
+    fn continues(&self, filter: &Redactor, ch: char) -> bool {
+        self.candidates(filter).iter().any(|hit| {
+            self.trailing(filter, hit)
+                && filter
+                    .rules
+                    .continues(hit, &self.input[hit.span.clone()], ch)
+        })
+    }
+
     pub(super) fn append(
         &mut self,
         filter: &Redactor,
@@ -88,10 +97,16 @@ impl Line {
             && (Pem::BEGIN[self.input.len() - cut..].starts_with(ch)
                 || (ch == '-' && self.input.ends_with('-')))
         {
-            self.split(filter, out, cut, None);
-        } else if joined {
-            // The neighbor may continue the token itself.
-            self.split(filter, out, self.input.len(), None);
+            self.split(filter, out, cut, None, true);
+            return;
+        }
+        // A provider's alphabet can be wider than the identifier class, so
+        // ask the token's own rule as well.
+        let continues = !live && self.continues(filter, ch);
+        if joined || continues {
+            // Only a scalar outside the token can suppress it. A token that
+            // fills the line and still continues keeps this part masked.
+            self.split(filter, out, self.input.len(), None, !continues);
         } else {
             self.segment(filter, out, Some(false));
         }
@@ -156,7 +171,7 @@ impl Line {
             self.waiting = true;
             return;
         }
-        self.split(filter, out, cut, candidate);
+        self.split(filter, out, cut, candidate, true);
     }
 
     fn split(
@@ -165,6 +180,7 @@ impl Line {
         out: &mut String,
         mut cut: usize,
         candidate: Option<usize>,
+        right_identifier: bool,
     ) {
         // A token can extend into the header prefix, and a live run can
         // overlap that token. Merging first finds the whole connected span
@@ -188,7 +204,7 @@ impl Line {
             }
         }
         if cut == end {
-            self.segment(filter, out, Some(true));
+            self.segment(filter, out, Some(right_identifier));
             return;
         }
         let count = self.live.partition_point(|hit| hit.span.end <= cut);

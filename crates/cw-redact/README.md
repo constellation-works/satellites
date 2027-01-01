@@ -68,7 +68,11 @@ suppresses it. If `é` is a live match, both can be masked separately.
 A segment ending in a possible token can stay buffered across flushes.
 The stream needs the next finalized character or EOF to decide the token’s
 right boundary. A continuation can extend the token within the line limit.
-At the limit a longer shape can still split. Always collect `finish()`.
+It can be an identifier character or one that the token’s own rule accepts,
+such as the dot in a `ghs_` token. At the limit a longer shape can still
+split. A provider token longer than the line has its first line masked,
+even if a later identifier character would have suppressed it. The rest can
+be missed. Always collect `finish()`.
 
 A context rule can also see a new line
 start or word boundary. For example, flushing after the `x` in

@@ -113,6 +113,16 @@ impl Rules {
                 .any(|(rule, _, _)| rule.token && rule.id == hit.id)
     }
 
+    // A provider rule can accept a scalar that is not an identifier character.
+    pub(crate) fn continues(&self, hit: &Finding, token: &str, next: char) -> bool {
+        let text = format!("{token}{next}");
+        self.entries
+            .iter()
+            .filter(|(rule, _, _)| rule.token && rule.id == hit.id)
+            .filter_map(|(_, _, anchored)| anchored.find(&text))
+            .any(|found| found.end() == text.len())
+    }
+
     pub(crate) fn credential(&self, text: &str) -> bool {
         self.full_url.is_match(text)
             || self.entries.iter().any(|(rule, pattern, _)| {

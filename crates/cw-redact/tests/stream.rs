@@ -618,6 +618,100 @@ fn a_token_can_continue_in_the_next_segment_within_the_line_budget() {
 }
 
 #[test]
+fn a_token_moves_when_its_own_rule_accepts_the_next_character() {
+    let filter = Redactor::builder().build().unwrap();
+    // A dot ends most provider tokens and continues this one.
+    let head = format!("ghs_{}", "A".repeat(40));
+    let pad = " ".repeat(8192 - head.len());
+    for tail in [".BBBB.CCCC", "..BBBB", ".", ".é", ".BBBB!", ".BBBB\nnext"] {
+        let input = format!("{pad}{head}{tail}");
+        let expected = filter.text(&input);
+        for flush in [false, true] {
+            let mut stream = filter.stream();
+            let mut out = stream.push(&input[..8192]).unwrap();
+            if flush {
+                out += &stream.flush().unwrap();
+            }
+            for ch in tail.chars() {
+                out += &stream.push(&ch.to_string()).unwrap();
+            }
+            out += &stream.finish().unwrap();
+            assert_eq!(out, expected, "tail {tail:?}, flush {flush}");
+        }
+    }
+
+    // The same character still ends a token whose rule does not accept it.
+    let other = format!("ghp_{}", "A".repeat(40));
+    let mut stream = filter.stream();
+    assert_eq!(stream.push(&format!("{pad}{other}")).unwrap(), "");
+    assert_eq!(
+        stream.push(".").unwrap(),
+        format!("{pad}[REDACTED:github-token]")
+    );
+    assert_eq!(stream.finish().unwrap(), ".");
+}
+
+#[test]
+fn a_live_neighbor_still_ends_a_token_that_could_continue() {
+    let filter = Redactor::builder().value("live", ".BBBB").build().unwrap();
+    let head = format!("ghs_{}", "A".repeat(40));
+    let pad = " ".repeat(8192 - head.len());
+    let mut stream = filter.stream();
+    let mut out = stream.push(&format!("{pad}{head}.BBBB!")).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, format!("{pad}[REDACTED:github-token][REDACTED:live]!"));
+
+    // A live run that overlaps the token moves with it.
+    let filter = Redactor::builder().value("live", "!ghs_A").build().unwrap();
+    let pad = " ".repeat(8192 - head.len() - 1);
+    let input = format!("{pad}!{head}.BBBB end");
+    let mut stream = filter.stream();
+    let mut out = stream.push(&input).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, filter.text(&input));
+}
+
+#[test]
+fn a_token_longer_than_the_line_has_its_first_line_masked() {
+    let filter = Redactor::builder().build().unwrap();
+    let marker = "[REDACTED:github-token]";
+    let head = format!("ghs_{}", "A".repeat(40));
+    for start in [0, 8192 - head.len()] {
+        let pad = " ".repeat(start);
+        for token in [
+            format!("{head}{}", "A".repeat(9000)),
+            format!("{head}.{}", "A".repeat(9000)),
+        ] {
+            // One-shot masks the whole token. The stream can miss the rest.
+            let rest = &token[8192..];
+            assert_eq!(
+                filter.text(&format!("{pad}{token}")),
+                format!("{pad}{marker}")
+            );
+            // The exception to parity: one-shot sees the identifier character
+            // after the end and leaves the token alone. The stream does not.
+            let suppressed = format!("{pad}{token}é");
+            assert_eq!(filter.text(&suppressed), suppressed);
+            for end in ["", "é"] {
+                let mut stream = filter.stream();
+                let mut out = stream.push(&format!("{pad}{token}{end}")).unwrap();
+                out += &stream.finish().unwrap();
+                assert_eq!(out, format!("{pad}{marker}{rest}{end}"), "start {start}");
+            }
+        }
+    }
+
+    // A token that fits in the line keeps the identifier check.
+    let pad = " ".repeat(8192 - head.len());
+    let input = format!("{pad}{head}.BBBBé");
+    let mut stream = filter.stream();
+    let mut out = stream.push(&input).unwrap();
+    out += &stream.finish().unwrap();
+    assert_eq!(out, input);
+    assert_eq!(filter.text(&input), input);
+}
+
+#[test]
 fn waiting_for_a_token_edge_respects_caps_and_partial_headers() {
     let filter = Redactor::builder().build().unwrap();
     let token = format!("sk-{}", "A".repeat(25));
