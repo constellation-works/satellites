@@ -11,7 +11,7 @@ Run `make redact-bench` from the satellites checkout. It writes this Markdown re
 - satellites `7ea4a8d88eba40df754071d6a7de4c91a2ecedf6`.
 - betterleaks `v1.10.1`, archive `betterleaks_1.10.1_linux_x64.tar.gz`, SHA-256 `c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e`.
 - kingfisher `v2.23.0`, archive `kingfisher-linux-x64.tgz`, SHA-256 `88cdd642b62d5a324b05bbdf0f66826c59a8eb2e6054bf5b6c3fa5da32652e0e`.
-- `tiktoken 0.12.0` and `cl100k_base` vocabulary SHA-256 `223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7`. Python dependency versions and wheel hashes are in the harness requirements file.
+- `tiktoken 0.12.0` and `cl100k_base` vocabulary SHA-256 `223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7`. Python dependency versions and wheel hashes used for this locally recorded baseline are in the [archived stage 0 requirements manifest](benchmark-requirements-stage-0.txt), separate from the [current harness requirements](../../../../scripts/redact-bench/requirements.txt).
 
 ## Detection settings
 
