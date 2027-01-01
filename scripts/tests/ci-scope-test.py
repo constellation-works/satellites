@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import urllib.parse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -3253,23 +3254,26 @@ def _run_bounded_command(
         raise ValueError("output byte limits must be non-negative")
     _require_waitid("_run_bounded_command")
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        close_fds=True,
-    )
-    group = _SupervisedProcessGroup(proc)
     sel = selectors.DefaultSelector()
+    group = None
     stdout_buf = bytearray()
     stderr_buf = bytearray()
-    streams = {"stdout": proc.stdout, "stderr": proc.stderr}
+    streams = {"stdout": None, "stderr": None}
     reap_done = False
     try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            close_fds=True,
+        )
+        group = _SupervisedProcessGroup(proc)
+        streams["stdout"] = proc.stdout
+        streams["stderr"] = proc.stderr
         os.set_blocking(proc.stdout.fileno(), False)
         os.set_blocking(proc.stderr.fileno(), False)
         sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
@@ -3373,13 +3377,20 @@ def _run_bounded_command(
             bytes(stdout_buf).decode("utf-8", errors="replace"),
             bytes(stderr_buf).decode("utf-8", errors="replace"),
         )
-    except BaseException:
-        if not reap_done and not group.reaped:
-            group.polite_stop()
+    except BaseException as exc:
+        if group is not None and not reap_done and not group.reaped:
+            exc_rc = None
+            exc_swept = False
             try:
+                group.polite_stop()
                 _wait_group_grace(group, grace, time.sleep)
             finally:
-                group.reap(reap_wait)
+                exc_rc, exc_swept = group.reap(reap_wait)
+            if exc_rc is None or not exc_swept:
+                raise RuntimeError(
+                    f"failed to sweep/reap process group {group.pgid} during exception cleanup "
+                    f"(returncode={exc_rc!r}, swept={exc_swept!r})"
+                ) from exc
         raise
     finally:
         for name in ("stdout", "stderr"):
@@ -3693,6 +3704,102 @@ class MissingToolGuidanceTest(unittest.TestCase):
                     self.assertIn(str(limit), str(raised.exception))
                     self.assertTrue(ready_file.exists(), "noisy cargo stub did not run")
                     _assert_fixture_lock_released(self, lock_file, f"{mode} {stream_name} child")
+
+    def test_bounded_command_setup_and_cleanup_failures_leave_no_leaked_child(self):
+        tmp = tempfile.TemporaryDirectory(prefix="satellites-setup-fail-")
+        self.addCleanup(tmp.cleanup)
+        tmp_dir = Path(tmp.name)
+        os.chmod(tmp_dir, 0o700)
+        child_env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_dir),
+            "TMPDIR": str(tmp_dir),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        }
+
+        with self.subTest(case="DefaultSelector ENOMEM before Popen"):
+            with (
+                patch.object(
+                    selectors,
+                    "DefaultSelector",
+                    side_effect=OSError(errno.ENOMEM, "Out of memory"),
+                ),
+                patch.object(subprocess, "Popen") as mock_popen,
+            ):
+                with self.assertRaises(OSError) as raised:
+                    _run_bounded_command(
+                        [sys.executable, "-I", "-c", "pass"],
+                        cwd=tmp_dir,
+                        env=child_env,
+                    )
+                self.assertEqual(raised.exception.errno, errno.ENOMEM)
+                mock_popen.assert_not_called()
+
+        with self.subTest(case="selector register ENOMEM after Popen reaps child"):
+            spawned = []
+            real_popen = subprocess.Popen
+
+            def _tracking_popen(*args, **kwargs):
+                proc = real_popen(*args, **kwargs)
+                spawned.append(proc)
+                return proc
+
+            real_selector_cls = selectors.DefaultSelector
+
+            class _FailingRegisterSelector(real_selector_cls):
+                def register(self, fileobj, events, data=None):
+                    raise OSError(errno.ENOMEM, "Out of memory")
+
+            with (
+                patch.object(selectors, "DefaultSelector", _FailingRegisterSelector),
+                patch.object(subprocess, "Popen", side_effect=_tracking_popen),
+            ):
+                with self.assertRaises(OSError) as raised:
+                    _run_bounded_command(
+                        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                        cwd=tmp_dir,
+                        env=child_env,
+                        timeout=5.0,
+                        grace=0.1,
+                    )
+                self.assertEqual(raised.exception.errno, errno.ENOMEM)
+                self.assertEqual(len(spawned), 1)
+                self.assertIsNotNone(
+                    spawned[0].returncode,
+                    "spawned child was not reaped after selector setup failure",
+                )
+
+        with self.subTest(case="exceptional reap failure is surfaced"):
+            real_reap = _SupervisedProcessGroup.reap
+
+            def _reap_but_report_failure(self_group, reap_wait):
+                # Clean up the real child so the test leaks nothing, then simulate
+                # an unconfirmed sweep/reap outcome.
+                real_reap(self_group, reap_wait)
+                return (None, False)
+
+            real_selector_cls = selectors.DefaultSelector
+
+            class _FailingRegisterSelector(real_selector_cls):
+                def register(self, fileobj, events, data=None):
+                    raise OSError(errno.ENOMEM, "Out of memory")
+
+            with (
+                patch.object(selectors, "DefaultSelector", _FailingRegisterSelector),
+                patch.object(_SupervisedProcessGroup, "reap", _reap_but_report_failure),
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    _run_bounded_command(
+                        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                        cwd=tmp_dir,
+                        env=child_env,
+                        timeout=5.0,
+                        grace=0.1,
+                    )
+                self.assertIn("failed to sweep/reap", str(raised.exception))
+                self.assertIsInstance(raised.exception.__cause__, OSError)
+                self.assertEqual(raised.exception.__cause__.errno, errno.ENOMEM)
 
     def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
         proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
