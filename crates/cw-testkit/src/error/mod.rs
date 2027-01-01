@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use crate::golden::UPDATE_VAR;
+/// The variable that rewrites goldens instead of comparing: set it to `1`
+/// (`UPDATE_GOLDENS=1 cargo test`), then review the diff as a contract
+/// change. Any other value, or none, compares.
+pub const UPDATE_VAR: &str = "UPDATE_GOLDENS";
 
 /// The variables the system temporary directory is read from, as the
 /// refusal of a root that would split `PATH` names them.

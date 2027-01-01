@@ -1,10 +1,11 @@
 //! The child command built from a cleared environment.
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::Command;
 
-use crate::TempRoot;
-use crate::root::PATH_SEPARATOR;
+/// What separates `PATH` entries.
+pub(crate) const PATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
 
 /// The system's standard program directories, after the temp root's `bin/`
 /// on a child's `PATH`, so a test can still run `sh`, `env` or `git`.
@@ -14,22 +15,30 @@ const SYSTEM_PATH: &[&str] = &["/usr/bin", "/bin"];
 #[cfg(not(unix))]
 const SYSTEM_PATH: &[&str] = &[];
 
-/// `program` with the environment cleared, only `HOME`, `PATH`, the root
-/// variable and `GIT_CEILING_DIRECTORIES` set to `root`'s values, and the
-/// working directory at the root.
-pub(crate) fn isolated(program: &OsStr, root: &TempRoot) -> Command {
+/// Values used to build the isolated child environment.
+pub(crate) struct LaunchPaths<'a> {
+    pub(crate) working_dir: &'a Path,
+    pub(crate) home: &'a Path,
+    pub(crate) bin: &'a Path,
+    pub(crate) root_var: &'a str,
+    pub(crate) app_root: &'a Path,
+    pub(crate) git_ceiling: &'a Path,
+}
+
+/// `program` with a cleared environment and the supplied launch paths.
+pub(crate) fn isolated(program: &OsStr, paths: LaunchPaths<'_>) -> Command {
     let mut cmd = Command::new(program);
-    cmd.current_dir(root.path())
+    cmd.current_dir(paths.working_dir)
         .env_clear()
-        .env("HOME", root.home())
-        .env("PATH", path_value(root))
-        .env(root.root_var(), root.app_root())
-        .env("GIT_CEILING_DIRECTORIES", root.git_ceiling());
+        .env("HOME", paths.home)
+        .env("PATH", path_value(paths.bin))
+        .env(paths.root_var, paths.app_root)
+        .env("GIT_CEILING_DIRECTORIES", paths.git_ceiling);
     cmd
 }
 
-fn path_value(root: &TempRoot) -> OsString {
-    let mut value = root.bin().into_os_string();
+fn path_value(bin: &Path) -> OsString {
+    let mut value = bin.as_os_str().to_os_string();
     for dir in SYSTEM_PATH {
         value.push(PATH_SEPARATOR);
         value.push(dir);

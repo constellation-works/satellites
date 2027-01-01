@@ -70,9 +70,9 @@ root/
 ```
 
 - `child/` — the child command built from a cleared environment.
-- `error/` — the one error type of the crate.
-- `golden/` — the golden harness: output compared with checked-in files.
-- `root/` — the private temporary root a test runs in.
+- `error/` — the one error type and the golden update variable.
+- `golden/` — the golden harness: output compared with checked-in files, using `error`.
+- `root/` — the private temporary root a test runs in, using `child` and `error`.
 
 ## `cw-supervise` — bounded child runs
 

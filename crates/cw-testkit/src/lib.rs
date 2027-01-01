@@ -37,6 +37,6 @@ mod error;
 mod golden;
 mod root;
 
-pub use error::Error;
-pub use golden::{Goldens, TIMESTAMP_PLACEHOLDER, UPDATE_VAR, redact_timestamps};
+pub use error::{Error, UPDATE_VAR};
+pub use golden::{Goldens, TIMESTAMP_PLACEHOLDER, redact_timestamps};
 pub use root::TempRoot;
