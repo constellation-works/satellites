@@ -330,11 +330,22 @@ fn sandbox_or_skip(test: &str) -> bool {
 
 /// A stream socket that is not connected yet, for a peer to connect.
 fn unconnected() -> OwnedFd {
-    // SAFETY: `socket` returns a new descriptor, or -1.
-    let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(target_os = "macos")]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: socket returns a new descriptor, or -1.
+    let descriptor = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
     assert!(descriptor >= 0, "socket: {}", io::Error::last_os_error());
-    // SAFETY: `descriptor` is open and nothing else owns it.
-    unsafe { OwnedFd::from_raw_fd(descriptor) }
+    // SAFETY: descriptor is open and nothing else owns it.
+    let owned = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: owned keeps the descriptor live and F_SETFD takes an integer.
+    assert_eq!(
+        unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) },
+        0
+    );
+    owned
 }
 
 /// A root for a test's broker directory, which the test names beneath it so
@@ -659,14 +670,21 @@ fn test_ancestor_serves_the_test_process_but_refuses_it_under_another_anchor() {
 
     // Keep a different process alive until the exchange ends. A parent
     // cannot be a descendant of its child.
-    let mut child = Command::new("/bin/cat")
+    let child = Command::new("/bin/cat")
         .stdin(Stdio::piped())
         .spawn()
         .expect("start child");
-    let other = Anchor::for_ancestor(child.id()).expect("live child");
+    let mut child = Sandboxed(child);
+    let other = Anchor::for_ancestor(child.pid()).expect("live child");
     running.server.anchor(other);
     let reply = ask(running.server.socket(), b"parent");
-    assert!(child.wait().expect("close stdin and reap child").success());
+    assert!(
+        child
+            .0
+            .wait()
+            .expect("close stdin and reap child")
+            .success()
+    );
 
     assert_eq!(reply, "closed");
     assert!(matches!(
@@ -675,15 +693,33 @@ fn test_ancestor_serves_the_test_process_but_refuses_it_under_another_anchor() {
     ));
     assert_eq!(running.handler.calls(), [(b"self".to_vec(), pid)]);
     assert!(matches!(
-        Anchor::for_ancestor(child.id()),
-        Err(Error::Anchor { pid: gone, .. }) if gone == child.id()
+        Anchor::for_ancestor(child.pid()),
+        Err(Error::Anchor { pid: gone, .. }) if gone == child.pid()
     ));
 }
 
 #[cfg(feature = "test-support")]
 #[test]
 fn test_ancestor_serves_with_the_longest_anchor_wait() {
-    serves_twice_then_refuses(limits(|limits| limits.anchor_wait = Duration::MAX));
+    let running = Running::start(limits(|limits| limits.anchor_wait = Duration::MAX));
+    let mut early = connect(running.server.socket());
+    send(&mut early, b"early");
+    early
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("pending timeout");
+    let error = early
+        .read(&mut [0])
+        .expect_err("still waiting for the anchor");
+    assert!(matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ));
+    early
+        .set_read_timeout(Some(DEADLINE))
+        .expect("reply timeout");
+    running.anchor_self();
+    assert_eq!(reply(&mut early), "echo:early");
+    assert_eq!(running.handler.closed(), []);
 }
 
 #[cfg(feature = "test-support")]
@@ -1411,15 +1447,55 @@ fn a_process_that_has_exited_cannot_be_an_anchor() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_with_no_pid_namespace_beneath_it_cannot_be_an_anchor() {
-    let mut child = Command::new("/usr/bin/sleep")
+    let child = Command::new("/usr/bin/sleep")
         .arg("30")
         .stdin(Stdio::null())
         .spawn()
         .expect("spawn sleep");
 
-    let error = Anchor::for_sandbox(child.id()).expect_err("no namespace to anchor to");
+    let child = Sandboxed(child);
+    let error = Anchor::for_sandbox(child.pid()).expect_err("no namespace to anchor to");
 
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     assert!(matches!(error, Error::Anchor { .. }), "{error:?}");
+}
+
+#[test]
+fn a_zero_operation_timeout_is_refused_before_binding() {
+    let root = short_root();
+    let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
+    let path = socket.path().to_path_buf();
+    let limits = limits(|limits| limits.operation = Duration::ZERO);
+    let result = Server::bind(socket, Arc::new(Recording::default()), limits);
+    assert!(matches!(result, Err(Error::Limits { .. })));
+    assert!(!path.exists());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn the_watcher_handles_disconnect_and_unwind_on_one_worker() {
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 1;
+    }));
+    running.anchor_self();
+    let socket = running.server.socket();
+    let mut peer = connect(socket);
+    send(&mut peer, b"wait");
+    running
+        .handler
+        .wait_for("the handler", |handler| handler.bodies() == ["wait"]);
+    drop(peer);
+    running.handler.wait_for("disconnect", |handler| {
+        handler.cancelled.load(Ordering::SeqCst)
+    });
+
+    assert_eq!(ask(socket, b"panic"), "closed");
+    assert_eq!(ask(socket, b"after"), "echo:after");
+    assert_eq!(
+        running.handler.closed(),
+        [Closed::HandlerPanicked {
+            pid: std::process::id()
+        }]
+    );
 }

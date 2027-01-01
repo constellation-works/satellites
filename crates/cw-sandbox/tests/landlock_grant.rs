@@ -1158,3 +1158,59 @@ fn a_relative_path_is_refused_before_a_write_root_is_created() {
     assert!(matches!(error, Error::Relative { .. }), "got {error:?}");
     assert!(!state.exists(), "nothing is created by a refused boundary");
 }
+
+#[test]
+fn the_root_subtree_excludes_every_read_root() {
+    let (_temp, root) = root();
+    let compiled = compile(&Boundary {
+        read: vec![root.clone()],
+        read_exclusions: vec!["/**".to_owned()],
+        ..Boundary::default()
+    });
+    assert!(!grants_read(&compiled.grants, &root));
+}
+
+#[test]
+fn carving_a_write_tree_on_a_file_keeps_only_file_write_rights() {
+    let (_temp, root) = root();
+    let file = root.join("file");
+    write(&file, "data");
+    let boundary = Boundary {
+        read_denies: vec![root],
+        ..Boundary::default()
+    };
+    let compiled = boundary
+        .grants(Extra {
+            carved: &[PathGrant::write_tree(file.clone())],
+            uncarved: &[],
+        })
+        .expect("carve file");
+    assert_eq!(grant_of(&compiled, &file), Some(Grant::WriteOnlyFile));
+}
+
+#[test]
+fn carving_an_enumerated_directory_preserves_its_origin() {
+    let (_temp, root) = root();
+    let tree = root.join("tree");
+    write(&tree.join("secret"), "data");
+    let first = carve_out(&root, &BTreeSet::from([root.join("other")])).expect("enumerate tree");
+    let boundary = Boundary {
+        read_exclusions: vec![tree.join("secret").display().to_string()],
+        ..Boundary::default()
+    };
+    let second = boundary
+        .grants(Extra {
+            carved: &first,
+            uncarved: &[],
+        })
+        .expect("carve tree");
+    assert_eq!(grant_of(&second, &tree), Some(Grant::ListOnly));
+    std::fs::remove_dir_all(&tree).expect("enumerated tree vanishes");
+    let remaining = Boundary::default()
+        .grants(Extra {
+            carved: &second.grants,
+            uncarved: &[],
+        })
+        .expect("a vanished enumerated directory can be skipped");
+    assert_eq!(grant_of(&remaining, &tree), None);
+}

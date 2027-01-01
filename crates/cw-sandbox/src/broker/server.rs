@@ -185,7 +185,7 @@ pub struct Limits {
     /// more is answered with [`Refusal::TooLarge`].
     pub request_cap: u32,
     /// The timeout on each socket write, and on a read before a worker takes
-    /// the connection.
+    /// the connection. Must be nonzero.
     pub operation: Duration,
     /// How long a peer has to deliver its whole request, counted from the
     /// moment a worker takes the connection, not from when it was queued.
@@ -237,6 +237,13 @@ impl Limits {
                 (Self::MAX_IN_FLIGHT + Self::MAX_QUEUED) * Self::SLOT_BUDGET
                     <= Self::CHANNEL_BUDGET
             );
+        }
+        if self.operation.is_zero() {
+            return Err(Error::Limits {
+                in_flight: self.in_flight,
+                queued: self.queued,
+                reason: "operation must be nonzero",
+            });
         }
         if self.in_flight == 0 {
             return Err(Error::Limits {
@@ -320,7 +327,7 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Limits`] when `limits.in_flight` is zero or above
+    /// [`Error::Limits`] when `limits.operation` is zero, `limits.in_flight` is zero or above
     /// [`Limits::MAX_IN_FLIGHT`], or when `limits.queued` is above
     /// [`Limits::MAX_QUEUED`]. [`Error::Io`] when the socket cannot be bound,
     /// and [`Error::Kernel`] when the listener cannot be set up or a thread
@@ -705,44 +712,48 @@ impl Worker {
             report(&*self.handler, Closed::PeerChanged { pid, reason });
             return;
         }
-        let response = self.call(&stream, body, peer.pid);
-        respond(stream, &response);
+        // Without a cancellation watcher the handler cannot safely run.
+        if let Ok(response) = self.call(&stream, body, peer.pid) {
+            respond(stream, &response);
+        }
     }
 
-    fn call(&self, stream: &UnixStream, body: Vec<u8>, peer_pid: u32) -> Vec<u8> {
+    fn call(&self, stream: &UnixStream, body: Vec<u8>, peer_pid: u32) -> io::Result<Vec<u8>> {
         let cancelled = Arc::new(AtomicBool::new(false));
-        let finished = AtomicBool::new(false);
+        let (done, finish) = io::pipe()?;
         thread::scope(|scope| {
-            // One request per connection. End of input, a socket error or
-            // extra input ends that call. No signal is sent from here: what
-            // the handler started is the handler's to stop.
-            scope.spawn(|| {
-                let mut fd = libc::pollfd {
-                    fd: stream.as_raw_fd(),
+            thread::Builder::new().spawn_scoped(scope, || {
+                // One request per connection. EOF, errors and extra input
+                // all cancel the call. The handler owns stopping its work.
+                let mut fds = [stream.as_raw_fd(), done.as_raw_fd()].map(|fd| libc::pollfd {
+                    fd,
                     events: libc::POLLIN,
                     revents: 0,
-                };
-                while !finished.load(Ordering::SeqCst) {
-                    // SAFETY: `fd` is initialized and the stream stays open
-                    // for this scope.
-                    let ready = unsafe { libc::poll(&raw mut fd, 1, poll_millis()) };
-                    if self.stop.load(Ordering::SeqCst) || ready > 0 {
-                        cancelled.store(true, Ordering::SeqCst);
-                        break;
+                });
+                loop {
+                    // SAFETY: Both poll entries are initialized and their
+                    // descriptors stay open for this scope.
+                    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, poll_millis()) };
+                    if ready > 0 && fds[1].revents != 0 {
+                        return;
                     }
-                    if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+                    if self.stop.load(Ordering::SeqCst)
+                        || ready > 0
+                        || (ready < 0
+                            && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
                     {
                         cancelled.store(true, Ordering::SeqCst);
-                        break;
+                        return;
                     }
                 }
-            });
-            let _finish = Finish(&finished);
-            self.handler.call(Request {
+            })?;
+            // Close the pipe before the scope joins, even on unwind.
+            let _finish = finish;
+            Ok(self.handler.call(Request {
                 body,
                 peer_pid,
                 cancelled: Arc::clone(&cancelled),
-            })
+            }))
         })
     }
 
@@ -777,15 +788,6 @@ struct Place<'a>(&'a AtomicUsize);
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// Ends the watcher when the handler returns or unwinds.
-struct Finish<'a>(&'a AtomicBool);
-
-impl Drop for Finish<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
     }
 }
 

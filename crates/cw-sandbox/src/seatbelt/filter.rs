@@ -210,9 +210,8 @@ pub(super) fn glob_deny_matcher(rule: &str) -> Result<Option<Regex>> {
         return Ok(None);
     }
     let pattern = split.regex();
-    // Match as Seatbelt does: its `.` matches a newline, which a name may
-    // hold, and it folds the case of letters outside ASCII, which the
-    // pattern does not spell out.
+    // Names can contain newlines. The emitted pattern expands ASCII case
+    // only. Fold Unicode here conservatively when looking for existing matches.
     RegexBuilder::new(&pattern)
         .case_insensitive(true)
         .dot_matches_new_line(true)

@@ -137,6 +137,13 @@ pub(super) fn carve_out_grants(
             carved.push(grant);
             continue;
         }
+        let preserve_origin = |narrow: PathGrant| {
+            if grant.allow_vanished {
+                narrow.enumerated()
+            } else {
+                narrow
+            }
+        };
         match grant.grant {
             Grant::WriteOnlyTree | Grant::WriteOnlyFile => carved.push(grant),
             Grant::WriteTree => {
@@ -145,20 +152,10 @@ pub(super) fn carve_out_grants(
                 } else if contained_in_read_restriction(&grant.path, unlistable, listable)
                     || !grant.path.is_dir()
                 {
-                    carved.push(PathGrant {
-                        grant: Grant::WriteOnlyTree,
-                        ..grant
-                    });
+                    carved.push(preserve_origin(write_only_grant(&grant.path)));
                 } else {
-                    let allow_vanished = grant.allow_vanished;
                     let narrowed = carve_out_write(&grant.path, unlistable, listable, reallowed)?;
-                    carved.extend(narrowed.into_iter().map(|narrow| {
-                        if allow_vanished {
-                            narrow.enumerated()
-                        } else {
-                            narrow
-                        }
-                    }));
+                    carved.extend(narrowed.into_iter().map(preserve_origin));
                 }
             }
             Grant::WriteFile => {
@@ -175,7 +172,8 @@ pub(super) fn carve_out_grants(
             }
             Grant::ReadTree => {
                 if !contained_in_read_restriction(&grant.path, unlistable, listable) {
-                    carved.extend(carve_out_boundary(&grant.path, unlistable, listable)?);
+                    let narrowed = carve_out_boundary(&grant.path, unlistable, listable)?;
+                    carved.extend(narrowed.into_iter().map(preserve_origin));
                 }
             }
             Grant::ListOnly => {

@@ -915,3 +915,25 @@ fn a_character_literal_does_not_hide_a_later_deny() {
         assert_eq!(profile.text().matches(deny).count(), 2, "{literal}");
     }
 }
+
+#[test]
+fn a_readable_tree_excludes_nested_denies_but_allows_a_deeper_island() {
+    let mut profile = Profile::empty();
+    profile
+        .read_boundary(ReadBoundary {
+            denied_subpaths: &[PathBuf::from("/cw-golden/tree/private")],
+            readable_subpaths: &[
+                PathBuf::from("/cw-golden/tree"),
+                PathBuf::from("/cw-golden/tree/private/public"),
+            ],
+            readable_files: &[],
+        })
+        .expect("nested boundary");
+    assert!(profile.text().contains(concat!(
+        r#"(allow file-read* file-read-metadata (require-all (subpath "/cw-golden/tree") "#,
+        r#"(require-not (subpath "/cw-golden/tree/private"))))"#
+    )));
+    assert!(profile.text().contains(
+        r#"(allow file-read* file-read-metadata (subpath "/cw-golden/tree/private/public"))"#
+    ));
+}

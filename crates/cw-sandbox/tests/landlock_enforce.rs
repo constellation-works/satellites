@@ -825,23 +825,48 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
     if !kernel_has(MINIMUM_ABI, "the read boundary") {
         return;
     }
+    // Give the probe its own descriptor table. No other test can take
+    // the slot between closing the probe and creating the ruleset.
+    let mut command = Command::new(std::env::current_exe().expect("test binary"));
+    command.env_clear().args([
+        "--exact",
+        "descriptor_collision",
+        "--ignored",
+        "--test-threads=1",
+    ]);
+    let outcome = Run::new(command, DEADLINE)
+        .run()
+        .expect("run isolated probe");
+    let stdout = String::from_utf8_lossy(&outcome.stdout.bytes);
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success())
+            && stdout.contains("1 passed"),
+        "{:?}: {stdout} {}",
+        outcome.end,
+        String::from_utf8_lossy(&outcome.stderr.bytes)
+    );
+}
+
+#[test]
+#[ignore = "run alone by the descriptor inheritance test"]
+fn descriptor_collision() {
     let fixture = Fixture::new();
     let record = fixture.host.join("record");
     let secret = fixture.host.join("secret.txt");
     write(&record, "CREDENTIAL_SENTINEL");
     write(&secret, "HOST_SENTINEL");
     let credential = std::fs::File::open(&record).expect("open the credential");
-    // The lowest free number now is the one the ruleset will take.
-    let target = {
-        let probe = std::fs::File::open("/dev/null").expect("open a probe");
-        probe.as_raw_fd()
-    };
     let compiled = Boundary::default()
         .grants(Extra {
             carved: &runtime(),
             uncarved: &devices(READ_ONLY),
         })
         .expect("compile the boundary");
+    // The lowest free number now is the one the ruleset will take.
+    let target = {
+        let probe = std::fs::File::open("/dev/null").expect("open a probe");
+        probe.as_raw_fd()
+    };
     // `bash`, because `dash` accepts only a one-digit descriptor in a
     // redirection.
     let mut command = script(
@@ -850,8 +875,13 @@ fn an_inherited_descriptor_arrives_and_the_ruleset_still_applies() {
         &[("RECORD", &record), ("SECRET", &secret)],
     );
 
-    Ruleset::new(&compiled.grants, READ_ONLY)
-        .expect("build the ruleset")
+    let ruleset = Ruleset::new(&compiled.grants, READ_ONLY).expect("build the ruleset");
+    let occupied = std::fs::read_link(format!("/proc/self/fd/{target}")).expect("occupied target");
+    assert!(
+        occupied.to_string_lossy().contains("landlock"),
+        "{occupied:?}"
+    );
+    ruleset
         .inherit(&[Inherited {
             source: Arc::new(credential),
             target,

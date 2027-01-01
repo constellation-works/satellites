@@ -327,7 +327,10 @@ fn the_connect_limit_does_not_bound_the_answer() {
 
 /// One exchange with a server whose queue stays full, and how long it took.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn with_a_full_queue(timing: Timing) -> (ExchangeError, Duration) {
+fn with_a_full_queue(
+    deadline: Option<Duration>,
+    connect: Option<Duration>,
+) -> (ExchangeError, Duration) {
     use std::os::fd::AsRawFd as _;
 
     // An escape for the fixture itself (STD-03 R22): the call under test
@@ -348,6 +351,8 @@ fn with_a_full_queue(timing: Timing) -> (ExchangeError, Duration) {
     let (done, outcome) = mpsc::channel();
     let worker = thread::spawn(move || {
         let started = Instant::now();
+        let mut timing = timing(deadline);
+        timing.connect = connect;
         let result = exchange(&socket, b"ping", timing);
         let _ = done.send((result, started.elapsed()));
     });
@@ -376,11 +381,7 @@ fn a_connect_to_a_full_queue_ends_at_the_first_of_its_limits() {
         (Some(LONG), Some(SHORT), "connect limit"),
         (Some(SHORT), Some(LONG), "deadline"),
     ] {
-        // Built here: a deadline runs from the moment it is made.
-        let mut timing = timing(deadline);
-        timing.connect = connect;
-
-        let (error, elapsed) = with_a_full_queue(timing);
+        let (error, elapsed) = with_a_full_queue(deadline, connect);
 
         assert!(
             matches!(&error, ExchangeError::Connect(connect)
@@ -399,12 +400,12 @@ fn a_connect_to_a_full_queue_ends_at_the_first_of_its_limits() {
 #[test]
 fn a_connect_to_a_full_queue_is_refused_before_any_limit() {
     const LONG: Duration = Duration::from_secs(60);
-    for timing in [
-        timing(None).connect(LONG),
-        timing(Some(LONG)).connect(LONG),
-        timing(Some(LONG)),
+    for (deadline, connect) in [
+        (None, Some(LONG)),
+        (Some(LONG), Some(LONG)),
+        (Some(LONG), None),
     ] {
-        let (error, elapsed) = with_a_full_queue(timing);
+        let (error, elapsed) = with_a_full_queue(deadline, connect);
 
         assert!(
             matches!(&error, ExchangeError::Connect(connect)

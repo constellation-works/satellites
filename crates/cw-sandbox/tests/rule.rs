@@ -438,3 +438,24 @@ fn an_exact_rule_through_a_link_finds_its_file() {
 
     assert_eq!(matches, BTreeSet::from([root.join("real/settings")]));
 }
+
+#[test]
+fn expansion_requires_absolute_rules_even_with_an_existing_prefix() {
+    for rule in [
+        "*.txt",
+        "**/.env",
+        "!*.txt",
+        "./*.txt",
+        "src/*.rs",
+        "Cargo.toml",
+    ] {
+        assert!(
+            matches!(expand(&[rule.to_owned()]), Err(Error::NoAncestor { .. })),
+            "{rule}"
+        );
+        assert!(
+            matches!(expand_each([rule]), Err(Error::NoAncestor { .. })),
+            "{rule}"
+        );
+    }
+}

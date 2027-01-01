@@ -15,3 +15,13 @@ pub(crate) use expand::{canonical_existing, static_prefix};
 pub use glob::Glob;
 pub use list::List;
 pub use scope::WriteScope;
+
+/// The path named by a trailing subtree wildcard, including the root itself.
+#[cfg(unix)]
+pub(crate) fn subtree_root(rule: &str) -> &str {
+    match rule.strip_suffix("/**") {
+        Some("") => "/",
+        Some(root) => root,
+        None => rule,
+    }
+}

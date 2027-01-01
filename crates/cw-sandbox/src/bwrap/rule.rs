@@ -130,7 +130,7 @@ impl<'a> Rules<'a> {
             .as_ref()
             .filter(|scope| scoped && scope.lists(rule));
         if is_exact_or_subtree(rule) {
-            let root = Path::new(rule.strip_suffix("/**").unwrap_or(rule));
+            let root = Path::new(crate::rule::subtree_root(rule));
             if !root.exists() && !require_match {
                 return Ok(Vec::new());
             }
@@ -202,11 +202,11 @@ pub(super) fn is_narrow_reallow(prior: &[String], rule: &str) -> bool {
 }
 
 pub(super) fn exact_or_subtree_root(rule: &str) -> Option<PathBuf> {
-    is_exact_or_subtree(rule).then(|| PathBuf::from(rule.strip_suffix("/**").unwrap_or(rule)))
+    is_exact_or_subtree(rule).then(|| PathBuf::from(crate::rule::subtree_root(rule)))
 }
 
 pub(super) fn is_exact_or_subtree(rule: &str) -> bool {
-    let body = rule.strip_suffix("/**").unwrap_or(rule);
+    let body = crate::rule::subtree_root(rule);
     !body.contains(['*', '?'])
 }
 

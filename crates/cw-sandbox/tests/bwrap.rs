@@ -1420,6 +1420,10 @@ fn a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it() {
     // host view to hide from.
     let host_view = Plan::host_readonly(Wrapper::Host);
     if matches!(host_view, Err(Error::HostRoot { .. })) {
+        assert!(
+            std::env::var_os("CW_SANDBOX_REQUIRE_BWRAP").is_none_or(|value| value != "1"),
+            "CW_SANDBOX_REQUIRE_BWRAP=1 requires a host view: {host_view:?}"
+        );
         use std::io::Write as _;
         writeln!(
             std::io::stderr(),
@@ -2784,4 +2788,16 @@ fn a_git_directory_under_tmp_without_head_is_refused() {
         "{refused:?}"
     );
     assert_eq!(plan.args(), START);
+}
+
+#[test]
+fn a_root_subtree_mounts_the_filesystem_root() {
+    let modify = ["/**".to_owned()];
+    let rules = Rules::expand(&modify, None).expect("expand root");
+    assert_eq!(rules.writable_roots(), &[PathBuf::from("/")]);
+    let deny = ["!/**".to_owned()];
+    let denied = Rules::expand(&deny, None).expect("expand root deny");
+    let mut plan = Plan::render_only();
+    mount_all(&mut plan, &denied);
+    assert_eq!(plan.args()[START.len()..], ["--ro-bind", "/", "/"]);
 }

@@ -197,3 +197,22 @@ fn a_relative_write_root_is_refused() {
     );
     assert!(!relative.exists(), "nothing is created");
 }
+
+#[test]
+fn a_parent_component_below_a_file_cannot_keep_its_place() {
+    use cw_sandbox::bwrap::Rules;
+    use cw_sandbox::rule::WriteScope;
+    let (_temp, root) = root();
+    std::fs::write(root.join("file"), b"x").expect("file");
+    for tail in ["file/..", "file/../target"] {
+        let rules = [root.join(tail).display().to_string()];
+        let scope = WriteScope {
+            root: &root,
+            rules: &rules,
+        };
+        assert!(
+            matches!(Rules::expand(&rules, Some(scope)), Err(Error::Scope { .. })),
+            "{tail}"
+        );
+    }
+}

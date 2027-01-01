@@ -927,15 +927,26 @@ try secret cat "$ROOT/secret"
         "{}",
         ran.stderr
     );
+}
 
+#[test]
+fn a_git_common_directory_cannot_expose_all_of_tmp() {
+    let (_dir, root) = scratch_root();
+    let mut plan = Plan::render_only();
     // A pointer that names all of `/tmp` would show every host file there.
     let crafted = root.join("crafted");
     fs::create_dir_all(crafted.join("metadata")).expect("a Git directory");
     fs::create_dir(crafted.join("workspace")).expect("a worktree");
     fs::write(crafted.join("workspace/.git"), b"gitdir: ../metadata\n").expect("the pointer");
     fs::write(crafted.join("metadata/commondir"), b"/tmp\n").expect("a crafted common pointer");
+    fs::write(crafted.join("metadata/HEAD"), b"ref: refs/heads/main\n").expect("a Git HEAD");
     let refused = plan.git_metadata(&crafted.join("workspace"));
-    assert!(matches!(refused, Err(Error::Git { .. })), "{refused:?}");
+    assert!(
+        matches!(&refused, Err(Error::Git { path, reason })
+        if path == Path::new("/tmp")
+            && *reason == "it must be a directory narrower than the host's /tmp"),
+        "{refused:?}"
+    );
 }
 
 #[test]
