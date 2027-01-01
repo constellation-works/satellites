@@ -1,17 +1,24 @@
 """Offline regression tests for .github/workflows/ci.yml scope classification and gating."""
 
 from copy import deepcopy
+import errno
+import fcntl
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import re
+import selectors
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest.mock import patch
 import urllib.parse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -2891,6 +2898,1045 @@ class CheckoutCredentialPersistenceTest(unittest.TestCase):
                 with self.assertRaises(AssertionError) as raised:
                     check_workflow_checkout_persist_credentials(workflow)
                 self.assertIn(expected_job, str(raised.exception))
+
+
+MAKEFILE_PATH = REPO_ROOT / "Makefile"
+REQUIRED_CI_GATE_TOOLS = ("cargo-deny", "cargo-nextest")
+CI_TOOL_PIN_JOBS = ("linux", "macos-direct", "macos-scoped")
+_PINNED_TOOL_RE = re.compile(r"^([A-Za-z0-9_.-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)$")
+_UNVERIFIED_INSTALL_RE = re.compile(
+    r"\bcargo\s+b?install\b|\bcurl\b|\bwget\b|\bbrew\s+install\b",
+    re.IGNORECASE,
+)
+
+
+def extract_ci_tool_pins(
+    workflow,
+    required_tools=REQUIRED_CI_GATE_TOOLS,
+    required_jobs=CI_TOOL_PIN_JOBS,
+):
+    """Extract pinned taiki-e/install-action tool versions across CI check jobs."""
+    if not isinstance(workflow, dict):
+        raise AssertionError("workflow root must be a mapping")
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise AssertionError("workflow must define a non-empty jobs mapping")
+
+    pins = {}
+    job_pins = {}
+    for job_name in required_jobs:
+        job = jobs.get(job_name)
+        if not isinstance(job, dict):
+            raise AssertionError(f"required workflow job {job_name!r} is missing")
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            raise AssertionError(f"workflow job {job_name!r} steps must be a list")
+        current = {}
+        for idx, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if not isinstance(uses, str):
+                continue
+            if uses.strip().split("@", 1)[0].casefold() != "taiki-e/install-action":
+                continue
+            with_map = step.get("with")
+            tool_spec = with_map.get("tool") if isinstance(with_map, dict) else None
+            if not isinstance(tool_spec, str) or not tool_spec.strip():
+                raise AssertionError(
+                    f"job {job_name!r} step {idx} install-action must specify a non-empty tool string"
+                )
+            for raw_entry in tool_spec.split(","):
+                entry = raw_entry.strip()
+                match = _PINNED_TOOL_RE.fullmatch(entry)
+                if match is None:
+                    raise AssertionError(
+                        f"job {job_name!r} step {idx} install-action entry must pin tool@version: {entry!r}"
+                    )
+                tool_name, version = match.groups()
+                if tool_name in current and current[tool_name] != version:
+                    raise AssertionError(
+                        f"job {job_name!r} pins conflicting versions for {tool_name}: "
+                        f"{current[tool_name]!r} vs {version!r}"
+                    )
+                current[tool_name] = version
+        job_pins[job_name] = current
+
+    for tool_name in required_tools:
+        for job_name in required_jobs:
+            if tool_name not in job_pins[job_name]:
+                raise AssertionError(
+                    f"required CI gate tool {tool_name!r} is not pinned in job {job_name!r}"
+                )
+            version = job_pins[job_name][tool_name]
+            if tool_name in pins and pins[tool_name] != version:
+                raise AssertionError(
+                    f"CI gate tool {tool_name!r} pin mismatch across jobs: "
+                    f"{pins[tool_name]!r} vs {version!r} in {job_name!r}"
+                )
+            pins[tool_name] = version
+    return pins
+
+
+def check_missing_tool_guidance(output, tool, expected_version):
+    """Verify local missing-tool warning pins the exact CI version and avoids unverified installs."""
+    if "warning:" not in output.lower():
+        raise AssertionError(
+            f"local missing-tool output for {tool} must preserve a warning message: {output!r}"
+        )
+    if _UNVERIFIED_INSTALL_RE.search(output) is not None:
+        raise AssertionError(
+            f"local missing-tool output for {tool} must not recommend unverified installation: {output!r}"
+        )
+    exact_pattern = re.compile(
+        rf"\b{re.escape(tool)}(?:@|\s+v?){re.escape(expected_version)}(?![0-9A-Za-z._-])"
+    )
+    if exact_pattern.search(output) is None:
+        raise AssertionError(
+            f"local missing-tool output for {tool} must name exact CI version "
+            f"{expected_version!r}: {output!r}"
+        )
+    mentioned_versions = re.findall(
+        rf"\b{re.escape(tool)}(?:@|\s+v?)([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)",
+        output,
+    )
+    mismatched = [ver for ver in mentioned_versions if ver != expected_version]
+    if mismatched:
+        raise AssertionError(
+            f"local missing-tool output for {tool} mentions version(s) {mismatched!r} "
+            f"different from CI pin {expected_version!r}: {output!r}"
+        )
+
+
+def _write_executable(path, content):
+    path.write_text(content, encoding="utf-8")
+    os.chmod(path, 0o700)
+
+
+MAKE_TIMEOUT_SECONDS = 30.0
+MAKE_GRACE_SECONDS = 0.5
+MAKE_REAP_WAIT_SECONDS = 2.0
+MAKE_DRAIN_WAIT_SECONDS = 2.0
+MAKE_MAX_STDOUT_BYTES = 64 * 1024
+MAKE_MAX_STDERR_BYTES = 64 * 1024
+MAKE_READ_CHUNK_BYTES = 8 * 1024
+MAKE_POLL_MIN_SECONDS = 0.001
+MAKE_POLL_MAX_SECONDS = 0.02
+MAKE_SELECT_POLL_SECONDS = 0.05
+_WAITID_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+
+
+class CommandOutputLimitError(RuntimeError):
+    """Raised when a supervised child exceeds its stdout or stderr byte cap (STD-03 §R15)."""
+
+
+def _require_waitid(label):
+    missing = [name for name in _WAITID_ATTRS if not hasattr(os, name)]
+    if missing:
+        names = ", ".join(f"os.{name}" for name in missing)
+        raise RuntimeError(
+            f"{label} requires {names} for pre-reap process-group supervision (STD-03 §R13-R14)"
+        )
+
+
+def _only_exited_leader(pgid):
+    """Match advisor_gate/cw-supervise Darwin check while the zombie leader pins its PGID."""
+    import ctypes
+
+    try:
+        list_group = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpgrppids
+        list_group.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        list_group.restype = ctypes.c_int
+        members = (ctypes.c_int * 2)()
+        count = list_group(pgid, members, ctypes.sizeof(members))
+    except (AttributeError, OSError):
+        return False
+    return count == 1 and members[0] == pgid
+
+
+class _SupervisedProcessGroup:
+    """Supervise a spawned child leading its own process group (STD-03 §R11-R14)."""
+
+    def __init__(self, proc):
+        self.proc = proc
+        self.pgid = proc.pid
+        self.leader_had_exited = False
+        self.reaped_elsewhere = False
+        self.reaped = False
+
+    def leader_exited(self):
+        if self.reaped or self.reaped_elsewhere or self.leader_had_exited:
+            return True
+        try:
+            info = os.waitid(
+                os.P_PID, self.proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+            )
+        except ChildProcessError:
+            self.reaped_elsewhere = True
+            self.leader_had_exited = True
+            return True
+        except (InterruptedError, OSError):
+            return False
+        if info is None:
+            return False
+        if getattr(info, "si_code", None) == getattr(os, "CLD_STOPPED", object()):
+            return False
+        self.leader_had_exited = True
+        return True
+
+    def signal_group(self, sig):
+        if self.reaped or self.reaped_elsewhere:
+            return errno.ECHILD
+        try:
+            os.killpg(self.pgid, sig)
+        except OSError as exc:
+            return exc.errno if exc.errno is not None else -1
+        return 0
+
+    def group_alive(self):
+        if self.reaped or self.reaped_elsewhere:
+            return False
+        # ESRCH proves no member remains; any other error counts as survival (STD-03 §R12).
+        return self.signal_group(0) != errno.ESRCH
+
+    def polite_stop(self):
+        self.signal_group(signal.SIGTERM)
+        self.signal_group(signal.SIGCONT)
+
+    def wait_for_leader(self, deadline):
+        poll = MAKE_POLL_MIN_SECONDS
+        while not self.leader_exited():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(poll, remaining))
+            poll = min(poll * 2, MAKE_POLL_MAX_SECONDS)
+        return True
+
+    def sweep(self):
+        if self.reaped or self.reaped_elsewhere:
+            return False
+        leader_had_exited = self.leader_exited()
+        err = self.signal_group(signal.SIGKILL)
+        if err == 0:
+            swept = True
+        elif err == errno.ESRCH:
+            swept = leader_had_exited
+        elif err == errno.EPERM and sys.platform == "darwin" and leader_had_exited:
+            # Darwin may refuse SIGKILL when the group contains only the zombie leader.
+            swept = _only_exited_leader(self.pgid)
+        else:
+            swept = False
+        if not self.reaped and not self.reaped_elsewhere:
+            try:
+                os.kill(self.proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return swept
+
+    def reap(self, reap_wait):
+        if self.reaped:
+            return (self.proc.returncode, False)
+        swept = self.sweep()
+        self.wait_for_leader(time.monotonic() + reap_wait)
+        if self.reaped_elsewhere:
+            self.reaped = True
+            return (None, False)
+        try:
+            status = self.proc.poll()
+        except ChildProcessError:
+            self.reaped_elsewhere = True
+            self.reaped = True
+            return (None, False)
+        if status is not None:
+            self.reaped = True
+            return (status, swept)
+        return (None, False)
+
+
+def _close_selected_stream(sel, stream):
+    if stream is None:
+        return
+    try:
+        sel.unregister(stream)
+    except (KeyError, ValueError, OSError):
+        pass
+    try:
+        stream.close()
+    except OSError:
+        pass
+
+
+def _drain_pipe_chunk(sel, stream, buf, limit, *, discard_overflow=False):
+    """Read one bounded non-blocking chunk. Returns (eof, overflowed)."""
+    read_size = (
+        MAKE_READ_CHUNK_BYTES
+        if discard_overflow
+        else min(MAKE_READ_CHUNK_BYTES, limit - len(buf) + 1)
+    )
+    try:
+        chunk = os.read(stream.fileno(), read_size)
+    except BlockingIOError:
+        return (False, False)
+    except OSError as exc:
+        _close_selected_stream(sel, stream)
+        raise RuntimeError(f"pipe read failed: {exc}") from exc
+    if not chunk:
+        _close_selected_stream(sel, stream)
+        return (True, False)
+    if len(buf) + len(chunk) > limit:
+        if discard_overflow:
+            remaining = max(0, limit - len(buf))
+            if remaining:
+                buf.extend(chunk[:remaining])
+            return (False, True)
+        return (False, True)
+    buf.extend(chunk)
+    return (False, False)
+
+
+def _wait_group_grace(group, grace, drain):
+    deadline = time.monotonic() + grace
+    while group.group_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        drain(min(MAKE_SELECT_POLL_SECONDS, remaining))
+
+
+def _drain_pipes_after_reap(
+    sel,
+    streams,
+    stdout_buf,
+    stderr_buf,
+    max_stdout_bytes,
+    max_stderr_bytes,
+    drain_wait,
+):
+    """Drain remaining pipe bytes after sweep/reap up to drain_wait. Returns overflow stream or None."""
+    deadline = time.monotonic() + drain_wait
+    while streams["stdout"] is not None or streams["stderr"] is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not sel.get_map():
+            pending = ", ".join(
+                name for name in ("stdout", "stderr") if streams[name] is not None
+            )
+            raise RuntimeError(f"missing EOF on {pending} after process-group sweep")
+        for key, _ in sel.select(timeout=min(MAKE_SELECT_POLL_SECONDS, remaining)):
+            name = key.data
+            buf, limit = (
+                (stdout_buf, max_stdout_bytes)
+                if name == "stdout"
+                else (stderr_buf, max_stderr_bytes)
+            )
+            eof, overflowed = _drain_pipe_chunk(sel, streams[name], buf, limit)
+            if eof:
+                streams[name] = None
+            elif overflowed:
+                return name
+    return None
+
+
+def _run_bounded_command(
+    cmd,
+    *,
+    cwd,
+    env,
+    timeout=MAKE_TIMEOUT_SECONDS,
+    grace=MAKE_GRACE_SECONDS,
+    reap_wait=MAKE_REAP_WAIT_SECONDS,
+    drain_wait=MAKE_DRAIN_WAIT_SECONDS,
+    max_stdout_bytes=MAKE_MAX_STDOUT_BYTES,
+    max_stderr_bytes=MAKE_MAX_STDERR_BYTES,
+):
+    """Run a command in its own process group with bounded wait, output caps and pre-reap sweep (STD-03 §R11-R15, §R22)."""
+    if max_stdout_bytes < 0 or max_stderr_bytes < 0:
+        raise ValueError("output byte limits must be non-negative")
+    _require_waitid("_run_bounded_command")
+
+    sel = selectors.DefaultSelector()
+    group = None
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    streams = {"stdout": None, "stderr": None}
+    reap_done = False
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            close_fds=True,
+        )
+        group = _SupervisedProcessGroup(proc)
+        streams["stdout"] = proc.stdout
+        streams["stderr"] = proc.stderr
+        os.set_blocking(proc.stdout.fileno(), False)
+        os.set_blocking(proc.stderr.fileno(), False)
+        sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+        sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        deadline = time.monotonic() + timeout
+        stop_reason = None
+        overflow_stream = None
+        while True:
+            if group.leader_exited():
+                stop_reason = "exited"
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                stop_reason = "timeout"
+                break
+            if sel.get_map():
+                events = sel.select(timeout=min(MAKE_SELECT_POLL_SECONDS, remaining))
+            else:
+                time.sleep(min(MAKE_SELECT_POLL_SECONDS, remaining))
+                events = ()
+            for key, _ in events:
+                name = key.data
+                buf, limit = (
+                    (stdout_buf, max_stdout_bytes)
+                    if name == "stdout"
+                    else (stderr_buf, max_stderr_bytes)
+                )
+                eof, overflowed = _drain_pipe_chunk(sel, streams[name], buf, limit)
+                if eof:
+                    streams[name] = None
+                elif overflowed:
+                    stop_reason = "output_limit"
+                    overflow_stream = name
+                    break
+            if stop_reason is not None:
+                break
+
+        if stop_reason in ("timeout", "output_limit"):
+            group.polite_stop()
+
+            def _drain_during_grace(delay):
+                if not sel.get_map():
+                    time.sleep(delay)
+                    return
+                for key, _ in sel.select(timeout=delay):
+                    name = key.data
+                    buf, limit = (
+                        (stdout_buf, max_stdout_bytes)
+                        if name == "stdout"
+                        else (stderr_buf, max_stderr_bytes)
+                    )
+                    eof, _ = _drain_pipe_chunk(
+                        sel, streams[name], buf, limit, discard_overflow=True
+                    )
+                    if eof:
+                        streams[name] = None
+
+            _wait_group_grace(group, grace, _drain_during_grace)
+
+        # STD-03 §R13-R14: sweep the process group before reaping on EVERY exit path.
+        returncode, swept = group.reap(reap_wait)
+        reap_done = True
+        if returncode is None or not swept:
+            raise RuntimeError(
+                f"failed to sweep/reap process group {group.pgid} after {stop_reason} "
+                f"(returncode={returncode!r}, swept={swept!r})"
+            )
+
+        if stop_reason == "exited":
+            drain_overflow = _drain_pipes_after_reap(
+                sel,
+                streams,
+                stdout_buf,
+                stderr_buf,
+                max_stdout_bytes,
+                max_stderr_bytes,
+                drain_wait,
+            )
+            if drain_overflow is not None:
+                stop_reason = "output_limit"
+                overflow_stream = drain_overflow
+
+        if stop_reason == "timeout":
+            raise subprocess.TimeoutExpired(
+                cmd,
+                timeout,
+                output=bytes(stdout_buf).decode("utf-8", errors="replace"),
+                stderr=bytes(stderr_buf).decode("utf-8", errors="replace"),
+            )
+        if stop_reason == "output_limit":
+            limit = (
+                max_stdout_bytes if overflow_stream == "stdout" else max_stderr_bytes
+            )
+            raise CommandOutputLimitError(
+                f"command exceeded {overflow_stream} output limit of {limit} bytes"
+            )
+        return subprocess.CompletedProcess(
+            cmd,
+            returncode,
+            bytes(stdout_buf).decode("utf-8", errors="replace"),
+            bytes(stderr_buf).decode("utf-8", errors="replace"),
+        )
+    except BaseException as exc:
+        if group is not None and not reap_done and not group.reaped:
+            exc_rc = None
+            exc_swept = False
+            try:
+                group.polite_stop()
+                _wait_group_grace(group, grace, time.sleep)
+            finally:
+                exc_rc, exc_swept = group.reap(reap_wait)
+            if exc_rc is None or not exc_swept:
+                raise RuntimeError(
+                    f"failed to sweep/reap process group {group.pgid} during exception cleanup "
+                    f"(returncode={exc_rc!r}, swept={exc_swept!r})"
+                ) from exc
+        raise
+    finally:
+        for name in ("stdout", "stderr"):
+            _close_selected_stream(sel, streams[name])
+            streams[name] = None
+        sel.close()
+
+
+def _assert_fixture_lock_released(testcase, lock_path, label, timeout=1.0):
+    """Verify a fixture-owned flock lock is released (kernel-backed liveness proof, no bare PID probe)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with open(lock_path, "a+", encoding="utf-8") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    testcase.fail(
+                        f"{label} still holds fixture lock {lock_path} after cleanup"
+                    )
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                return
+        time.sleep(0.02)
+
+
+class MissingToolGuidanceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        cls.ci_pins = extract_ci_tool_pins(cls.workflow)
+
+    def _run_make_missing_tool(
+        self,
+        target,
+        *,
+        ci,
+        timeout=MAKE_TIMEOUT_SECONDS,
+        grace=MAKE_GRACE_SECONDS,
+        max_stdout_bytes=MAKE_MAX_STDOUT_BYTES,
+        max_stderr_bytes=MAKE_MAX_STDERR_BYTES,
+        cargo_stub_script=None,
+        extra_env=None,
+    ):
+        make_path = shutil.which("make")
+        if make_path is None:
+            self.fail("make executable not found on PATH")
+
+        tmp = tempfile.TemporaryDirectory(prefix="satellites-missing-tool-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        os.chmod(root, 0o700)
+
+        ws_dir = root / "ws"
+        bin_dir = root / "bin"
+        home_dir = root / "home"
+        tmp_dir = root / "tmp"
+        xdg_config = root / "xdg_config"
+        xdg_cache = root / "xdg_cache"
+        xdg_data = root / "xdg_data"
+        xdg_state = root / "xdg_state"
+        for directory in (
+            ws_dir,
+            ws_dir / "crates" / "stub",
+            ws_dir / "scripts" / "tests",
+            bin_dir,
+            home_dir,
+            tmp_dir,
+            xdg_config,
+            xdg_cache,
+            xdg_data,
+            xdg_state,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+            os.chmod(directory, 0o700)
+
+        # Populate a minimal member crate so Makefile does not replace CARGO with `true`.
+        (ws_dir / "crates" / "stub" / "Cargo.toml").write_text(
+            '[package]\nname = "stub"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        # Stub script hooks invoked before `cargo nextest` in `make test`.
+        _write_executable(
+            ws_dir / "scripts" / "tests" / "cleanup-branches.sh",
+            "#!/bin/sh\nexit 0\n",
+        )
+        (ws_dir / "scripts" / "tests" / "fresh_project_test.py").write_text(
+            "raise SystemExit(0)\n",
+            encoding="utf-8",
+        )
+
+        # Pin `python3` in our isolated PATH to the running interpreter.
+        _write_executable(
+            bin_dir / "python3",
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n",
+        )
+
+        log_path = root / "cargo-stub.log"
+        cargo_stub = bin_dir / "cargo"
+        default_stub = (
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$*" >> "$STUB_LOG"\n'
+            'case "$1" in\n'
+            "  deny|nextest) exit 1 ;;\n"
+            "  test) exit 0 ;;\n"
+            '  *) printf "unexpected cargo stub call: %s\\n" "$*" >&2; exit 99 ;;\n'
+            "esac\n"
+        )
+        _write_executable(
+            cargo_stub,
+            cargo_stub_script if cargo_stub_script is not None else default_stub,
+        )
+
+        path_dirs = []
+        for candidate in (
+            str(bin_dir),
+            str(Path(make_path).resolve().parent),
+            "/usr/bin",
+            "/bin",
+        ):
+            if candidate not in path_dirs:
+                path_dirs.append(candidate)
+
+        # Allowlisted child environment (STD-03 R20 / STD-05 R10): no caller
+        # CARGO_HOME, RUSTUP_HOME, MAKEFLAGS, proxies or host config paths leak.
+        env = {
+            "PATH": os.pathsep.join(path_dirs),
+            "HOME": str(home_dir),
+            "TMPDIR": str(tmp_dir),
+            "XDG_CONFIG_HOME": str(xdg_config),
+            "XDG_CACHE_HOME": str(xdg_cache),
+            "XDG_DATA_HOME": str(xdg_data),
+            "XDG_STATE_HOME": str(xdg_state),
+            "CARGO_HOME": str(home_dir / ".cargo"),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+            "STUB_LOG": str(log_path),
+            "CI": "true" if ci else "",
+        }
+        if extra_env:
+            env.update(extra_env)
+        proc = _run_bounded_command(
+            [make_path, "-f", str(MAKEFILE_PATH), f"CARGO={cargo_stub}", target],
+            cwd=ws_dir,
+            env=env,
+            timeout=timeout,
+            grace=grace,
+            max_stdout_bytes=max_stdout_bytes,
+            max_stderr_bytes=max_stderr_bytes,
+        )
+        calls = (
+            log_path.read_text(encoding="utf-8").splitlines()
+            if log_path.exists()
+            else []
+        )
+        return proc, calls
+
+    def test_missing_tool_clean_make_exit_sweeps_detached_stdio_descendant(self):
+        state_tmp = tempfile.TemporaryDirectory(prefix="satellites-clean-sweep-")
+        self.addCleanup(state_tmp.cleanup)
+        state_dir = Path(state_tmp.name)
+        os.chmod(state_dir, 0o700)
+        lock_file = state_dir / "descendant.lock"
+        ready_file = state_dir / "descendant.ready"
+        leaked_marker = state_dir / "leaked.marker"
+
+        descendant_code = (
+            "import fcntl, os, pathlib, time; "
+            "fh = open(os.environ['DESCENDANT_LOCK'], 'a+', encoding='utf-8'); "
+            "fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); "
+            "pathlib.Path(os.environ['DESCENDANT_READY']).write_text('ready\\n', encoding='utf-8'); "
+            "time.sleep(0.5); "
+            "pathlib.Path(os.environ['LEAKED_MARKER']).write_text('leaked\\n', encoding='utf-8')"
+        )
+        parent_code = (
+            "import os, pathlib, subprocess, sys, time; "
+            f"child = subprocess.Popen([sys.executable, '-I', '-c', {descendant_code!r}], "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True); "
+            "ready = pathlib.Path(os.environ['DESCENDANT_READY']); "
+            "deadline = time.monotonic() + 5.0; "
+            "found = False\n"
+            "while time.monotonic() < deadline:\n"
+            "    if ready.exists():\n"
+            "        found = True\n"
+            "        break\n"
+            "    if child.poll() is not None:\n"
+            "        raise SystemExit(98)\n"
+            "    time.sleep(0.01)\n"
+            "raise SystemExit(1 if found else 97)\n"
+        )
+        stub_with_detached_descendant = (
+            f"#!/bin/sh\nexec python3 -I -c {shlex.quote(parent_code)}\n"
+        )
+        proc, _ = self._run_make_missing_tool(
+            "deny",
+            ci=False,
+            cargo_stub_script=stub_with_detached_descendant,
+            extra_env={
+                "DESCENDANT_LOCK": str(lock_file),
+                "DESCENDANT_READY": str(ready_file),
+                "LEAKED_MARKER": str(leaked_marker),
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(ready_file.exists(), "detached-stdio descendant did not start before make exited")
+        _assert_fixture_lock_released(self, lock_file, "detached-stdio descendant")
+        time.sleep(0.7)
+        self.assertFalse(
+            leaked_marker.exists(),
+            "detached-stdio descendant outlived clean make exit and wrote marker",
+        )
+
+    def test_missing_tool_make_timeout_terminates_process_group_and_reaps_child(self):
+        state_tmp = tempfile.TemporaryDirectory(prefix="satellites-timeout-locks-")
+        self.addCleanup(state_tmp.cleanup)
+        state_dir = Path(state_tmp.name)
+        os.chmod(state_dir, 0o700)
+        child_lock = state_dir / "child.lock"
+        child_ready = state_dir / "child.ready"
+        grandchild_lock = state_dir / "grandchild.lock"
+        grandchild_ready = state_dir / "grandchild.ready"
+
+        grandchild_code = (
+            "import fcntl, os, pathlib, signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "fh = open(os.environ['GRANDCHILD_LOCK'], 'a+', encoding='utf-8'); "
+            "fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); "
+            "pathlib.Path(os.environ['GRANDCHILD_READY']).write_text('ready\\n', encoding='utf-8'); "
+            "time.sleep(30)"
+        )
+        child_code = (
+            "import fcntl, os, pathlib, subprocess, sys, time; "
+            "fh = open(os.environ['CHILD_LOCK'], 'a+', encoding='utf-8'); "
+            "fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); "
+            "pathlib.Path(os.environ['CHILD_READY']).write_text('ready\\n', encoding='utf-8'); "
+            f"subprocess.Popen([sys.executable, '-I', '-c', {grandchild_code!r}], close_fds=True); "
+            "time.sleep(30)"
+        )
+        stalling_stub = f"#!/bin/sh\nexec python3 -I -c {shlex.quote(child_code)}\n"
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self._run_make_missing_tool(
+                "deny",
+                ci=False,
+                timeout=1.5,
+                grace=0.2,
+                cargo_stub_script=stalling_stub,
+                extra_env={
+                    "CHILD_LOCK": str(child_lock),
+                    "CHILD_READY": str(child_ready),
+                    "GRANDCHILD_LOCK": str(grandchild_lock),
+                    "GRANDCHILD_READY": str(grandchild_ready),
+                },
+            )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 10.0, f"timeout cleanup took too long: {elapsed:.2f}s")
+        self.assertTrue(child_ready.exists(), "stalling cargo stub did not start before timeout")
+        self.assertTrue(
+            grandchild_ready.exists(),
+            "SIGTERM-ignoring grandchild did not register before timeout",
+        )
+        _assert_fixture_lock_released(self, child_lock, "cargo stub child")
+        _assert_fixture_lock_released(self, grandchild_lock, "SIGTERM-ignoring grandchild")
+
+    def test_missing_tool_make_output_limit_terminates_and_sweeps_child(self):
+        limit = 4096
+        for stream_name in ("stdout", "stderr"):
+            for mode in ("streaming", "finite"):
+                with self.subTest(stream=stream_name, mode=mode):
+                    state_tmp = tempfile.TemporaryDirectory(prefix="satellites-output-cap-")
+                    self.addCleanup(state_tmp.cleanup)
+                    state_dir = Path(state_tmp.name)
+                    os.chmod(state_dir, 0o700)
+                    lock_file = state_dir / "noisy.lock"
+                    ready_file = state_dir / "noisy.ready"
+
+                    stream_expr = "sys.stdout" if stream_name == "stdout" else "sys.stderr"
+                    tail_action = "time.sleep(30)" if mode == "streaming" else ""
+                    noisy_code = (
+                        "import fcntl, os, pathlib, sys, time; "
+                        "fh = open(os.environ['NOISY_LOCK'], 'a+', encoding='utf-8'); "
+                        "fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); "
+                        "pathlib.Path(os.environ['NOISY_READY']).write_text('ready\\n', encoding='utf-8'); "
+                        f"{stream_expr}.write('x' * 16384); "
+                        f"{stream_expr}.flush(); "
+                        f"{tail_action}"
+                    )
+                    noisy_stub = (
+                        "#!/bin/sh\n"
+                        'if [ "$1" = "nextest" ]; then exit 1; fi\n'
+                        f"exec python3 -I -c {shlex.quote(noisy_code)}\n"
+                    )
+                    started = time.monotonic()
+                    with self.assertRaises(CommandOutputLimitError) as raised:
+                        self._run_make_missing_tool(
+                            "test",
+                            ci=False,
+                            timeout=5.0,
+                            grace=0.2,
+                            max_stdout_bytes=limit,
+                            max_stderr_bytes=limit,
+                            cargo_stub_script=noisy_stub,
+                            extra_env={
+                                "NOISY_LOCK": str(lock_file),
+                                "NOISY_READY": str(ready_file),
+                            },
+                        )
+                    elapsed = time.monotonic() - started
+                    self.assertLess(elapsed, 4.0, f"output-limit handling took too long: {elapsed:.2f}s")
+                    self.assertIn(stream_name, str(raised.exception))
+                    self.assertIn(str(limit), str(raised.exception))
+                    self.assertTrue(ready_file.exists(), "noisy cargo stub did not run")
+                    _assert_fixture_lock_released(self, lock_file, f"{mode} {stream_name} child")
+
+    def test_bounded_command_setup_and_cleanup_failures_leave_no_leaked_child(self):
+        tmp = tempfile.TemporaryDirectory(prefix="satellites-setup-fail-")
+        self.addCleanup(tmp.cleanup)
+        tmp_dir = Path(tmp.name)
+        os.chmod(tmp_dir, 0o700)
+        child_env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_dir),
+            "TMPDIR": str(tmp_dir),
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        }
+
+        with self.subTest(case="DefaultSelector ENOMEM before Popen"):
+            with (
+                patch.object(
+                    selectors,
+                    "DefaultSelector",
+                    side_effect=OSError(errno.ENOMEM, "Out of memory"),
+                ),
+                patch.object(subprocess, "Popen") as mock_popen,
+            ):
+                with self.assertRaises(OSError) as raised:
+                    _run_bounded_command(
+                        [sys.executable, "-I", "-c", "pass"],
+                        cwd=tmp_dir,
+                        env=child_env,
+                    )
+                self.assertEqual(raised.exception.errno, errno.ENOMEM)
+                mock_popen.assert_not_called()
+
+        with self.subTest(case="selector register ENOMEM after Popen reaps child"):
+            spawned = []
+            real_popen = subprocess.Popen
+
+            def _tracking_popen(*args, **kwargs):
+                proc = real_popen(*args, **kwargs)
+                spawned.append(proc)
+                return proc
+
+            real_selector_cls = selectors.DefaultSelector
+
+            class _FailingRegisterSelector(real_selector_cls):
+                def register(self, fileobj, events, data=None):
+                    raise OSError(errno.ENOMEM, "Out of memory")
+
+            with (
+                patch.object(selectors, "DefaultSelector", _FailingRegisterSelector),
+                patch.object(subprocess, "Popen", side_effect=_tracking_popen),
+            ):
+                with self.assertRaises(OSError) as raised:
+                    _run_bounded_command(
+                        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                        cwd=tmp_dir,
+                        env=child_env,
+                        timeout=5.0,
+                        grace=0.1,
+                    )
+                self.assertEqual(raised.exception.errno, errno.ENOMEM)
+                self.assertEqual(len(spawned), 1)
+                self.assertIsNotNone(
+                    spawned[0].returncode,
+                    "spawned child was not reaped after selector setup failure",
+                )
+
+        with self.subTest(case="exceptional reap failure is surfaced"):
+            real_reap = _SupervisedProcessGroup.reap
+
+            def _reap_but_report_failure(self_group, reap_wait):
+                # Clean up the real child so the test leaks nothing, then simulate
+                # an unconfirmed sweep/reap outcome.
+                real_reap(self_group, reap_wait)
+                return (None, False)
+
+            real_selector_cls = selectors.DefaultSelector
+
+            class _FailingRegisterSelector(real_selector_cls):
+                def register(self, fileobj, events, data=None):
+                    raise OSError(errno.ENOMEM, "Out of memory")
+
+            with (
+                patch.object(selectors, "DefaultSelector", _FailingRegisterSelector),
+                patch.object(_SupervisedProcessGroup, "reap", _reap_but_report_failure),
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    _run_bounded_command(
+                        [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                        cwd=tmp_dir,
+                        env=child_env,
+                        timeout=5.0,
+                        grace=0.1,
+                    )
+                self.assertIn("failed to sweep/reap", str(raised.exception))
+                self.assertIsInstance(raised.exception.__cause__, OSError)
+                self.assertEqual(raised.exception.__cause__.errno, errno.ENOMEM)
+
+    def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
+        proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
+        self.assertEqual(proc_deny.returncode, 0, proc_deny.stderr)
+        check_missing_tool_guidance(
+            proc_deny.stderr, "cargo-deny", self.ci_pins["cargo-deny"]
+        )
+        self.assertEqual(deny_calls, ["deny --version"])
+
+        proc_test, test_calls = self._run_make_missing_tool("test", ci=False)
+        self.assertEqual(proc_test.returncode, 0, proc_test.stderr)
+        check_missing_tool_guidance(
+            proc_test.stderr, "cargo-nextest", self.ci_pins["cargo-nextest"]
+        )
+        self.assertIn("nextest --version", test_calls)
+        self.assertIn("test --workspace --all-targets --locked", test_calls)
+        self.assertIn("test --workspace --doc --locked", test_calls)
+        self.assertFalse(any(call.startswith("install") for call in test_calls))
+
+    def test_ci_missing_tool_paths_still_fail_closed(self):
+        for target, tool, probe in (
+            ("deny", "cargo-deny", "deny --version"),
+            ("test", "cargo-nextest", "nextest --version"),
+        ):
+            with self.subTest(target=target):
+                proc, calls = self._run_make_missing_tool(target, ci=True)
+                self.assertIn(proc.returncode, (1, 2), proc.stderr)
+                self.assertIn("error:", proc.stderr.lower())
+                self.assertNotIn("warning:", proc.stderr.lower())
+                self.assertIn(tool, proc.stderr)
+                self.assertIn(self.ci_pins[tool], proc.stderr)
+                self.assertIsNone(_UNVERIFIED_INSTALL_RE.search(proc.stderr))
+                self.assertEqual(calls, [probe])
+
+    def test_guidance_checker_rejects_unpinned_install_and_version_drift(self):
+        cases = [
+            (
+                "legacy unpinned cargo install",
+                (
+                    "warning: cargo-deny not installed; continuing without the supply-chain check.\n"
+                    "         install: cargo install cargo-deny --locked\n"
+                ),
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "pinned cargo install without verification",
+                (
+                    "warning: cargo-deny not installed (CI requires cargo-deny 0.19.9).\n"
+                    "         install: cargo install cargo-deny --version 0.19.9 --locked\n"
+                ),
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "cargo binstall recommendation",
+                (
+                    "warning: cargo-nextest not installed (CI requires cargo-nextest 0.9.136).\n"
+                    "         install: cargo binstall cargo-nextest@0.9.136\n"
+                ),
+                "cargo-nextest",
+                "0.9.136",
+            ),
+            (
+                "stale tool version",
+                "warning: cargo-deny not installed; required tool: cargo-deny 0.19.8\n",
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "version prefix collision",
+                "warning: cargo-deny not installed; required tool: cargo-deny 0.19.90\n",
+                "cargo-deny",
+                "0.19.9",
+            ),
+            (
+                "missing version",
+                "warning: cargo-nextest not installed; continuing without per-test timeouts.\n",
+                "cargo-nextest",
+                "0.9.136",
+            ),
+            (
+                "missing warning prefix",
+                "required tool: cargo-deny 0.19.9\n",
+                "cargo-deny",
+                "0.19.9",
+            ),
+        ]
+        for label, sample, tool, version in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(AssertionError):
+                    check_missing_tool_guidance(sample, tool, version)
+
+    def test_ci_tool_pin_extractor_rejects_unpinned_or_drifted_workflow(self):
+        base = (
+            "name: ci\n"
+            "jobs:\n"
+            "  linux:\n"
+            "    steps: &checks\n"
+            "      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172\n"
+            '        with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.9" }\n'
+            "  macos-direct:\n"
+            "    steps: *checks\n"
+            "  macos-scoped:\n"
+            "    steps: *checks\n"
+        )
+        self.assertEqual(
+            extract_ci_tool_pins(parse_workflow_yaml(base)),
+            {"cargo-deny": "0.19.9", "cargo-nextest": "0.9.136"},
+        )
+
+        bad_cases = [
+            (
+                "unpinned tool entry",
+                base.replace("cargo-nextest@0.9.136", "cargo-nextest"),
+            ),
+            (
+                "missing cargo-deny pin",
+                base.replace(",cargo-deny@0.19.9", ""),
+            ),
+            (
+                "cross-job version drift",
+                base.replace(
+                    "  macos-direct:\n    steps: *checks\n",
+                    (
+                        "  macos-direct:\n"
+                        "    steps:\n"
+                        "      - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172\n"
+                        '        with: { tool: "cargo-nextest@0.9.136,cargo-deny@0.19.8" }\n'
+                    ),
+                ),
+            ),
+        ]
+        for label, yaml_text in bad_cases:
+            with self.subTest(case=label):
+                with self.assertRaises(AssertionError):
+                    extract_ci_tool_pins(parse_workflow_yaml(yaml_text))
 
 
 if __name__ == "__main__":

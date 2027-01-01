@@ -21,13 +21,17 @@ $(info no crates yet: cargo steps are skipped)
 CARGO := true
 endif
 
-# $(call missing_tool,<tool>,<what it provides>): fail under CI, else warn.
+# Exact gate tool versions pinned in .github/workflows/ci.yml (STD-05 R23/R29).
+CARGO_DENY_VERSION := 0.19.9
+CARGO_NEXTEST_VERSION := 0.9.136
+
+# $(call missing_tool,<tool>,<version>,<what it provides>): fail under CI, else warn.
 define missing_tool
 	if [ "$(CI)" = "true" ]; then \
-		echo "error: $(1) is not installed; CI requires it for $(2)." >&2; exit 1; \
+		echo "error: $(1) $(2) is not installed; CI requires it for $(3)." >&2; exit 1; \
 	fi; \
-	echo "warning: $(1) not installed; continuing without $(2) (CI requires it)." >&2; \
-	echo "         install: cargo install $(1) --locked" >&2
+	echo "warning: $(1) not installed; continuing without $(3) (CI requires $(1) $(2))." >&2; \
+	echo "         required tool: $(1) $(2) (pinned in .github/workflows/ci.yml)" >&2
 endef
 
 help:
@@ -114,7 +118,7 @@ deny:
 			$(CARGO) deny check --config "$$config"; \
 		fi; \
 	else \
-		$(call missing_tool,cargo-deny,the supply-chain check); \
+		$(call missing_tool,cargo-deny,$(CARGO_DENY_VERSION),the supply-chain check); \
 	fi
 
 # nextest enforces per-test timeouts (STD-03 R21/R22); plain cargo test does
@@ -127,7 +131,7 @@ test:
 	@if $(CARGO) nextest --version >/dev/null 2>&1; then \
 		$(CARGO) nextest run --workspace --all-targets $(LOCKED) --no-tests=fail; \
 	else \
-		$(call missing_tool,cargo-nextest,per-test timeouts); \
+		$(call missing_tool,cargo-nextest,$(CARGO_NEXTEST_VERSION),per-test timeouts); \
 		$(CARGO) test --workspace --all-targets $(LOCKED); \
 	fi
 ifneq ($(filter Linux Darwin,$(shell uname -s)),)
