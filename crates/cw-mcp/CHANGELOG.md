@@ -6,6 +6,9 @@
 
 - `ToolFailure::from` renders the error payload immediately, before audit settlement.
 
+- The `tool_pair` example refuses an addition past the largest tally with `tally_overflow`,
+  and leaves the tally as it was. It used to saturate and answer a success.
+
 ## 0.3.0
 
 ### Breaking

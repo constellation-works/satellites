@@ -20,26 +20,40 @@ UMASKS = (0o022, 0o002)
 DEADLINE = 60
 ROOT = Path(__file__).resolve().parents[2]
 
-MCP_SESSION = "".join(
-    json.dumps({"jsonrpc": "2.0", **message}) + "\n"
-    for message in (
+
+def mcp_session(*amounts):
+    """Standard input for tool_pair: a handshake, then one tally_add per amount."""
+    calls = [
         {
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "examples", "version": "1"},
-            },
-        },
-        {"method": "notifications/initialized"},
-        {
-            "id": 2,
+            "id": number,
             "method": "tools/call",
-            "params": {"name": "tally_add", "arguments": {"amount": 2}},
-        },
+            "params": {"name": "tally_add", "arguments": {"amount": amount}},
+        }
+        for number, amount in enumerate(amounts, start=2)
+    ]
+    return "".join(
+        json.dumps({"jsonrpc": "2.0", **message}) + "\n"
+        for message in (
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "examples", "version": "1"},
+                },
+            },
+            {"method": "notifications/initialized"},
+            *calls,
+        )
     )
-)
+
+
+MCP_SESSION = mcp_session(2)
+# The server runs calls concurrently, so the order of the two adds is not
+# fixed. In either order one add reaches the largest tally and the other is
+# refused.
+MCP_OVERFLOW = mcp_session(2**64 - 1, 2**64 - 1)
 
 # (crate, example) -> (arguments, standard input, text its output holds)
 RUN = {
@@ -77,6 +91,19 @@ audited commands:
     ),
 )
 
+# More runs of examples named above, each with standard input of its own:
+# (crate, example, standard input, texts its output holds; all must appear)
+WITH_INPUT = (
+    # Two adds of the largest tally: whichever runs first reaches it, and the
+    # other is refused with tally_overflow.
+    (
+        "cw-mcp",
+        "tool_pair",
+        MCP_OVERFLOW,
+        ('{\\"tally\\":18446744073709551615}', "tally_overflow"),
+    ),
+)
+
 # These start a sandbox, which a host can forbid. cw-sandbox's own tests cover
 # the same calls and say when the host cannot confine a child.
 LEFT_OUT = {
@@ -85,7 +112,10 @@ LEFT_OUT = {
 
 
 def failure(program, arguments, stdin, expected, umask, variables):
-    """Run one example; return what went wrong, or None."""
+    """Run one example; return what went wrong, or None.
+
+    `expected` is one text, or a tuple of texts that must all appear.
+    """
     # Only a run that names TALLY_START gets one, whatever the caller has set.
     environment = {k: v for k, v in os.environ.items() if k != "TALLY_START"}
     try:
@@ -101,7 +131,8 @@ def failure(program, arguments, stdin, expected, umask, variables):
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return str(error)
-    if done.returncode == 0 and expected in done.stdout:
+    wanted = (expected,) if isinstance(expected, str) else expected
+    if done.returncode == 0 and all(text in done.stdout for text in wanted):
         return None
     return (
         f"exit {done.returncode}, expected {expected!r}\n{done.stdout}{done.stderr}"
@@ -130,6 +161,11 @@ def main():
         for crate, name, _variables, _expected in WITH_VARIABLES
         if (crate, name) not in RUN
     ]
+    problems += [
+        f"{crate}: WITH_INPUT example {name} is not in RUN"
+        for crate, name, _stdin, _expected in WITH_INPUT
+        if (crate, name) not in RUN
+    ]
     # Cargo builds every example into one directory, so the second of two with
     # the same name replaces the first.
     names = [name for _, name in found]
@@ -143,6 +179,10 @@ def main():
         runs += [
             ((crate, name), [], "", expected, variables)
             for crate, name, variables, expected in WITH_VARIABLES
+        ]
+        runs += [
+            ((crate, name), [], stdin, expected, {})
+            for crate, name, stdin, expected in WITH_INPUT
         ]
         for (crate, name), arguments, stdin, expected, variables in runs:
             for umask in UMASKS:
