@@ -76,10 +76,13 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
      first remaining column stays; it is cut with `…` only when it alone is wider than
      the terminal.
 
-  No line is ever wider than the terminal. The columns left out in steps 3 and 4 are named
-  in one stderr notice, in table order: `left out to fit the terminal: TOPICS, ROUTE`.
-  With no width (a table piped with `--format table`) every column is shown and nothing is
-  cut; tab-separated and JSON output keep every field.
+  No line is ever wider than the terminal. On this fitted-table path only, the columns
+  left out in steps 3 and 4 are named in one stderr notice, in table order:
+  `left out to fit the terminal: TOPICS, ROUTE` — but only while stdout is still open
+  after the table is written. If the latch was already shut, or that write shuts it, no
+  notice is written. With no width (a table piped with `--format table`) every column is
+  shown, nothing is cut and nothing is named; tab-separated and JSON output are not
+  fitted, keep every field and never carry this notice.
 - **Composing tables.** A multi-section detail view can render each table with the same
   terminal decision, then join the strings. Pass `terminal.width()` and
   `Color::of(terminal.color())` to `Table::render`; it applies the same display-width fitting,
@@ -155,7 +158,8 @@ asks, and `scripts/check-dependency-direction.sh` fails when one does.
   16-colour code. The program maps its values onto roles in one table of its own.
 - **A closed stdout** (`tool list | head -1`) latches the sink shut: later writes do
   nothing, the command runs to its end (its commit included), and `finish` reports success,
-  so the process exits 0 with nothing on stderr. Any other write failure comes back from
+  so the process exits 0 with nothing on stderr — and, once latched, no fitted table emits
+  the left-out-columns notice either. Any other write failure comes back from
   `finish` as `Error::Output`, once the command is done.
 
 ## Errors
