@@ -41,7 +41,9 @@ No files, no environment, no processes; `scripts/check-dependency-direction.sh` 
 
 Depends on `cw-base`, `thiserror`, `tempfile`, and on `rustix` for Unix. Locks use the standard library's `File::try_lock` (`flock` on Unix, `LockFileEx` on Windows), so `fs2` and `fs4` are not in the tree.
 
-Calls: `write_atomic`, `create_new`, `append`, `read` and `read_tail` (both capped), `list`, `remove`, `create_private_dir`, `inspect_file`, `inspect_dir`, `stage_copy` with `StagedDir::publish`, `read_consistent`, and `Lock::acquire(path, label, wait)`. `stage_copy` copies a private tree into an editable sibling that one atomic exchange publishes, and `read_consistent` retries a read that a publication raced; both were added after the proposal and are described in the [cw-fs README](../../../crates/cw-fs/README.md#directory-generations). A failed publish is a `PublishError` of its own, not an `Error`.
+Calls: `write_atomic`, `create_new`, `append`, `read` and `read_tail` (both capped), `list`, `remove`, `create_private_dir`, `inspect_file`, `inspect_dir`, `dir::private_root`, `dir::create_private_dir_no_follow` (Unix only), `stage_copy` with `StagedDir::publish`, `read_consistent`, `rename_new`, and `Lock::acquire(path, label, wait)`.
+
+`dir::private_root` checks ancestors on Unix: each must be owned by root or the effective user, and shared-writable ancestors must be sticky; native Windows relies on the caller to protect ancestors. The Unix-only `dir::create_private_dir_no_follow` creates a path without following links. `stage_copy` copies a private tree into an editable sibling that one atomic exchange publishes, and `read_consistent` retries a read that a publication raced; both were added after the proposal and are described in the [cw-fs README](../../../crates/cw-fs/README.md#directory-generations). `rename_new` moves a directory to a free name without replacing anything; the no-replace operation is available on Linux and macOS and may be unsupported by a filesystem. A failed `rename_new` has its own `RenameError`, not an `Error`. A failed publish is a `PublishError` of its own, not an `Error`.
 
 Where the five copies differed:
 
