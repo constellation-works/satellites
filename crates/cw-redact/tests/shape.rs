@@ -338,16 +338,135 @@ fn complete_quoted_assignments_leave_the_following_text() {
         ", next=ok",
         "} after",
         "| next",
-        "||fallback",
+        "|| fallback",
         "&& next",
         "; next",
-        ">output",
-        "<input",
+        "> output",
+        "< input",
+        "\"",
+        "})",
     ] {
         let input = format!(r"api_key='demo\'{tail}");
         let expected = format!("api_key='[REDACTED:single-quoted]'{tail}");
         assert_eq!(filter.text(&input), expected, "{input}");
         assert_eq!(filter.text(&expected), expected);
+    }
+}
+
+/// `\'` can close a value that ends in a backslash or continue it. Text
+/// attached to the quote, even through a separator, is taken as the value.
+#[test]
+fn text_attached_to_an_ambiguous_single_quote_is_masked() {
+    let filter = Redactor::builder().build().unwrap();
+    for tail in [
+        "inner",
+        "|inner",
+        "||inner",
+        ">inner",
+        "<inner",
+        ";inner",
+        ",inner",
+        "&inner",
+        ")inner",
+        "|inner more",
+        r"|\inner",
+        r"|inner\",
+    ] {
+        for end in ["", "\n", "\r\n", "\nnext line"] {
+            let input = format!(r"before api_key='demo\'{tail}{end}");
+            let expected = format!("before api_key='[REDACTED:single-quoted]{end}");
+            assert_eq!(filter.text(&input), expected, "{input:?}");
+            assert_eq!(filter.text(&expected), expected);
+            support::every_split(&filter, &input, false).unwrap();
+        }
+    }
+}
+
+#[test]
+fn quoted_assignments_cut_off_by_a_line_ending_are_masked() {
+    let filter = Redactor::builder().build().unwrap();
+    for (quote, id) in [('\'', "single-quoted"), ('"', "double-quoted")] {
+        for value in [
+            "demo-value".to_owned(),
+            "demo value, more; text".to_owned(),
+            r"demo\".to_owned(),
+            r"demo\\".to_owned(),
+            format!(r"demo\{quote}inner"),
+            format!(r"demo\{quote}inner\"),
+            r"\".to_owned(),
+        ] {
+            for end in ["\n", "\r\n"] {
+                let tail = format!("{end}next line{end}api_key={quote}other{quote} after{end}");
+                let input = format!("before api_key={quote}{value}{tail}");
+                let expected = format!(
+                    "before api_key={quote}[REDACTED:{id}]{}",
+                    tail.replace("other", &format!("[REDACTED:{id}]"))
+                );
+                assert_eq!(filter.text(&input), expected, "{input:?}");
+                assert_eq!(filter.text(&expected), expected);
+                support::every_split(&filter, &input, false).unwrap();
+            }
+        }
+        // Nothing follows the opening quote, so there is no value to mask.
+        let empty = format!("api_key={quote}\nnext line");
+        assert_eq!(filter.text(&empty), empty);
+    }
+}
+
+#[test]
+fn consecutive_quoted_assignments_are_each_masked() {
+    let filter = Redactor::builder().build().unwrap();
+    let single = "[REDACTED:single-quoted]";
+    for (input, expected) in [
+        (
+            r"run api_key='demo\' x_api_key='other' after",
+            format!("run api_key='{single}' x_api_key='{single}' after"),
+        ),
+        (
+            r"api_key='demo\' && export x_api_key='other' after",
+            format!("api_key='{single}' && export x_api_key='{single}' after"),
+        ),
+        (
+            r"api_key='demo\';x_api_key='other'",
+            format!("api_key='{single}';x_api_key='{single}'"),
+        ),
+        (
+            r"api_key='demo\' x_api_key='more\' y_api_key='other'",
+            format!("api_key='{single}' x_api_key='{single}' y_api_key='{single}'"),
+        ),
+        (
+            r#"api_key='demo\' x_api_key="other's" after"#,
+            format!(r#"api_key='{single}' x_api_key="[REDACTED:double-quoted]" after"#),
+        ),
+        // The first value may run up to the second, so both are masked whole.
+        (
+            r"api_key='demo\'inner x_api_key='other' after",
+            format!("api_key='{single}'{single}' after"),
+        ),
+        // The same quote can close one value and open the next.
+        (
+            "api_key='demo'x_api_key='y_api_key='other",
+            format!("api_key='{single}'x_api_key='{single}'{single}"),
+        ),
+        // An empty assignment does not show that the first value ended.
+        (
+            r"api_key='demo\' inner x_api_key='",
+            format!("api_key='{single}'"),
+        ),
+        // The closing quote can stand directly before the next key.
+        (
+            "api_key='demo'x_api_key='other' after",
+            format!("api_key='{single}'x_api_key='{single}' after"),
+        ),
+        // An escaped quote inside one complete value does not end it.
+        (
+            r"api_key='demo\' inner' after",
+            format!("api_key='{single}' after"),
+        ),
+    ] {
+        assert_eq!(filter.text(input), expected, "{input}");
+        assert_eq!(filter.text(&expected), expected);
+        support::every_split(&filter, input, false).unwrap();
     }
 }
 
@@ -518,6 +637,15 @@ fn extended_mode_rules_may_end_in_a_line_comment() {
             "[REDACTED:known]id=[REDACTED:fixture] after"
         );
     }
+}
+
+#[test]
+fn a_caller_rule_that_matches_an_empty_span_still_finishes() {
+    let filter = Redactor::builder()
+        .rule(Rule::new("edge", "edge", r"(?:TOKEN)?\b", 0))
+        .build()
+        .unwrap();
+    assert_eq!(filter.text("a TOKEN b"), "a [REDACTED:edge] b");
 }
 
 #[test]

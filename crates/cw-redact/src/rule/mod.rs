@@ -32,6 +32,7 @@ pub struct Rule {
     keywords: &'static [&'static str],
     token: bool,
     context: bool,
+    quoted: bool,
 }
 
 impl Rule {
@@ -46,6 +47,7 @@ impl Rule {
             keywords: &[],
             token: false,
             context: false,
+            quoted: false,
         }
     }
 }
@@ -136,8 +138,19 @@ impl Rules {
             if !enabled {
                 continue;
             }
-            for captures in pattern.captures_iter(text) {
+            if !rule.quoted {
+                for captures in pattern.captures_iter(text) {
+                    found.extend(self.capture(rule, &captures, text, 0, live));
+                }
+                continue;
+            }
+            // The quote that ends a value can also open the next one, so
+            // search again from the opening quote and not from the end of the
+            // match. A key stands before that quote, so this advances.
+            let mut start = 0;
+            while let Some(captures) = pattern.captures_at(text, start) {
                 found.extend(self.capture(rule, &captures, text, 0, live));
+                start = secret(rule, &captures).map_or(text.len(), |hit| hit.start() - 1);
             }
         }
     }
@@ -175,9 +188,7 @@ impl Rules {
         live: &[Finding],
     ) -> Option<Finding> {
         let hit = if rule.context {
-            // A built-in context rule may capture its secret in one of
-            // several groups, one for each way the value can end.
-            captures.iter().skip(rule.capture).flatten().next()?
+            secret(rule, captures)?
         } else {
             captures.get(rule.capture)?
         };
@@ -203,6 +214,12 @@ impl Rules {
             live: false,
         })
     }
+}
+
+// A built-in context rule may capture its secret in one of several groups,
+// one for each way the value can end.
+fn secret<'a>(rule: &Rule, captures: &regex::Captures<'a>) -> Option<regex::Match<'a>> {
+    captures.iter().skip(rule.capture).flatten().next()
 }
 
 fn is_marker(text: &str) -> bool {

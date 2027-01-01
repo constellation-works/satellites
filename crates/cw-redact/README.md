@@ -13,12 +13,24 @@ example into that project's `examples/` directory.
 cargo add cw-redact
 ```
 
-A credential assignment whose quoted value is still open when the input
-ends is masked to the end, including an unfinished escape.
-If a single-quoted value ends in a literal backslash, the one-shot
-redactor keeps the closing quote and any adjacent pipe or redirection
-operator. A later closing quote on the same line can instead make the
-first quote part of the value.
+A credential assignment whose quoted value is still open when its line or
+the input ends is masked to that point, including an unfinished escape. The
+line ending and the following lines stay.
+
+In a single-quoted value, `\'` can be a literal backslash and the closing
+quote, or an escaped quote inside the value. The redactor decides by what
+follows:
+
+- Another quoted credential assignment with a value later on the line, set
+  off by a space or a separator: the quote closes the value. Both values are
+  masked and the text between them stays.
+- Otherwise, a later closing quote on the line: the first quote is part of
+  the value.
+- Otherwise, a space or the end of the line, directly or after separators
+  such as `|`, `;`, `>` or `)`: the quote closes the value and the rest stays.
+- Otherwise, text attached to the quote or to those separators, as in
+  `'demo\'|next`: the value is masked to the end of the line. Put a space
+  after an operator to keep the command that follows it.
 
 The maximum live-value length counts a single complete match, including
 base64 symbols shared with neighboring bytes. A fully percent-encoded
