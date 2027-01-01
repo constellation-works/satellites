@@ -81,11 +81,12 @@ pub enum Error {
         /// The newest format this build writes.
         supported: u32,
     },
-    /// The log's last bytes hold no whole line, so the format of its newest
-    /// line is unknown and this build does not append to it.
+    /// The log's last bytes, the 128 KiB an append reads, hold no whole line
+    /// with a readable format, so the format of its newest line is unknown
+    /// and this build does not append to it.
     #[non_exhaustive]
     #[error(
-        "{}: no whole audit line in its last {tail} bytes, so its format is unknown; not appending",
+        "{}: no whole audit line with a readable format in its last {tail} bytes, so its newest format is unknown; not appending",
         path.display()
     )]
     UnknownLog {

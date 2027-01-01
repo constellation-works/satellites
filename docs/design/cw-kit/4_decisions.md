@@ -2,11 +2,11 @@
 title: cw-kit — Decisions
 owner: claude
 created_date: 2026-12-08
-updated_date: 2026-12-08
+updated_date: 2027-01-01
 status: Accepted
 feature: cw-kit
 doc_role: decisions
-summary: The choices behind the kit - where it lives, who owns the chokepoint, SQLite for the store and a file for the audit, the store layout and its seam for a second driver, write-ahead audit, singular names, Orbit keeping its own code, gates travelling with the standards sync, and cw-mcp's runtime.
+summary: The choices behind the kit - where it lives, who owns the chokepoint, SQLite for the store and a file for the audit, the store layout and its seam for a second driver, write-ahead audit, singular names, Orbit keeping its own code, gates travelling with the standards sync, cw-mcp's runtime, and the inputs the audit line leaves out.
 ---
 
 # cw-kit — Decisions
@@ -155,3 +155,24 @@ Passed over: accepting the loss window for scribe and handling its old file form
 ### Consequences
 
 - Two appends for each mutating command, and one step in the line format. Later format steps added the subject on the started line, itemized commands, the instruction's session and message ids, and host identity ([audit-host-identity](../audit-host-identity/4_decisions.md)).
+
+## The audit line records no command inputs
+
+**Recorded:** 2027-01 · waiver (ORB-45245)
+
+The operator approval described at the top of this file does not cover this entry: it records where the code stands against a rule that arrived later.
+
+### Context
+
+`STD-02@16 §R56` says each audited action records who acted, what was done, when, its inputs (or a digest of them) and its outcome. A `cw-app` audit line records the others, and has no field for inputs: it names the command and, when known, the record it acted on (see the [design](2_design.md#5-cw-app)). R56 binds this repository's `stateful` profile.
+
+### Decision
+
+- **Deviates from:** `STD-02@16 §R56`, in the inputs only.
+- **Scope:** every line `cw-app` writes to `audit.jsonl`, through `exec` or `AuditLog::append`. A line holds no argument value, no digest of the arguments and no placeholder for them.
+- **Why:** Argument values are kept out of the log on purpose, because they can hold secrets or free text. The kit cannot compute a digest itself: `App::Command` is a plain generic type, with no bound that gives the kit its bytes in a stable form.
+
+### Consequences
+
+- The log says which command ran against which record and how it ended, not what it was asked to write.
+- Adding a digest changes the persisted line format and the public `App` contract, so it needs the owner's decision. Remove this waiver when the line records one.

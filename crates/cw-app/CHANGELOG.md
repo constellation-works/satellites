@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- An append reads the log's last 128 KiB, up from 64 KiB, and `Error::UnknownLog` reports that
+  size in `tail`. Its message says no whole line with a readable format was found. The line limit
+  stays 64 KiB.
+
+### Fixed
+
+- A torn line close to 64 KiB no longer makes every later append fail with `Error::UnknownLog`.
+
+### Documentation
+
+- The examples refuse a tally they cannot parse, and check their input before the commit point.
+
 ## 0.2.0
 
 ### Breaking

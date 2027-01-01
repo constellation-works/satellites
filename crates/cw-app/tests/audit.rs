@@ -185,6 +185,81 @@ fn a_line_too_long_for_the_tail_is_refused_and_appends_go_on() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_line_torn_near_the_limit_does_not_stop_later_appends() -> TestResult {
+    const LIMIT: usize = 64 * 1024;
+    let (_scratch, log, mut record) = seeded_log()?;
+    let wait = std::time::Duration::from_secs(5);
+    let cap = Cap::bytes(1 << 20);
+    let seed = cw_fs::read(&log.path(), cap)?;
+
+    record.command = String::new();
+    log.append(&record, wait)?;
+    let empty = cw_fs::read(&log.path(), cap)?.len() - seed.len();
+    cw_fs::write_atomic(&log.path(), &seed)?;
+
+    // A whole line of the maximum length, then another one to tear.
+    let mut long = record.clone();
+    long.command = "x".repeat(LIMIT - empty);
+    log.append(&long, wait)?;
+    log.append(&long, wait)?;
+    let bytes = cw_fs::read(&log.path(), cap)?;
+    assert_eq!(bytes.len(), seed.len() + 2 * LIMIT);
+
+    record.command = "note add".to_owned();
+    let before_torn = bytes.len() - LIMIT;
+    for kept in [1, LIMIT / 2, LIMIT - 1000, LIMIT - 3, LIMIT - 2, LIMIT - 1] {
+        cw_fs::write_atomic(&log.path(), &bytes[..before_torn + kept])?;
+        log.append(&record, wait)
+            .map_err(|error| format!("{kept} bytes of the torn line kept: {error}"))?;
+        let mut read = log.read(cap)?;
+        // The seed, the whole long line, the closed torn line and the record.
+        assert_eq!(read.len(), 4, "{kept}");
+        let last = read.pop().ok_or("no last line")??;
+        assert_eq!(last.command, record.command, "{kept}");
+        assert_eq!(last.at, record.at, "{kept}");
+        assert_eq!(last.target, record.target, "{kept}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_long_torn_line_hides_neither_a_newer_format_nor_an_unknown_one() -> TestResult {
+    const LIMIT: usize = 64 * 1024;
+    let (_scratch, log, record) = seeded_log()?;
+    let wait = std::time::Duration::from_secs(5);
+    let cap = Cap::bytes(1 << 20);
+    let seed = cw_fs::read(&log.path(), cap)?;
+
+    // A newer line of the maximum length, then the longest torn line that is
+    // not whole JSON, in a log longer than the tail an append reads.
+    let head = r#"{"format":99,"command":""#;
+    let newer = format!("{head}{}\"}}\n", "x".repeat(LIMIT - head.len() - 3));
+    assert_eq!(newer.len(), LIMIT);
+    let mut content = seed.repeat(LIMIT / seed.len() + 1);
+    content.extend_from_slice(newer.as_bytes());
+    content.extend_from_slice(&newer.as_bytes()[..LIMIT - 2]);
+    cw_fs::write_atomic(&log.path(), &content)?;
+    let refused = log.append(&record, wait);
+    assert!(
+        matches!(refused, Err(Error::NewerLog { found: 99, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(cw_fs::read(&log.path(), cap)?, content);
+
+    // More unreadable bytes than the tail holds: the newest format is unknown.
+    let mut content = seed;
+    content.extend_from_slice("x".repeat(2 * LIMIT).as_bytes());
+    cw_fs::write_atomic(&log.path(), &content)?;
+    let refused = log.append(&record, wait);
+    assert!(
+        matches!(refused, Err(Error::UnknownLog { tail: 131_072, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(cw_fs::read(&log.path(), cap)?, content);
+    Ok(())
+}
+
 /// The effective user ID of a file, read from the file system rather than
 /// from the process: the cross-check on the host's `euid`.
 #[cfg(unix)]

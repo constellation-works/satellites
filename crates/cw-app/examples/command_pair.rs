@@ -30,6 +30,8 @@ enum Command {
 enum TallyError {
     #[error("cannot add zero")]
     Zero,
+    #[error("{}: the tally is not a whole number", path.display())]
+    Corrupt { path: PathBuf },
     #[error(transparent)]
     Fs(#[from] cw_fs::Error),
 }
@@ -38,6 +40,7 @@ impl From<TallyError> for Error {
     fn from(error: TallyError) -> Self {
         match &error {
             TallyError::Zero => Error::new(Kind::Usage, "tally_zero", error),
+            TallyError::Corrupt { .. } => Error::new(Kind::Corrupt, "tally_corrupt", error),
             TallyError::Fs(fs) => Error::new(fs.kind(), "tally_io", error),
         }
     }
@@ -81,7 +84,14 @@ fn read_tally(path: &Path) -> Result<u64, TallyError> {
         return Ok(0);
     }
     let bytes = cw_fs::read(path, Cap::bytes(64))?;
-    Ok(String::from_utf8_lossy(&bytes).trim().parse().unwrap_or(0))
+    // A damaged tally is unknown, never zero: the next `add` would overwrite
+    // it with a wrong total.
+    String::from_utf8_lossy(&bytes)
+        .trim()
+        .parse()
+        .map_err(|_| TallyError::Corrupt {
+            path: path.to_path_buf(),
+        })
 }
 
 /// The tally to start from: `None` when the variable is unset, an error

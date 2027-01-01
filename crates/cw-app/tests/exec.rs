@@ -566,10 +566,10 @@ fn a_torn_last_line_does_not_swallow_the_next_record() -> TestResult {
 #[test]
 fn a_log_in_a_newer_format_is_not_appended_to() -> TestResult {
     let newer = r#"{"format":99,"at":"2026-01-03T00:00:00Z","command":"note add"}"#;
-    // A log of exactly the 64 KiB an append reads, its newer line first:
+    // A log of exactly the 128 KiB an append reads, its newer line first:
     // read whole, not as the cut end of a longer file.
     let mut at_the_cap = format!("{newer}\n");
-    while at_the_cap.len() < 64 * 1024 - 1 {
+    while at_the_cap.len() < 128 * 1024 - 1 {
         at_the_cap.push(' ');
     }
     at_the_cap.push('\n');

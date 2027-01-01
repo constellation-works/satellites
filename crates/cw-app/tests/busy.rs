@@ -27,8 +27,6 @@ const STORE_WAIT: Duration = Duration::from_millis(100);
 /// How long the audit append may wait for the audit lock.
 const AUDIT_WAIT: Duration = Duration::from_secs(1);
 
-/// Both waits, with room for a slow runner: past this the audit line was
-/// held up by the program's lock.
 /// How long the child may take to say it holds the lock.
 const READY_WAIT: Duration = Duration::from_secs(10);
 
@@ -39,6 +37,8 @@ const HOLD_ENV: &str = "CW_APP_TEST_HOLD_LOCK";
 /// text on the same line, so the parent looks for it anywhere in a line.
 const READY: &str = "cw-app-test-child-holds-the-lock";
 
+/// Both waits, with room for a slow runner: past this the audit line was
+/// held up by the program's lock.
 const DEADLINE: Duration = Duration::from_secs(3);
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -118,6 +118,7 @@ fn hold_in_child(path: &Path) -> Result<Reaped, Box<dyn std::error::Error>> {
                 "--nocapture",
                 "--test-threads=1",
             ])
+            .env_clear()
             .env(HOLD_ENV, path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

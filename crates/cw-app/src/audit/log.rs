@@ -17,8 +17,13 @@ pub const FILE: &str = "audit.jsonl";
 /// program's own lock file.
 pub const LOCK_FILE: &str = ".audit.lock";
 
-/// How much of the log's end an append reads to find its newest line.
-const TAIL: u64 = 64 * 1024;
+/// The longest line an append writes, its line break included.
+const LINE_MAX: u64 = 64 * 1024;
+
+/// How much of the log's end an append reads to find its newest line: room
+/// for one torn line of the maximum length and the whole line of the maximum
+/// length before it, so a torn line never hides the line it follows.
+const TAIL: u64 = 2 * LINE_MAX;
 
 /// The audit log of one private data directory. Both reads and appends
 /// validate the root and its Unix ancestors through [`cw_fs::dir::private_root`].
@@ -57,11 +62,14 @@ impl AuditLog {
     /// creates the data directory `0700` and the log `0600` when absent and
     /// waits up to `wait` for the audit lock so lines never interleave.
     ///
-    /// Under the lock it reads the log's last 64 KiB first. A log whose
+    /// Under the lock it reads the log's last 128 KiB first. A log whose
     /// newest line is in a format newer than this build writes is refused,
     /// so an older build never mixes its lines into a newer log; so is a log
     /// whose newest line cannot be found in that tail. A torn last line is
     /// closed with a line break before the record, so the record stays whole.
+    /// The tail holds a torn line of the maximum length after a whole one of
+    /// the maximum length. A second tear before any whole line follows a long
+    /// torn one can fill it, and the log is then refused.
     ///
     /// # Errors
     ///
@@ -93,11 +101,11 @@ impl AuditLog {
         let mut encoded = Vec::new();
         for (record, phase) in lines {
             let line = encode(record, phase)?;
-            // A longer line would leave no whole line in the tail the next
-            // append reads, and so stop every later append.
-            if u64::try_from(line.len()).unwrap_or(u64::MAX) > TAIL {
+            // A longer line, or its torn start, could leave no whole line in
+            // the tail the next append reads, and so stop every later append.
+            if u64::try_from(line.len()).unwrap_or(u64::MAX) > LINE_MAX {
                 return Err(Error::Encode(serde::ser::Error::custom(format!(
-                    "an audit line may hold at most {TAIL} bytes"
+                    "an audit line may hold at most {LINE_MAX} bytes"
                 ))));
             }
             encoded.extend_from_slice(&line);
