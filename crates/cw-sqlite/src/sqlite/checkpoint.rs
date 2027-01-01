@@ -7,10 +7,19 @@ use super::get_pragma;
 use crate::error::{Error, Result, checkpoint_busy, inside_transaction, is_busy};
 
 /// Outcome of one `PRAGMA wal_checkpoint(TRUNCATE)` attempt.
+///
+/// Retryable contention (`Busy`) is distinct from a locked error on this
+/// connection itself: a `DatabaseLocked` error — this connection's own
+/// unfinished statement, which waiting cannot end — is not returned as
+/// `Busy` but immediately as `Error::Sqlite`.
 pub(crate) enum CheckpointAttempt {
-    /// `busy == 0`: every frame was checkpointed and the WAL truncated.
+    /// Checkpoint complete: `busy == 0`, every frame was checkpointed and
+    /// the WAL truncated, or `(0, -1, -1)` in WAL mode when the database
+    /// has no active WAL log yet.
     Done,
-    /// `busy != 0` or SQLite returned a busy/locked error.
+    /// Retryable contention from another connection: `busy != 0`, or
+    /// SQLite returned a busy error other than `DatabaseLocked`. Callers
+    /// retry until their deadline, then return `Error::Locked`.
     Busy(rusqlite::Error),
 }
 
