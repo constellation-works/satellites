@@ -60,35 +60,43 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
         r"aws[_-]?secret[_-]?access[_-]?key)|[A-Za-z0-9_-]+(?:Api|API)(?i:key))"
     );
     let prefix = format!(r#"(?:^|[^\p{{L}}\p{{N}}_-]){key}["')\]]?[ \t]*(?:=[ \t]*|:[ \t\r\n]*)"#);
-    // `$` is the end of the input: a value cut off inside its quotes is
-    // still a value, with or without the first half of an escape.
-    let single = concat!(
+    // `$` is the end of the line or of the input: a value cut off inside its
+    // quotes is still a value, with or without the first half of an escape.
+    // After `\'` the quote may close the value or belong to it. Separators
+    // that reach a space or the end of the line close it.
+    let single = [
         r"'(?:",
+        // Closed after a literal backslash, before another quoted assignment.
+        r#"([^'\r\n]*\\)'(?:[,;)}\]&|<>"]+|[,;)}\]&|<>"]*[ \t](?:[^'\r\n]*[^\p{L}\p{N}_'\r\n-])?)"#,
+        key,
+        r#"["')\]]?[ \t]*[=:][ \t]*(?:'[^'\r\n]|"[^"\r\n])"#,
         // Closed, with escapes.
-        r"((?:\\[^\r\n]|[^'\\\r\n])+)'",
+        r"|((?:\\[^\r\n]|[^'\\\r\n])+)'",
         // Cut off after an escaped quote that the value continues past.
-        // Check only the next character for a separator. A pipe or
-        // redirection here lets the literal-backslash branch close the value.
         r"|((?:\\[^'\r\n]|[^'\\\r\n])*\\'",
-        r#"(?:\\[^\r\n]|[^\s"'\\,;)}\]&|<>]|\\$)(?:\\[^\r\n]|[^'\\\r\n])*(?:\\$)?)$"#,
+        r#"[,;)}\]&|<>"]*(?:\\[^\r\n]|[^\s"'\\,;)}\]&|<>]|\\$)"#,
+        r"(?:\\[^\r\n]|[^'\\\r\n])*(?:\\$)?)$",
         // Closed after a literal backslash.
         r"|([^'\r\n]*\\)'",
         // Cut off.
         r"|((?:\\[^\r\n]|[^'\\\r\n])+(?:\\$)?|\\$)$",
         r")",
-    );
+    ]
+    .concat();
     for (id, tail) in [
         (
             "double-quoted",
             r#""((?:\\[^\r\n]|[^"\\\r\n])+(?:\\$)?|\\$)(?:"|$)"#,
         ),
-        ("single-quoted", single),
+        ("single-quoted", single.as_str()),
         (
             "assignment",
             r#"((?:\[(?i:REDACTED)(?:[_:][\w.-]+)?\]|[^\s"',;)}\]])+)"#,
         ),
     ] {
-        rules.push(context(id, &format!("{prefix}{tail}")));
+        let mut rule = context(id, &format!("{prefix}(?Rm:{tail})"));
+        rule.quoted = id != "assignment";
+        rules.push(rule);
     }
     if ssh {
         for (id, pattern) in [
