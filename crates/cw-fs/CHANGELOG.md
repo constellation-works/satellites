@@ -1,15 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 ### Added
 
 - `rename_new` renames a directory to a name that must be free, in one system call, and syncs its
   parent. It never replaces anything, and `RenameError` tells a taken name, a filesystem or
   platform without such a rename, another failure and a failed sync apart. Linux and macOS.
+- `dir::create_private_dir_no_follow`, on Unix, creates a private directory and its missing parents
+  through a path without links. On success each new one is `0700`, whatever the umask. The README
+  lists where it returns an error instead.
+
+### Changed
+
+- When `dir::private_root` refuses a directory above the path, its error says why: other users can
+  write to it, with its mode and the `chmod` that fixes it, or it is not a directory. The error's
+  kind is the same.
 
 ### Documentation
 
+- The docs say that the umask can remove owner permissions from what this crate creates.
 - The example works under any umask, and the README says what it needs in a project of your own.
 
 ## 0.1.1
