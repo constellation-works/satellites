@@ -25,27 +25,30 @@ fn a_filesystem_without_the_rename_is_told_apart_from_a_wrong_request()
     crate::create_private_dir(&from.join("nested"))?;
     let free = root.path().join("to");
 
-    for errno in [Errno::NOSYS, Errno::NOTSUP] {
-        let result = answers(errno, &from, &free);
-        assert!(
-            matches!(&result, Err(RenameError::Unsupported { path, source })
-                if *path == free && Errno::from_io_error(source) == Some(errno)),
-            "{errno:?}: {result:?}"
-        );
+    // These two mean it whatever the names are.
+    for to in [&free, &from.join("in")] {
+        for errno in [Errno::NOSYS, Errno::NOTSUP] {
+            let result = answers(errno, &from, to);
+            assert!(
+                matches!(&result, Err(RenameError::Unsupported { path, source })
+                    if path == to && Errno::from_io_error(source) == Some(errno)),
+                "{errno:?}: {result:?}"
+            );
+        }
     }
 
     // Only Linux says `EINVAL` for a flag that the filesystem lacks.
-    let result = answers(Errno::INVAL, &from, &free);
-    if cfg!(target_os = "linux") {
-        assert!(
-            matches!(result, Err(RenameError::Unsupported { .. })),
-            "{result:?}"
-        );
-    } else {
-        assert!(
-            matches!(result, Err(RenameError::NotRenamed(_))),
-            "{result:?}"
-        );
+    // A link is renamed itself, so a name in what it points to is no loop.
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&from, &link)?;
+    for (source, to) in [(&from, &free), (&link, &from.join("in"))] {
+        let result = answers(Errno::INVAL, source, to);
+        let expected = if cfg!(target_os = "linux") {
+            matches!(result, Err(RenameError::Unsupported { .. }))
+        } else {
+            matches!(result, Err(RenameError::NotRenamed(_)))
+        };
+        assert!(expected, "{result:?}");
     }
     for inside in [from.join("in"), from.join("nested/in")] {
         let result = answers(Errno::INVAL, &from, &inside);
@@ -103,4 +106,16 @@ fn nothing_is_flushed_when_nothing_was_renamed() {
             if path == Path::new("from")),
         "{result:?}"
     );
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn another_platform_always_says_unsupported() {
+    for to in ["to", "from/in"] {
+        let result = super::rename_new(Path::new("from"), Path::new(to));
+        assert!(
+            matches!(result, Err(RenameError::Unsupported { .. })),
+            "{result:?}"
+        );
+    }
 }

@@ -98,22 +98,13 @@ fn refused(from: &Path, to: &Path, error: io::Error) -> RenameError {
     if error.kind() == io::ErrorKind::AlreadyExists {
         return RenameError::Occupied { path: to.into() };
     }
-    if is_unsupported(&error) && !is_inside(to, from) {
+    if is_unsupported(&error, from, to) {
         return RenameError::Unsupported {
             path: to.into(),
             source: error,
         };
     }
     RenameError::NotRenamed(Error::io("rename", from, error))
-}
-
-/// Whether `path` would lie beneath `dir`, which no rename can do. Linux
-/// reports it with the same `EINVAL` as a flag that the filesystem lacks.
-fn is_inside(path: &Path, dir: &Path) -> bool {
-    match (parent_of(path).canonicalize(), dir.canonicalize()) {
-        (Ok(parent), Ok(dir)) => parent.starts_with(dir),
-        (Err(_), _) | (_, Err(_)) => false,
-    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -128,17 +119,30 @@ fn no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn is_unsupported(error: &io::Error) -> bool {
+fn is_unsupported(error: &io::Error, from: &Path, to: &Path) -> bool {
     use rustix::io::Errno;
     match Errno::from_io_error(error) {
         Some(Errno::NOSYS | Errno::NOTSUP) => true,
-        // macOS has `ENOTSUP` for a filesystem without the flag.
-        Some(Errno::INVAL) => cfg!(target_os = "linux"),
+        // Linux has this one error for a flag that the filesystem lacks and
+        // for a directory moved beneath itself. macOS has it only for the
+        // second.
+        Some(Errno::INVAL) => cfg!(target_os = "linux") && !is_beneath(to, from),
         Some(_) | None => false,
     }
 }
 
+/// Whether `path` would lie beneath the directory `dir`. A link at `dir` is
+/// what gets renamed, so what it points to does not count.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_beneath(path: &Path, dir: &Path) -> bool {
+    dir.symlink_metadata().is_ok_and(|found| found.is_dir())
+        && match (parent_of(path).canonicalize(), dir.canonicalize()) {
+            (Ok(parent), Ok(dir)) => parent.starts_with(dir),
+            (Err(_), _) | (_, Err(_)) => false,
+        }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn is_unsupported(error: &io::Error) -> bool {
+fn is_unsupported(error: &io::Error, _from: &Path, _to: &Path) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
