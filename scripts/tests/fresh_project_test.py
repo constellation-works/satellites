@@ -368,7 +368,7 @@ class FreshProjectTest(unittest.TestCase):
 
 
 class ExamplesTest(unittest.TestCase):
-    def run_examples(self, packages, run=(), left_out=()):
+    def run_examples(self, packages, run=(), left_out=(), with_variables=()):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             scripts = root / "scripts" / "tests"
@@ -395,7 +395,7 @@ class ExamplesTest(unittest.TestCase):
                 "import runpy, sys; "
                 "main = runpy.run_path(sys.argv.pop(1))['main']; "
                 f"main.__globals__.update(RUN={dict.fromkeys(run, ([], '', 'fixture output'))!r}, "
-                f"LEFT_OUT={set(left_out)!r}); main()"
+                f"LEFT_OUT={set(left_out)!r}, WITH_VARIABLES={with_variables!r}); main()"
             )
             return subprocess.run(
                 [sys.executable, "-I", "-B", "-c", entry, str(scripts / EXAMPLES.name), str(built)],
@@ -428,6 +428,15 @@ class ExamplesTest(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn("demo: nested is not named", done.stderr)
         self.assertIn("demo: chosen is not named", done.stderr)
+
+    def test_runtime_inventory_rejects_with_variables_example_not_in_run(self):
+        done = self.run_examples(
+            (("demo", "", ("examples/demo.rs",)),),
+            left_out=(("demo", "demo"),),
+            with_variables=(("demo", "demo", {}, "fixture output"),),
+        )
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        self.assertIn("demo: WITH_VARIABLES example demo is not in RUN", done.stderr)
 
     def test_runtime_inventory_rejects_duplicate_cargo_names(self):
         done = self.run_examples((
