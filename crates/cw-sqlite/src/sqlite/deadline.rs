@@ -7,8 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long the busy handler sleeps before each retry, by how many times it
-/// has already been called for the same lock: short, so that the last sleep
-/// ends close to the deadline. Past the end, the last step repeats.
+/// has already been called for the same lock: the nominal steps, in
+/// milliseconds. Past the end, the last step repeats. A step is capped to
+/// what is left of the deadline when it is requested (see `sleep_step`), so
+/// the final request can be shorter than its nominal step; the wake after
+/// it can still be late.
 const STEPS_MS: [u64; 5] = [1, 2, 4, 8, 16];
 
 /// The longest lock wait, as SQLite's `busy_timeout` capped it: `i32::MAX`
@@ -47,8 +50,11 @@ impl Deadline {
         self.left().is_zero()
     }
 
-    /// Sleep one backoff step for `attempt`, ending no later than the deadline.
-    /// Returns `false` without sleeping once the deadline has passed.
+    /// Sleep one nominal backoff step for `attempt`, capped to the time left
+    /// when the sleep is requested. Only the requested duration is capped:
+    /// the wake can occur after the deadline, and the next retry check then
+    /// finds no time left. Returns `false` without sleeping once the
+    /// deadline has passed.
     pub(crate) fn sleep_retry(self, attempt: u32) -> bool {
         self.wait_once(
             usize::try_from(attempt).ok(),
@@ -62,9 +68,12 @@ impl Deadline {
     /// SQLite's default handler counts its planned sleeps against
     /// `busy_timeout` and never reads the clock, so on a loaded host every
     /// overslept step adds to the wait. This one reads the clock before each
-    /// sleep, sleeps no further than the deadline, and gives up once it has
-    /// passed. The closure owns the deadline and the connection owns the
-    /// closure: `rusqlite` stores it as the connection's client data, which
+    /// sleep, requests no more than the time left, and gives up once it has
+    /// passed; a requested sleep can still wake late, after the deadline,
+    /// releasing one retry that then meets a handler call with no time left
+    /// and gives up without sleeping. The closure owns the deadline and
+    /// the connection owns the closure: `rusqlite` stores it as the
+    /// connection's client data, which
     /// SQLite frees when the connection closes or the handler is replaced.
     /// Nothing else here sets `busy_timeout`, which would replace it.
     pub(crate) fn install(self, conn: &mut Connection) -> rusqlite::Result<()> {
@@ -153,8 +162,11 @@ impl Drop for Paused<'_> {
     }
 }
 
-/// Sleep one step for retry `index`, capped at `left`; returns `false` when
-/// `left` is zero.
+/// Sleep one nominal step for retry `index`, requesting the lesser of that
+/// step and `left`, so the final request before the deadline can be shorter
+/// than the nominal step; returns `false` without sleeping when `left` is
+/// zero. Only the requested duration is capped: the thread can wake after
+/// `left` has elapsed, past the deadline.
 fn sleep_step(left: Duration, index: Option<usize>, sleep: impl FnOnce(Duration)) -> bool {
     if left.is_zero() {
         return false;

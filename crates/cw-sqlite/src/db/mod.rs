@@ -438,17 +438,25 @@ impl Db {
     /// before a write and for the writer's own version read, each migration
     /// step, any migration WAL-truncate barrier, [`Db::checkpoint_truncate`],
     /// and the write lock (`BEGIN IMMEDIATE`); the switch to WAL, whose
-    /// waits end at the same deadline whether SQLite waits through the busy
-    /// handler (as it can when another connection holds a rollback-journal
-    /// database) or returns a busy result, which the crate retries. One call
-    /// can wait at several of those points, and all of them end at the same
-    /// deadline, so the call stops waiting close to one lock wait after it
-    /// started, past it by at most the last step's oversleep and one retry; a
-    /// wait that begins after the deadline fails at once. The busy handler is
-    /// the crate's own, not SQLite's `busy_timeout`, which counts its planned
-    /// sleeps and never reads the clock: it reads the clock before each retry,
-    /// sleeps short steps (1 to 16 ms) that end no later than the deadline, and
-    /// gives up once it has passed, with [`Error::Locked`]. Outside the
+    /// waits are bounded by the same deadline whether SQLite waits through
+    /// the busy handler (as it can when another connection holds a
+    /// rollback-journal database) or returns a busy result, which the crate
+    /// retries. One call can wait at several of those points, and all of
+    /// them share the same deadline: a wait point reached before the
+    /// deadline gets only the time left, and one reached at or after it gets
+    /// no sleep, because its first handler call (or retry check) gives up at
+    /// once if the lock is still held. The busy handler is the crate's own,
+    /// not SQLite's `busy_timeout`, which counts its planned sleeps and never
+    /// reads the clock: it reads the clock before each retry and requests a
+    /// nominal short step (1, 2, 4, 8, then 16 ms, repeated) capped to the
+    /// time left, so the final request can be shorter than its nominal step,
+    /// and gives up without sleeping once no time is left, with
+    /// [`Error::Locked`]. Only the requested sleep is capped: the thread can
+    /// wake late, after the deadline. The retry that wake releases is then
+    /// attempted once; if it meets the lock again, the handler (or the
+    /// crate's next retry check) finds no time left and fails without
+    /// another sleep, so the call can stop waiting past one lock wait after
+    /// it started, by that late wake and the one following retry. Outside the
     /// deadline is SQLite's own retry for a WAL read mark (`walTryBeginRead`),
     /// which never calls the busy handler: it backs off on its own schedule
     /// and, when its retries run out, fails with `SQLITE_PROTOCOL`, reported as
