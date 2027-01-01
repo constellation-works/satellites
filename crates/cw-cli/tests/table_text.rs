@@ -218,10 +218,10 @@ proptest! {
         prop_assert!(!out.starts_with('\n'), "no column is left: {out:?}");
 
         let painted = unpainted(&table.render(Some(width), Color::On));
-        let trimmed = |text: &str| -> Vec<String> {
-            text.split('\n').map(|line| line.trim_end_matches(' ').to_owned()).collect()
-        };
-        prop_assert_eq!(trimmed(&painted), trimmed(&out));
+        for line in painted.lines() {
+            prop_assert!(line.width() <= width, "painted {} wide: {line:?}", line.width());
+        }
+        prop_assert_eq!(painted, out);
     }
 
     /// Up to three cut columns and a last one of one character: that one
@@ -351,4 +351,44 @@ fn the_last_column_stays_when_every_one_is_optional() -> TestResult {
     let fixed = Table::new([Column::new("PATH").optional(1)]).row(["src/output/table.rs"]);
     assert_eq!(fixed.render(Some(8), Color::Off), "PATH\nsrc/out…\n");
     Ok(())
+}
+
+#[test]
+fn colored_trailing_spaces_match_plain_and_keep_to_width() {
+    let table =
+        Table::new([Column::new("H").truncatable()]).row([Cell::new("12345 ").role(Role::Warn)]);
+    let plain = table.render(Some(5), Color::Off);
+    let painted = table.render(Some(5), Color::On);
+    let stripped = unpainted(&painted);
+    assert_eq!(stripped, plain);
+    for line in stripped.lines() {
+        assert!(line.width() <= 5, "{} wide: {line:?}", line.width());
+    }
+
+    // Trailing spaces on a colored cell followed by empty or blank cells
+    // are trimmed just as in uncolored output.
+    let trailing_before_blank = Table::new([Column::new("A"), Column::new("B")])
+        .row([Cell::new("foo ").role(Role::Warn), Cell::new("")])
+        .row([Cell::new("bar ").role(Role::Ok), Cell::new("   ")]);
+    assert_eq!(
+        unpainted(&trailing_before_blank.render(Some(20), Color::On)),
+        trailing_before_blank.render(Some(20), Color::Off)
+    );
+    assert_eq!(
+        trailing_before_blank.render(Some(20), Color::On),
+        "A     B\n\x1b[33mfoo\x1b[0m\n\x1b[32mbar\x1b[0m\n"
+    );
+
+    // Right-aligned colored final cell keeps its leading pad and trims
+    // trailing spaces.
+    let right_aligned = Table::new([Column::new("VAL").right().truncatable()])
+        .row([Cell::new("a ").role(Role::Active)]);
+    assert_eq!(
+        unpainted(&right_aligned.render(Some(10), Color::On)),
+        right_aligned.render(Some(10), Color::Off)
+    );
+    assert_eq!(
+        right_aligned.render(Some(10), Color::On),
+        "VAL\n \x1b[36ma\x1b[0m\n"
+    );
 }

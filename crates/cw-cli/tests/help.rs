@@ -1,5 +1,13 @@
 //! Grouped root help, and the checks a program's test calls.
 
+/// The example program, so its help pages are checked by `cw-cli`'s own rules.
+#[expect(
+    dead_code,
+    reason = "this test inspects the example's CLI definition, not its main"
+)]
+#[path = "../examples/note.rs"]
+mod note;
+
 use clap::Command;
 use cw_cli::Error;
 use cw_cli::help::{
@@ -383,4 +391,79 @@ Output OPTIONS:
     let cmd = command(&[String::from("add")]);
     assert_eq!(group_faults(&cmd, page), Vec::<String>::new());
     assert_eq!(setup_faults(page, "Notes", &[]), Vec::<String>::new());
+}
+
+#[test]
+fn grouped_help_omits_trailing_spaces_and_extra_trailing_blank_line() {
+    let groups = [
+        Group {
+            heading: "Notes",
+            commands: &["add", "blank"],
+        },
+        Group {
+            heading: "Maintenance",
+            commands: &["doctor"],
+        },
+    ];
+    let cmd = Command::new("notes")
+        .disable_help_flag(true)
+        .disable_help_subcommand(true)
+        .subcommand(Command::new("add"))
+        .subcommand(Command::new("blank").about("   "))
+        .subcommand(Command::new("doctor").about("Check the store"));
+    for width in [None, Some(40)] {
+        let help = grouped(cmd.clone(), &groups, width)
+            .render_help()
+            .to_string();
+        assert!(
+            help.contains("Notes:\n  add\n  blank\n\nMaintenance:\n  doctor"),
+            "{width:?}: {help:?}"
+        );
+        for line in help.lines() {
+            assert_eq!(
+                line,
+                line.trim_end_matches(' '),
+                "{width:?}: trailing space in {line:?}"
+            );
+        }
+        assert!(
+            !help.ends_with("\n\n"),
+            "{width:?}: extra trailing blank line in {help:?}"
+        );
+    }
+}
+
+#[test]
+fn setup_check_accepts_grouped_page_with_zero_setup_commands() {
+    let page = "Usage: x <COMMAND>\n\nNotes:\n  add  Add a note\n";
+    assert_eq!(setup_faults(page, "Notes", &[]), Vec::<String>::new());
+    assert_eq!(
+        setup_faults(page, "Notes", &["status"]),
+        Vec::<String>::new()
+    );
+    let with_setup = "Usage: x <COMMAND>\n\nNotes:\n  add   Add a note\n  \
+                      help  Print this message or the help of the given subcommand(s)\n";
+    assert_eq!(setup_faults(with_setup, "Notes", &[]).len(), 1);
+}
+
+#[test]
+fn example_note_help_has_no_option_faults() -> Result<(), Box<dyn std::error::Error>> {
+    let mut cmd = note::cli();
+    let root_page = cmd.render_help().to_string();
+    assert_eq!(
+        option_faults(&root_page),
+        Vec::<String>::new(),
+        "{root_page}"
+    );
+    let mut sub = cmd
+        .find_subcommand_mut("list")
+        .ok_or("list subcommand exists")?
+        .clone();
+    let list_page = sub.render_help().to_string();
+    assert_eq!(
+        option_faults(&list_page),
+        Vec::<String>::new(),
+        "{list_page}"
+    );
+    Ok(())
 }

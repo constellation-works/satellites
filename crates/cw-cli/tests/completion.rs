@@ -31,16 +31,35 @@ fn cli() -> Command {
 
 #[test]
 fn generates_each_shell_from_the_real_tree() -> Result<(), Box<dyn std::error::Error>> {
-    for command in [
-        cli().version("0.6.0").mut_subcommand("list", |child| {
-            child.version("1.0.0").disable_version_flag(true).arg(
-                Arg::new("list-version")
-                    .long("list-version")
-                    .action(ArgAction::Version),
-            )
-        }),
-        cli(),
-        cli().version("0.6.0").disable_version_flag(true),
+    for (command, expect_root_version, expect_list_version) in [
+        (
+            cli().version("0.6.0").mut_subcommand("list", |child| {
+                child.version("1.0.0").disable_version_flag(true).arg(
+                    Arg::new("list-version")
+                        .long("list-version")
+                        .action(ArgAction::Version),
+                )
+            }),
+            true,
+            true,
+        ),
+        (
+            cli().mut_subcommand("list", |child| {
+                child.version("1.0.0").disable_version_flag(true).arg(
+                    Arg::new("list-version")
+                        .long("list-version")
+                        .action(ArgAction::Version),
+                )
+            }),
+            false,
+            true,
+        ),
+        (cli(), false, false),
+        (
+            cli().version("0.6.0").disable_version_flag(true),
+            false,
+            false,
+        ),
     ] {
         for shell in ["bash", "zsh", "fish"] {
             let matches = command
@@ -68,15 +87,16 @@ fn generates_each_shell_from_the_real_tree() -> Result<(), Box<dyn std::error::E
             );
             assert!(errors.is_empty());
             assert!(!script.contains("private-flag"), "{shell}");
-            if command.get_version().is_some() && !command.is_disable_version_flag_set() {
-                assert!(
-                    script.replace("list-version", "").contains("version"),
-                    "{shell}"
-                );
-                assert!(script.contains("list-version"), "{shell}");
-            } else {
-                assert!(!script.contains("version"), "{shell}");
-            }
+            assert_eq!(
+                script.contains("list-version"),
+                expect_list_version,
+                "{shell}"
+            );
+            assert_eq!(
+                script.replace("list-version", "").contains("version"),
+                expect_root_version,
+                "{shell}"
+            );
         }
     }
     Ok(())

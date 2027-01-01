@@ -9,7 +9,7 @@
 mod note;
 
 use cw_app::Env;
-use cw_cli::{Error, Exit, Format, Probe, Sink, Table, Terminal};
+use cw_cli::{Cell, Column, Error, Exit, Format, Probe, Sink, Table, Terminal};
 use std::io::{self, Write};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -205,6 +205,32 @@ fn pretty_json_fails_finish_on_a_lost_payload_and_retries_an_interrupted_flush()
     assert!(
         sink.into_parts().0.flushed,
         "the interrupted flush is retried"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_closed_stdout_suppresses_the_left_out_columns_notice() -> TestResult {
+    let terminal = Terminal::decide(&Env::default(), "notes", Probe::terminal(Some(10)), None);
+    let mut sink = Sink::new(terminal, Closed { attempts: 0 }, Vec::new());
+    let table = Table::new([
+        Column::new("IDENTIFIER"),
+        Column::new("STATUS"),
+        Column::new("OWNER"),
+    ])
+    .row([
+        Cell::new("task-0001-alpha"),
+        Cell::new("in-progress"),
+        Cell::new("ana"),
+    ]);
+    sink.emit(&"payload", |_| table)?;
+    assert!(sink.is_closed());
+    sink.finish()?;
+    let (out, err) = sink.into_parts();
+    assert_eq!(out.attempts, 1);
+    assert!(
+        err.is_empty(),
+        "left-out notice must not be written after stdout closes: {err:?}"
     );
     Ok(())
 }

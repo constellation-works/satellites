@@ -125,7 +125,7 @@ impl<O: Write, E: Write> Sink<O, E> {
                 let rendered = human(payload)
                     .render_with_notice(self.terminal.width(), Color::of(self.terminal.color()));
                 self.write_out(&rendered.text);
-                if !rendered.left_out.is_empty() {
+                if !rendered.left_out.is_empty() && !self.is_closed() {
                     self.notice(&format!(
                         "left out to fit the terminal: {}",
                         rendered.left_out.join(", ")
@@ -182,15 +182,18 @@ impl<O: Write, E: Write> Sink<O, E> {
             Mode::Table | Mode::Plain => {
                 let spans = human(payload);
                 let mut text = String::new();
-                let mut ends_in_newline = false;
+                let color = Color::of(self.terminal.color());
                 for span in spans {
                     let escaped = escape_text(&span.text);
-                    if !escaped.is_empty() {
-                        ends_in_newline = escaped.ends_with('\n');
-                    }
-                    text.push_str(&span.role.paint(&escaped, Color::of(self.terminal.color())));
+                    // Keep trailing line breaks outside ANSI reset so a
+                    // coloured span ending in `\n` still ends the output
+                    // with a real newline.
+                    let body = escaped.trim_end_matches('\n');
+                    let trailing = &escaped[body.len()..];
+                    text.push_str(&span.role.paint(body, color));
+                    text.push_str(trailing);
                 }
-                if !ends_in_newline {
+                if !text.ends_with('\n') {
                     text.push('\n');
                 }
                 text

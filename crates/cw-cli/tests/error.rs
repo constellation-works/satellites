@@ -18,6 +18,26 @@ struct Controls;
 #[error("line\u{2028}break and \u{202e}bidi text")]
 struct Separators;
 
+struct FailingSerialize;
+
+impl serde::Serialize for FailingSerialize {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("cannot encode"))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("inner cause")]
+struct InnerCause;
+
+#[derive(Debug, thiserror::Error)]
+#[error("middle cause")]
+struct MiddleCause(#[source] InnerCause);
+
+#[derive(Debug, thiserror::Error)]
+#[error("outer failure")]
+struct OuterFailure(#[source] MiddleCause);
+
 fn report(
     format: Option<Format>,
     hint: Option<&str>,
@@ -131,6 +151,45 @@ fn text_mode_escapes_separators_with_braces_in_report_notice_and_warn() -> TestR
             "warning: c\\u{202e}d\n",
         )
     );
+    Ok(())
+}
+
+#[test]
+fn crate_error_kinds_match_documented_classification() -> TestResult {
+    let io_error = cw_cli::Error::Output(std::io::Error::other("disk full"));
+    assert_eq!(io_error.kind(), Kind::Io);
+
+    let json_error = serde_json::to_string(&FailingSerialize)
+        .err()
+        .ok_or("expected serialization failure")?;
+    let error = cw_cli::Error::Encode(json_error);
+    assert_eq!(error.kind(), Kind::Internal);
+    Ok(())
+}
+
+#[test]
+fn report_renders_source_cause_chain_in_text_and_json() -> TestResult {
+    let error = Error::new(
+        Kind::Io,
+        "chain_failed",
+        OuterFailure(MiddleCause(InnerCause)),
+    );
+
+    let text_terminal = Terminal::decide(&Env::default(), "notes", Probe::piped(), None);
+    let mut text_sink = Sink::new(text_terminal, Vec::new(), Vec::new());
+    text_sink.report(&error, None);
+    assert_eq!(
+        String::from_utf8(text_sink.into_parts().1)?,
+        "error: outer failure: middle cause: inner cause\n"
+    );
+
+    let json_terminal =
+        Terminal::decide(&Env::default(), "notes", Probe::piped(), Some(Format::Json));
+    let mut json_sink = Sink::new(json_terminal, Vec::new(), Vec::new());
+    json_sink.report(&error, None);
+    let value: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(json_sink.into_parts().1)?)?;
+    assert_eq!(value["error"], "outer failure: middle cause: inner cause");
     Ok(())
 }
 

@@ -42,14 +42,20 @@ pub fn grouped(cmd: Command, groups: &[Group<'_>], width: Option<usize>) -> Comm
         return cmd;
     };
     let after = rest.split_once("\n\n").map_or("", |(_, after)| after);
+    let sections = render(&preview, groups, width);
     let mut rendered = String::from(before);
     rendered.push('\n');
-    rendered.push_str(&render(&preview, groups, width));
+    if !sections.is_empty() {
+        rendered.push_str(&sections);
+        if !after.is_empty() {
+            rendered.push('\n');
+        }
+    }
     rendered.push_str(after);
     cmd.override_help(StyledStr::from(rendered))
 }
 
-/// The groups as text, each followed by a blank line.
+/// The groups as text, separated by blank lines.
 fn render(cmd: &Command, groups: &[Group<'_>], width: Option<usize>) -> String {
     let rows: Vec<Vec<(&str, String)>> = groups
         .iter()
@@ -76,11 +82,13 @@ fn render(cmd: &Command, groups: &[Group<'_>], width: Option<usize>) -> String {
         if rows.is_empty() {
             continue;
         }
+        if !out.is_empty() {
+            out.push('\n');
+        }
         let _ = writeln!(out, "{}:", group.heading);
         for (name, summary) in rows {
             write_row(&mut out, name, summary, longest, width);
         }
-        out.push('\n');
     }
     out
 }
@@ -97,6 +105,10 @@ pub(super) fn summary(cmd: &Command) -> String {
 /// boundaries under its own column when a width is given. When the column
 /// leaves no room for its longest word, the summary goes under the name.
 fn write_row(out: &mut String, name: &str, summary: &str, longest: usize, width: Option<usize>) {
+    if summary.trim().is_empty() {
+        let _ = writeln!(out, "  {name}");
+        return;
+    }
     let pad = " ".repeat(longest.saturating_sub(name.width()) + GAP);
     let column = 2 + longest + GAP;
     let Some(width) = width else {

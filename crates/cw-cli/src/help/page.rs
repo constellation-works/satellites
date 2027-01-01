@@ -203,7 +203,7 @@ pub fn setup_faults(page: &str, tool: &str, own: &[&str]) -> Vec<String> {
     let in_order = match *heading {
         "Commands" => first.starts_with(&expected),
         "Setup" => first == expected,
-        _ => false,
+        _ => expected.is_empty(),
     };
     if !in_order {
         faults.push(format!(
