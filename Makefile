@@ -1,17 +1,15 @@
 .PHONY: help build test examples-test fresh-project-test hostile-env-test fmt fmt-check clippy doc deny standards-check architecture-map crate-keywords crate-keywords-test readme-releases-test dependency-direction mcp-private-runtime source-style advisor-gate-test ci-scope-test minimum-test downstream downstream-test ci-prose ci-fast ci-lint ci redact-bench clean cleanup-branches cleanup-branches-confirm
-.PHONY: architecture-checks-test
+.PHONY: architecture-checks-test make-gates-test
 
 CARGO ?= cargo
 # GNU Make labels assignments from inherited MAKEFLAGS as command line.
 # Only the separate confirmation goal selects destructive cleanup.
-export PLAN
+export PLAN CHECKOUT
 # Every build uses the committed Cargo.lock as is; a stale lock fails instead
 # of being rewritten (STD-05 R23).
 LOCKED := --locked
-# `STANDARDS_STRICT=1` makes a missing docs/standards/ a failure (CI sets it).
-STANDARDS_STRICT ?=
 # GitHub Actions sets CI=true. There a missing gate tool fails the gate;
-# locally it warns and skips or falls back (STD-04 R10).
+# locally nextest falls back to cargo test (STD-04 R10).
 CI ?=
 # Cargo refuses a virtual workspace with no members, so until the first crate
 # lands every cargo target is a no-op that says so.
@@ -38,8 +36,8 @@ help:
 	@echo "satellites make targets"
 	@echo ""
 	@echo "  make ci-prose         Documentation and policy checks run on proven prose-only changes (no Rust builds or Rust test suites): standards-check, architecture-map, readme-releases-test, advisor-gate-test, ci-scope-test, crate-keywords, crate-keywords-test, dependency-direction, mcp-private-runtime, architecture-checks-test, source-style"
-	@echo "  make ci-fast          Pre-handoff gate (no workspace build; minimum-test runs offline fixture compiles): ci-prose, minimum-test, fmt-check"
-	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (skipped locally if not installed)"
+	@echo "  make ci-fast          Pre-handoff gate (no workspace build; minimum-test runs offline fixture compiles): ci-prose, minimum-test, fmt-check, make-gates-test"
+	@echo "  make ci-lint          clippy -D warnings (STD-12 lints included), rustdoc -D warnings, cargo-deny (required)"
 	@echo "  make test             All tests (nextest when installed, else cargo test) + doctests"
 	@echo "  make examples-test    Every example but cw-sandbox's, run under umask 022 and 002"
 	@echo "  make fresh-project-test  Every example built in an empty project from its README's cargo add lines"
@@ -51,7 +49,7 @@ help:
 	@echo "  make dependency-direction  Check which kit crates each crate may depend on"
 	@echo "  make mcp-private-runtime   Check that cw-mcp's public API names no rmcp or tokio type"
 	@echo "  make source-style     STD-12 R1 singular names and offline layout/names checker tests (layout runs in standards-check)"
-	@echo "  make ci               Shared check suite: everything above (ci-fast + ci-lint + test + examples-test + fresh-project-test + downstream-test + hostile-env-test)"
+	@echo "  make ci               Shared check suite: ci-fast + ci-lint + test + examples-test + fresh-project-test + downstream-test + hostile-env-test"
 	@echo "                        Linux CI runs more after make ci (.github/workflows/ci.yml)."
 	@echo "                        CI scope:"
 	@echo "                          CI runs full Linux checks except on changes outside main proven to touch only"
@@ -84,9 +82,9 @@ fmt:
 # STD-12 R11: rustfmt on the stable toolchain is the layout gate, and
 # rustfmt.toml sets only stable options: stable rustfmt warns about an
 # unstable one and ignores it, so that warning fails the gate. Its stderr is
-# kept in target/ for the check.
+# kept in a separate temporary log for each check.
 fmt-check:
-	@set -e; mkdir -p target; log=target/fmt-check.log; \
+	@set -e; mkdir -p target; log=$$(mktemp target/fmt-check.XXXXXXXX); trap 'rm "$$log"' EXIT; \
 	status=0; $(CARGO) fmt --all -- --check 2>"$$log" || status=$$?; \
 	cat "$$log" >&2; \
 	if grep -qi 'unstable features are only available in nightly' "$$log"; then \
@@ -109,16 +107,16 @@ deny:
 		while [ ! -e "$$parent" ] && [ ! -L "$$parent" ]; do parent=$$(dirname "$$parent"); done; \
 		if [ -d "$$parent" ] && [ -w "$$parent" ] && [ -x "$$parent" ] \
 			&& { [ ! -e "$$advisory_db/db.lock" ] || [ -w "$$advisory_db/db.lock" ]; }; then \
-			$(CARGO) deny check; \
+			$(CARGO) deny --locked check; \
 		else \
 			mkdir -p target/cargo-deny; \
 			config=$$(mktemp target/cargo-deny/config.XXXXXXXX); \
 			trap 'rm "$$config"' EXIT; \
 			awk '{print} /^\[advisories\]$$/ {print "db-path = \"target/cargo-deny/advisory-dbs\""}' deny.toml > "$$config"; \
-			$(CARGO) deny check --config "$$config"; \
+			$(CARGO) deny --locked check --config "$$config"; \
 		fi; \
 	else \
-		$(call missing_tool,cargo-deny,$(CARGO_DENY_VERSION),the supply-chain check); \
+		echo "error: cargo-deny $(CARGO_DENY_VERSION) is required for the supply-chain check (pinned in .github/workflows/ci.yml)." >&2; exit 1; \
 	fi
 
 # nextest enforces per-test timeouts (STD-03 R21/R22); plain cargo test does
@@ -139,6 +137,8 @@ ifneq ($(filter Linux Darwin,$(shell uname -s)),)
 	@if $(CARGO) nextest --version >/dev/null 2>&1; then \
 		$(CARGO) nextest run -p cw-sandbox --features test-support --test broker $(LOCKED) --no-tests=fail test_ancestor; \
 	else \
+		tests=$$($(CARGO) test -p cw-sandbox --features test-support --test broker $(LOCKED) test_ancestor -- --list) || exit $$?; \
+		printf '%s\n' "$$tests" | grep -q '^test_ancestor.*: test$$' || { echo "error: no test_ancestor broker tests selected" >&2; exit 1; }; \
 		$(CARGO) test -p cw-sandbox --features test-support --test broker $(LOCKED) test_ancestor; \
 	fi
 endif
@@ -165,8 +165,8 @@ fresh-project-test:
 # it for each program you know before a release:
 #   make downstream CHECKOUT=../some-program
 downstream:
-	@test -n "$(CHECKOUT)" || { echo "usage: make downstream CHECKOUT=<path of the program's checkout>" >&2; exit 2; }
-	python3 -I -B scripts/downstream.py --target-dir target/downstream "$(CHECKOUT)"
+	@test -n "$$CHECKOUT" || { echo "usage: make downstream CHECKOUT=<path of the program's checkout>" >&2; exit 2; }
+	python3 -I -B scripts/downstream.py --target-dir target/downstream -- "$$CHECKOUT"
 
 downstream-test:
 	python3 -I -B scripts/tests/downstream_test.py
@@ -183,11 +183,9 @@ hostile-env-test:
 standards-check:
 	@if [ -f docs/standards/check.sh ]; then \
 		sh docs/standards/check.sh; \
-	elif [ "$(STANDARDS_STRICT)" = "1" ]; then \
+	else \
 		echo "error: standards not vendored (no docs/standards/check.sh)." >&2; \
 		exit 1; \
-	else \
-		echo "warning: standards not vendored (no docs/standards/check.sh); skipping." >&2; \
 	fi
 
 # ARCHITECTURE.md maps every crate and top-level module, every path it
@@ -235,9 +233,7 @@ source-style:
 	./scripts/check-singular-names.sh
 	python3 -I -B scripts/tests/source-style-test.py
 
-# Pre-handoff gate for agents: no workspace build; minimum-test runs offline
-# fixture compiles (cargo build --locked --workspace --tests in temp
-# workspaces via scripts/minimum.py) (STD-04 R12).
+# Advisor review gate fixture checks.
 advisor-gate-test:
 	python3 -I -B scripts/tests/advisor_gate_test.py
 
@@ -251,10 +247,13 @@ minimum-test:
 # no Rust builds, Rust test suites or fixture compiles.
 ci-prose: standards-check architecture-map readme-releases-test advisor-gate-test ci-scope-test crate-keywords crate-keywords-test dependency-direction mcp-private-runtime architecture-checks-test source-style
 
+make-gates-test:
+	python3 -I -B scripts/tests/make_gates_test.py
+
 # Pre-handoff gate for agents: no workspace build; minimum-test runs offline
 # fixture compiles (cargo build --locked --workspace --tests in temp
 # workspaces via scripts/minimum.py) (STD-04 R12).
-ci-fast: ci-prose minimum-test fmt-check
+ci-fast: ci-prose minimum-test fmt-check make-gates-test
 
 ci-lint: clippy doc deny
 
