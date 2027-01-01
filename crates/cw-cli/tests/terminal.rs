@@ -145,6 +145,39 @@ fn a_non_empty_clicolor_force_colours_a_terminal() {
 }
 
 #[test]
+fn stderr_colour_is_decided_independently_of_stdout() {
+    // `tool | less`: stdout is piped while stderr stays on a terminal.
+    let mut piped_out = Probe::piped();
+    piped_out.stderr = true;
+    let terminal = decide(&[("TERM", "xterm-256color")], piped_out, None);
+    assert!(!terminal.color());
+    assert!(terminal.stderr_color());
+
+    let forced = decide(
+        &[("TERM", "dumb"), ("CLICOLOR_FORCE", "1")],
+        piped_out,
+        None,
+    );
+    assert!(!forced.color());
+    assert!(forced.stderr_color());
+
+    let disabled = decide(
+        &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")],
+        piped_out,
+        None,
+    );
+    assert!(!disabled.color());
+    assert!(!disabled.stderr_color());
+
+    // Inverse: stdout is a terminal while stderr is redirected.
+    let mut piped_err = tty();
+    piped_err.stderr = false;
+    let terminal = decide(&[("TERM", "xterm-256color")], piped_err, None);
+    assert!(terminal.color());
+    assert!(!terminal.stderr_color());
+}
+
+#[test]
 fn the_format_comes_from_the_flag_then_the_variable() {
     let vars = [("NOTES_FORMAT", "json")];
     assert_eq!(

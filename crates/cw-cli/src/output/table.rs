@@ -486,28 +486,42 @@ impl Table {
         color: bool,
     ) {
         let last = shown.len().saturating_sub(1);
+        let mut line = Vec::with_capacity(shown.len());
+        let mut last_non_blank = None;
         for (position, (&index, &width)) in shown.iter().zip(widths).enumerate() {
-            let column = &self.columns[index];
             let (text, role) = &cells[index];
             let text = truncate(text, width);
-            let pad = " ".repeat(width.saturating_sub(text.width()));
-            let painted = role.paint(&text, Color::of(color));
-            match column.align {
-                Align::Right => {
-                    out.push_str(&pad);
-                    out.push_str(&painted);
-                }
-                Align::Left if position == last => out.push_str(&painted),
-                Align::Left => {
-                    out.push_str(&painted);
-                    out.push_str(&pad);
-                }
+            if text.contains(|character| character != ' ') {
+                last_non_blank = Some(position);
             }
-            if position != last {
-                out.push_str("  ");
+            let pad = width.saturating_sub(text.width());
+            line.push((index, text, *role, pad));
+        }
+        if let Some(end) = last_non_blank {
+            for (position, (index, text, role, pad)) in line.into_iter().enumerate().take(end + 1) {
+                let column = &self.columns[index];
+                let shown_text = if position == end {
+                    text.trim_end_matches(' ')
+                } else {
+                    text.as_str()
+                };
+                let painted = role.paint(shown_text, Color::of(color));
+                match column.align {
+                    Align::Right => {
+                        out.extend(std::iter::repeat_n(' ', pad));
+                        out.push_str(&painted);
+                    }
+                    Align::Left if position == end => out.push_str(&painted),
+                    Align::Left => {
+                        out.push_str(&painted);
+                        out.extend(std::iter::repeat_n(' ', pad));
+                    }
+                }
+                if position != end && position != last {
+                    out.push_str("  ");
+                }
             }
         }
-        out.truncate(out.trim_end_matches(' ').len());
         out.push('\n');
     }
 

@@ -78,7 +78,7 @@ pub fn cli() -> Command {
         .long("format")
         .global(true)
         .value_parser(value_parser!(Format))
-        .help("Output format: auto, table or json [default: auto, or NOTES_FORMAT]");
+        .help("Output format; auto or NOTES_FORMAT");
     Command::new(APP)
         .about("Keep short notes")
         .arg(format)

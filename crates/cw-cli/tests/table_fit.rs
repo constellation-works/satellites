@@ -735,3 +735,13 @@ fn wrap_unbounded_keeps_an_emoji_sequence_text() {
     assert_eq!(wrap(&text, None, 0), text);
     assert_eq!(wrap(&text, Some(9), 2), text);
 }
+
+#[test]
+fn wrap_drops_overflowing_trailing_whitespace() {
+    assert_eq!(wrap("12345678 ", Some(12), 4), "12345678");
+    assert_eq!(wrap("12345678\t", Some(12), 4), "12345678");
+    assert_eq!(wrap("hello    \nworld", Some(10), 2), "hello\n  world");
+    assert_eq!(wrap("          ", Some(8), 0), "");
+    // Trailing whitespace that fits on the line is preserved.
+    assert_eq!(wrap("hi ", Some(10), 0), "hi ");
+}

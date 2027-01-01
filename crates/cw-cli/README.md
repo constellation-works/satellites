@@ -195,7 +195,7 @@ redacted: put no secret in a message, a field or a span. A filter such as `debug
 too; name the program's own (`notes=debug`) to leave them out.
 
 `Logging::from_env(&env, app)` reads `<APP>_LOG` from the snapshot as a `tracing` filter
-(`info`, `notes=debug`). Unset or empty means `warn`. A value that does not parse never
+(`info`, `notes=debug`). Unset, empty, or commas alone (`,`) means `warn`. A value that does not parse never
 fails the command: the level stays `warn` and `warning()` says why; `init()` prints that
 warning and installs the subscriber on stderr. That warning is the one line the crate
 writes to stderr directly rather than through tracing or a `Sink`: no subscriber exists yet
@@ -234,7 +234,8 @@ In a project of your own, add what it uses and copy the file to `examples/`:
 
 ```sh
 cargo add cw-app cw-base cw-cli thiserror
-cargo add clap serde --features clap/derive,serde/derive
+cargo add clap --no-default-features --features std,help,usage,error-context,suggestions,string
+cargo add serde --features derive
 ```
 
 ## Moving from 0.1

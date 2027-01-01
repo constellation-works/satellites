@@ -43,7 +43,11 @@ impl Lines {
                 continue;
             }
             // Whitespace is dropped at a break, and at the start of a line
-            // with no room for it.
+            // with no room for it. Trailing whitespace that does not fit
+            // ends the line without starting another.
+            if word.is_empty() {
+                continue;
+            }
             if self.used > 0 {
                 self.next_line();
             }

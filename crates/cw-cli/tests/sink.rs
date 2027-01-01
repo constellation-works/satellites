@@ -63,6 +63,14 @@ struct Detail {
     links: Vec<u32>,
 }
 
+struct Unserializable;
+
+impl Serialize for Unserializable {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("cannot encode"))
+    }
+}
+
 #[test]
 fn text_spans_escape_before_painting_and_respect_colour() -> TestResult {
     for (probe, expected) in [
@@ -86,6 +94,85 @@ fn text_spans_escape_before_painting_and_respect_colour() -> TestResult {
     sink.emit_text_spans(&"value", |_| panic!("JSON must not build spans"))?;
     sink.finish()?;
     assert_eq!(String::from_utf8(sink.into_parts().0)?, "\"value\"\n");
+    Ok(())
+}
+
+#[test]
+fn text_spans_keep_trailing_newline_outside_colour_reset() -> TestResult {
+    for (spans, colored, plain) in [
+        (
+            vec![TextSpan::new("ok\n").role(Role::Ok)],
+            "\x1b[32mok\x1b[0m\n",
+            "ok\n",
+        ),
+        (
+            vec![TextSpan::new("ok\n").role(Role::Ok), TextSpan::new("")],
+            "\x1b[32mok\x1b[0m\n",
+            "ok\n",
+        ),
+        (
+            vec![TextSpan::new("ok\n\n").role(Role::Ok)],
+            "\x1b[32mok\x1b[0m\n\n",
+            "ok\n\n",
+        ),
+    ] {
+        let mut tty_sink = sink(Probe::terminal(None), None);
+        tty_sink.emit_text_spans(&(), |_| spans.clone())?;
+        tty_sink.finish()?;
+        assert_eq!(String::from_utf8(tty_sink.into_parts().0)?, colored);
+
+        let mut piped_sink = sink(Probe::piped(), None);
+        piped_sink.emit_text_spans(&(), |_| spans.clone())?;
+        piped_sink.finish()?;
+        assert_eq!(String::from_utf8(piped_sink.into_parts().0)?, plain);
+    }
+    Ok(())
+}
+
+#[test]
+fn stderr_prefix_is_coloured_when_only_stderr_is_a_terminal() -> TestResult {
+    let mut probe = Probe::piped();
+    probe.stderr = true;
+    let mut sink = sink(probe, None);
+    sink.emit(&NOTES[..], table)?;
+    sink.warn("careful");
+    let _exit = sink.report(
+        &cw_base::Error::new(
+            cw_base::Kind::Internal,
+            "boom",
+            std::io::Error::other("failed"),
+        ),
+        None,
+    );
+    sink.finish()?;
+    let (out, err) = sink.into_parts();
+    assert_eq!(String::from_utf8(out)?, "n1\tdraft\nn2\t-\n");
+    assert_eq!(
+        String::from_utf8(err)?,
+        "\x1b[33mwarning:\x1b[0m careful\n\x1b[31merror:\x1b[0m failed\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn json_encode_failure_returns_error_and_writes_nothing() -> TestResult {
+    let mut out_sink = sink(Probe::piped(), Some(Format::Json));
+    assert!(matches!(
+        out_sink.emit(&Unserializable, |_| Table::default()),
+        Err(cw_cli::Error::Encode(_))
+    ));
+    assert!(matches!(
+        out_sink.emit_text(&Unserializable, |_| String::new()),
+        Err(cw_cli::Error::Encode(_))
+    ));
+    assert!(matches!(
+        out_sink.emit_text_spans(&Unserializable, |_| Vec::new()),
+        Err(cw_cli::Error::Encode(_))
+    ));
+    out_sink.finish()?;
+    let (out, err) = out_sink.into_parts();
+    assert!(out.is_empty());
+    assert!(err.is_empty());
     Ok(())
 }
 
