@@ -3495,7 +3495,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
             'printf "%s\\n" "$*" >> "$STUB_LOG"\n'
             'case "$1" in\n'
             "  deny|nextest) exit 1 ;;\n"
-            "  test) exit 0 ;;\n"
+            '  test) case "$*" in *--list*) echo "test_ancestor_fixture: test" ;; esac; exit 0 ;;\n'
             '  *) printf "unexpected cargo stub call: %s\\n" "$*" >&2; exit 99 ;;\n'
             "esac\n"
         )
@@ -3594,7 +3594,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
                 "LEAKED_MARKER": str(leaked_marker),
             },
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(ready_file.exists(), "detached-stdio descendant did not start before make exited")
         _assert_fixture_lock_released(self, lock_file, "detached-stdio descendant")
         time.sleep(0.7)
@@ -3803,10 +3803,10 @@ class MissingToolGuidanceTest(unittest.TestCase):
 
     def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
         proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
-        self.assertEqual(proc_deny.returncode, 0, proc_deny.stderr)
-        check_missing_tool_guidance(
-            proc_deny.stderr, "cargo-deny", self.ci_pins["cargo-deny"]
-        )
+        self.assertNotEqual(proc_deny.returncode, 0, proc_deny.stderr)
+        self.assertIn("error:", proc_deny.stderr)
+        self.assertIn("cargo-deny " + self.ci_pins["cargo-deny"], proc_deny.stderr)
+        self.assertIsNone(_UNVERIFIED_INSTALL_RE.search(proc_deny.stderr))
         self.assertEqual(deny_calls, ["deny --version"])
 
         proc_test, test_calls = self._run_make_missing_tool("test", ci=False)
