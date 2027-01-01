@@ -1,24 +1,81 @@
 //! The process group, the deadline and the sweep, through the public API.
 //!
-//! Every run has an explicit deadline, and every process a test learns of is
-//! killed by a [`Reaper`] on drop, so a failed assertion leaves none behind.
+//! Every run has an explicit deadline, and every process a fixture leaves
+//! waits on a [`Reaper`], so a failed assertion leaves none behind.
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod support;
 
 use cw_supervise::{Cap, End, Error, Run};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{Reaper, TestResult, pids, sh};
+use support::{Reaper, TestResult, gone_within, pids, sh, written};
 
 /// How long a killed descendant may take to be reaped by init.
 const REAPED_WITHIN: Duration = Duration::from_secs(2);
 
+/// How long a held process is watched for ending though nothing released it.
+const STAYS: Duration = Duration::from_millis(200);
+
+#[test]
+fn dropping_the_reaper_ends_what_it_holds_also_on_an_unwind() -> TestResult {
+    for unwinds in [false, true] {
+        let scratch = tempfile::tempdir()?;
+        let ready = scratch.path().join("ready");
+        let reaper = Reaper::new(scratch.path())?;
+        // It writes its pid only once it has found the leash held.
+        let mut command = reaper.perl(
+            r#"
+            die "not held" unless held();
+            open my $mark, ">", "$ARGV[0].new" or die "open: $!";
+            print $mark "$$\n";
+            close $mark;
+            rename "$ARGV[0].new", $ARGV[0] or die "rename: $!";
+            hold(20);
+            "#,
+        );
+        command.arg(&ready);
+        let late = reaper.sh("hold 20", &[]);
+        let run = thread::spawn(move || Run::new(command, Duration::from_secs(10)).run());
+        let ids = pids(&written(&ready, || !run.is_finished())?);
+        let [held] = ids.as_slice() else {
+            return Err(format!("expected one pid: {ids:?}").into());
+        };
+        assert!(!gone_within(*held, STAYS), "it ended while held");
+
+        if unwinds {
+            let unwound = catch_unwind(AssertUnwindSafe(move || {
+                let _reaper = reaper;
+                resume_unwind(Box::new(()));
+            }));
+            assert!(unwound.is_err());
+        } else {
+            drop(reaper);
+        }
+
+        let outcome = run.join().map_err(|_panic| "the run panicked")??;
+        assert!(
+            matches!(outcome.end, End::Exited(status) if status.success()),
+            "released, not stopped at the deadline: {outcome:?}"
+        );
+        // One that starts after the drop finds no leash and ends.
+        let outcome = Run::new(late, Duration::from_secs(10)).run()?;
+        assert!(
+            matches!(outcome.end, End::Exited(status) if status.code() == Some(1)),
+            "{outcome:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_leader_that_moved_to_another_group_is_reported_unswept() -> TestResult {
-    let mut reaper = Reaper::default();
+    let scratch = tempfile::tempdir()?;
+    let reaper = Reaper::new(scratch.path())?;
     // The leader leaves a member in its group, moves itself to this
     // process's group, and only then writes past the cap that stops the run.
     let script = r#"
@@ -26,21 +83,14 @@ fn a_leader_that_moved_to_another_group_is_reported_unswept() -> TestResult {
         $| = 1;
         alarm 30;
         my $member = fork // die "fork: $!";
-        if (!$member) { close STDOUT; close STDERR; sleep 30; exit }
-        print "$member\n$$\n";
+        if (!$member) { close STDOUT; close STDERR; hold(30) }
         setpgrp(0, getpgrp(getppid())) or die "setpgrp: $!";
         print "x" x 200;
-        sleep 30;
+        hold(30);
     "#;
-    let mut command = Command::new("perl");
-    command.args(["-e", script]).env_clear();
-    let outcome = Run::new(command, Duration::from_secs(60))
+    let outcome = Run::new(reaper.perl(script), Duration::from_secs(60))
         .stdout(Cap::kill(64))
         .run()?;
-    let ids = pids(&outcome.stdout.bytes);
-    for &pid in &ids {
-        reaper.pid(pid);
-    }
 
     assert!(matches!(outcome.end, End::OutputLimit), "{outcome:?}");
     assert!(!outcome.swept, "{outcome:?}");
@@ -49,8 +99,8 @@ fn a_leader_that_moved_to_another_group_is_reported_unswept() -> TestResult {
 
 #[test]
 fn a_kill_capped_pipe_is_closed_once_the_run_has_returned() -> TestResult {
-    let mut reaper = Reaper::default();
     let dir = tempfile::tempdir()?;
+    let reaper = Reaper::new(dir.path())?;
     let closed = dir.path().join("closed");
     // A process that left the group keeps writing to stdout until the write
     // fails, then says so. The leader exits once it has left.
@@ -61,26 +111,26 @@ fn a_kill_capped_pipe_is_closed_once_the_run_has_returned() -> TestResult {
         pipe my $left, my $leaving or die "pipe: $!";
         my $writer = fork // die "fork: $!";
         if (!$writer) {
+            alarm 30;
             POSIX::setsid() or die "setsid: $!";
             $SIG{PIPE} = "IGNORE";
-            print "$$\n";
             close $leaving;
             close STDERR;
-            while (syswrite STDOUT, "x") { select undef, undef, undef, 0.05 }
+            while (syswrite STDOUT, "x") {
+                exit unless held();
+                select undef, undef, undef, 0.05;
+            }
             open my $mark, ">", $ARGV[0] or die "open: $!";
             exit;
         }
         close $leaving;
         <$left>;
     "#;
-    let mut command = Command::new("perl");
-    command.args(["-e", script]).arg(&closed).env_clear();
+    let mut command = reaper.perl(script);
+    command.arg(&closed);
     let outcome = Run::new(command, Duration::from_secs(60))
         .stdout(Cap::kill(1 << 20))
         .run()?;
-    for pid in pids(&outcome.stdout.bytes) {
-        reaper.pid(pid);
-    }
 
     assert!(!outcome.stdout.complete, "{outcome:?}");
     let until = Instant::now() + Duration::from_secs(10);
@@ -125,11 +175,12 @@ fn the_child_leads_its_own_group_when_the_caller_set_nothing() -> TestResult {
 
 #[test]
 fn children_that_ignore_sigterm_are_killed_after_the_grace() -> TestResult {
-    let mut reaper = Reaper::default();
+    let scratch = tempfile::tempdir()?;
+    let reaper = Reaper::new(scratch.path())?;
     // An ignored signal stays ignored across fork and exec, so the
-    // background `sleep` ignores SIGTERM too.
-    let command = sh(
-        "trap '' TERM; sleep 30 & echo $!; echo $$; echo started >&2; wait",
+    // background process ignores SIGTERM too.
+    let command = reaper.sh(
+        "trap '' TERM; hold 30 & echo $!; echo $$; echo started >&2; wait",
         &[],
     );
     let (deadline, grace) = (Duration::from_millis(500), Duration::from_millis(300));
@@ -137,9 +188,6 @@ fn children_that_ignore_sigterm_are_killed_after_the_grace() -> TestResult {
     let outcome = Run::new(command, deadline).grace(grace).run()?;
     let elapsed = started.elapsed();
     let ids = pids(&outcome.stdout.bytes);
-    for &pid in &ids {
-        reaper.pid(pid);
-    }
 
     assert!(matches!(outcome.end, End::TimedOut), "{outcome:?}");
     assert!(outcome.swept, "{outcome:?}");
@@ -155,23 +203,18 @@ fn children_that_ignore_sigterm_are_killed_after_the_grace() -> TestResult {
         "{elapsed:?}"
     );
     for pid in ids {
-        assert!(
-            reaper.gone_within(pid, REAPED_WITHIN),
-            "{pid} survived the sweep"
-        );
+        assert!(gone_within(pid, REAPED_WITHIN), "{pid} survived the sweep");
     }
     Ok(())
 }
 
 #[test]
 fn a_background_grandchild_is_swept_after_a_clean_exit() -> TestResult {
-    let mut reaper = Reaper::default();
-    let command = sh("sleep 30 >/dev/null 2>&1 & echo $!", &[]);
+    let scratch = tempfile::tempdir()?;
+    let reaper = Reaper::new(scratch.path())?;
+    let command = reaper.sh("hold 30 >/dev/null 2>&1 & echo $!", &[]);
     let outcome = Run::new(command, Duration::from_secs(10)).run()?;
     let ids = pids(&outcome.stdout.bytes);
-    for &pid in &ids {
-        reaper.pid(pid);
-    }
 
     assert!(
         matches!(outcome.end, End::Exited(status) if status.success()),
@@ -181,7 +224,7 @@ fn a_background_grandchild_is_swept_after_a_clean_exit() -> TestResult {
         return Err(format!("expected one pid: {outcome:?}").into());
     };
     assert!(
-        reaper.gone_within(*grandchild, REAPED_WITHIN),
+        gone_within(*grandchild, REAPED_WITHIN),
         "the grandchild survived"
     );
     Ok(())
@@ -189,36 +232,28 @@ fn a_background_grandchild_is_swept_after_a_clean_exit() -> TestResult {
 
 #[test]
 fn a_pipe_held_outside_the_group_is_incomplete_with_the_real_status() -> TestResult {
-    // Declared before the reaper, so the reaper drops first and can still
-    // read the pid file.
     let scratch = tempfile::tempdir()?;
-    let pid_file = scratch.path().join("escaped.pid");
-    let mut reaper = Reaper::default();
-    reaper.pid_file(pid_file.clone());
-    // perl forks a process that leaves the group with setsid, records its
-    // pid, and keeps the inherited stdout and stderr open. The leader waits
-    // on a pipe until it has, then exits 3. No polling, no further fork.
+    let reaper = Reaper::new(scratch.path())?;
+    // perl forks a process that leaves the group with setsid and keeps the
+    // inherited stdout and stderr open. The leader waits on a pipe until it
+    // has, then exits 3.
     let script = r#"
+        use POSIX ();
         pipe(my $r, my $w) or die "pipe: $!";
         my $pid = fork() // die "fork: $!";
         if ($pid == 0) {
             close $r;
             POSIX::setsid() or die "setsid: $!";
-            open(my $f, ">", $ARGV[0]) or die "open: $!";
-            print $f "$$\n";
-            close $f;
             syswrite $w, "x";
             close $w;
-            sleep 30;
-            exit 0;
+            hold(30);
         }
         close $w;
         sysread $r, my $ready, 1;
         print "before\n";
         exit 3;
     "#;
-    let mut command = Command::new("perl");
-    command.arg("-MPOSIX").arg("-e").arg(script).arg(&pid_file);
+    let command = reaper.perl(script);
     let started = Instant::now();
     let outcome = Run::new(command, Duration::from_secs(20)).run()?;
     let elapsed = started.elapsed();
@@ -242,9 +277,8 @@ fn a_leader_the_group_signal_cannot_reach_is_reported_unswept() -> TestResult {
     // The leader moves itself into this test process's group, so its own
     // group is empty and the group signals fail. The run must still end,
     // bounded, and say the cleanup was not verified. The run kills and reaps
-    // the leader by its id, so the test registers no pid to kill later: it
-    // may since have been reused. If the run fails, the leader's own short
-    // sleep bounds it.
+    // the leader by its id. If the run fails, the leader's own short sleep
+    // bounds it.
     let script = r#"
         setpgrp(0, getpgrp(getppid())) or die "setpgrp: $!";
         $| = 1;

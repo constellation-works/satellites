@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use signal::fixture;
-use support::{Reaper, TestResult, sh};
+use support::{LEASH, Reaper, TestResult, gone_within, holding_perl, holding_sh, leash_in, sh};
 
 const CASE: &str = "CW_SUPERVISE_SIGNAL_TEST";
 
@@ -56,6 +56,8 @@ impl Helper {
             .env_clear()
             .env("HOME", root)
             .env(CASE, case)
+            // What the helper's fixtures wait on, for a test with a Reaper.
+            .env(LEASH, leash_in(root))
             .current_dir(root)
             .stdin(Stdio::null())
             .process_group(0)
@@ -114,11 +116,9 @@ impl Drop for Helper {
 fn default_stop_signals_sweep_the_group_then_end_the_helper() -> TestResult {
     for signal in SIGNALS {
         let root = tempfile::tempdir()?;
-        let mut reaper = Reaper::default();
+        let _reaper = Reaper::new(root.path())?;
         let leader = root.path().join("child");
         let descendant = root.path().join("grandchild");
-        reaper.pid_file(leader.clone());
-        reaper.pid_file(descendant.clone());
         let mut helper = Helper::start("live", root.path())?;
         let leader = helper.read_pid(&leader)?;
         let descendant = helper.read_pid(&descendant)?;
@@ -126,7 +126,7 @@ fn default_stop_signals_sweep_the_group_then_end_the_helper() -> TestResult {
         assert_eq!(helper.wait()?.signal(), Some(signal.as_raw()));
         for pid in [leader, descendant] {
             assert!(
-                reaper.gone_within(pid.as_raw_nonzero().get(), WAIT),
+                gone_within(pid.as_raw_nonzero().get(), WAIT),
                 "{signal:?} left {pid:?} alive after the helper ended"
             );
         }
@@ -151,17 +151,18 @@ fn all_actions_are_restored_after_success_and_spawn_failure() -> TestResult {
 
 #[test]
 fn concurrent_runs_both_stop_before_the_helper_ends() -> TestResult {
-    send_term_to_slow_run("concurrent", &["child", "grandchild", "slow"])
+    send_term_to_slow_run("concurrent", &["child", "grandchild", "slow"], &[])
 }
 
 #[test]
 fn a_run_started_after_a_signal_was_recorded_does_not_spawn() -> TestResult {
-    send_term_to_slow_run("pending", &["slow"])
+    send_term_to_slow_run("pending", &["slow"], &[])
 }
 
 #[test]
 fn a_real_signal_goes_before_a_stop_handle() -> TestResult {
-    send_term_to_slow_run("stop", &["child", "grandchild", "slow"])
+    // `asked` says that the live run has acted on its accepted stop.
+    send_term_to_slow_run("stop", &["child", "grandchild", "slow"], &["asked"])
 }
 
 #[test]
@@ -208,9 +209,9 @@ fn live() -> TestResult {
 }
 
 fn child_with_grandchild() -> Command {
-    sh(
+    holding_sh(
         r#"
-        /bin/sleep 30 &
+        hold 30 &
         grandchild=$!
         trap 'printf "terminated\n"; wait "$grandchild"; exit 0' TERM
         printf '%s\n' "$grandchild" > grandchild
@@ -223,36 +224,37 @@ fn child_with_grandchild() -> Command {
 
 fn run_helper(case: &str) -> TestResult {
     let root = tempfile::tempdir()?;
-    let mut reaper = Reaper::default();
+    let _reaper = Reaper::new(root.path())?;
     let child = root.path().join("child");
-    reaper.pid_file(child.clone());
     let mut helper = Helper::start(case, root.path())?;
     assert!(helper.wait()?.success(), "helper failed in {case}");
     if child.exists() {
         let pid = read_pid(&child)?;
-        assert!(reaper.gone_within(pid.as_raw_nonzero().get(), WAIT));
+        assert!(gone_within(pid.as_raw_nonzero().get(), WAIT));
     }
     Ok(())
 }
 
-fn send_term_to_slow_run(case: &str, pid_files: &[&str]) -> TestResult {
+/// Send `SIGTERM` to the helper once it has written every pid file and then
+/// every mark.
+fn send_term_to_slow_run(case: &str, pid_files: &[&str], marks: &[&str]) -> TestResult {
     let root = tempfile::tempdir()?;
-    let mut reaper = Reaper::default();
-    for file in pid_files {
-        reaper.pid_file(root.path().join(file));
-    }
+    let _reaper = Reaper::new(root.path())?;
     let mut helper = Helper::start(case, root.path())?;
     let pids = pid_files
         .iter()
         .map(|file| helper.read_pid(&root.path().join(file)))
         .collect::<Result<Vec<_>, _>>()?;
+    for mark in marks {
+        helper.wait_for(mark)?;
+    }
     helper.signal(Signal::TERM)?;
     helper.wait_for("checked")?;
     std::fs::write(root.path().join("release"), b"")?;
     assert_eq!(helper.wait()?.signal(), Some(Signal::TERM.as_raw()));
     for pid in pids {
         assert!(
-            reaper.gone_within(pid.as_raw_nonzero().get(), WAIT),
+            gone_within(pid.as_raw_nonzero().get(), WAIT),
             "{case} left {pid:?} alive"
         );
     }
@@ -262,7 +264,7 @@ fn send_term_to_slow_run(case: &str, pid_files: &[&str]) -> TestResult {
 fn keep_own_action(signal: Signal, handler: libc::sighandler_t) -> TestResult {
     fixture::set(signal, handler)?;
     let before = fixture::snapshot(signal)?;
-    let outcome = start_run(waiting_child("child", "0"), WAIT);
+    let outcome = start_run(waiting_child("child", None, None), WAIT);
     read_pid(Path::new("child"))?;
     fixture::raise(signal)?;
     if signal == Signal::TERM {
@@ -319,7 +321,7 @@ fn assert_restored(before: [(libc::sighandler_t, libc::c_int, bool); 3]) -> Test
 
 fn concurrent() -> TestResult {
     fixture::set(Signal::TERM, libc::SIG_DFL)?;
-    let slow = start_run(waiting_child("slow", "1"), WAIT + WAIT);
+    let slow = start_run(slow_child(), WAIT + WAIT);
     let first = start_run(child_with_grandchild(), WAIT);
     let outcome = first.recv_timeout(WAIT + WAIT)??;
     assert_interrupted(&outcome);
@@ -330,7 +332,7 @@ fn concurrent() -> TestResult {
 
 fn already_pending() -> TestResult {
     fixture::set(Signal::TERM, libc::SIG_DFL)?;
-    let slow = start_run(waiting_child("slow", "1"), WAIT + WAIT);
+    let slow = start_run(slow_child(), WAIT + WAIT);
     // The slow worker and its child inherit the original mask. This thread
     // blocks SIGTERM before starting the next run, after the first stops.
     fixture::block_term()?;
@@ -343,18 +345,25 @@ fn already_pending() -> TestResult {
     finish_slow_run(slow)
 }
 
-/// Two runs are asked to stop as SIGTERM reaches the process: one that is
-/// live and one that has not started. The signal goes first in both.
+/// Two runs are asked to stop and SIGTERM reaches the process: one run is
+/// live, with its stop accepted before the signal, and one has not started.
+/// The signal goes first in both.
 fn stop_with_signal() -> TestResult {
     fixture::set(Signal::TERM, libc::SIG_DFL)?;
-    let slow = start_run(waiting_child("slow", "1"), WAIT + WAIT);
-    let (live, stop) = Run::new(child_with_grandchild(), DEADLINE).stoppable();
+    let slow = start_run(slow_child(), WAIT + WAIT);
+    let child = waiting_child("child", Some(["asked", "resume"]), Some("grandchild"));
+    let (live, stop) = Run::new(child, DEADLINE).grace(WAIT + WAIT).stoppable();
     let live = thread::spawn(move || live.run());
     fixture::block_term()?;
+    // The pid is written whole only once the child's handler is in place.
+    read_pid(Path::new("child"))?;
+    assert!(stop.stop(), "the live run takes the request");
+    // The child got the polite stop, so its run watches no longer and is in
+    // its grace until `resume`. Then the signal arrives, and the slow run's
+    // child shows that the process holds it.
+    wait_for_path(Path::new("asked"))?;
     wait_for_path(Path::new("stopping"))?;
-    // The process holds the signal now, and the live run may still be in its
-    // grace: whichever comes first there, it reports the signal.
-    let _in_time = stop.stop();
+    std::fs::write("resume", b"")?;
     let live = live.join().map_err(|_panic| "the live run panicked")??;
     let (late, stop) = Run::new(sh("printf spawned > unexpected-child", &[]), WAIT).stoppable();
     assert!(stop.stop());
@@ -399,49 +408,62 @@ fn start_run(command: Command, grace: Duration) -> mpsc::Receiver<Result<Outcome
     outcome
 }
 
-/// A child that can wait for release during normal execution or in its
-/// SIGTERM handler. In either mode it writes its pid only after setup.
-fn waiting_child(pid_file: &str, hold_on_term: &str) -> Command {
-    let mut command = Command::new("/usr/bin/perl");
-    command.args([
-        "-MPOSIX",
-        "-MTime::HiRes=time",
-        "-e",
+/// A child that holds on after `SIGTERM`: it writes `stopping`, then waits
+/// for `release`.
+fn slow_child() -> Command {
+    waiting_child("slow", Some(["stopping", "release"]), None)
+}
+
+/// A child that waits for a file, during normal execution for `release` or,
+/// with `on_term`, in its `SIGTERM` handler: it then writes the first name
+/// and waits for the second. It can leave a process in its group, whose pid
+/// it writes to `grandchild`. It writes its own pid only after setup.
+fn waiting_child(pid_file: &str, on_term: Option<[&str; 2]>, grandchild: Option<&str>) -> Command {
+    let mut command = holding_perl(
         r#"
-        sub wait_for_release {
+        use Time::HiRes qw(time);
+        sub record {
+            my ($name, $text) = @_;
+            open(my $file, ">", $name) or die $!;
+            print {$file} $text;
+            close($file) or die $!;
+        }
+        sub wait_for {
+            my ($name) = @_;
             my $until = time() + 15;
-            while (! -e "release") {
+            while (! -e $name) {
                 die "release timeout" if time() >= $until;
+                exit 1 unless held();
                 select(undef, undef, undef, 0.01);
             }
         }
-        if ($ARGV[1]) {
+        my ($pid_file, $grandchild, $mark, $release) = @ARGV;
+        if ($grandchild) {
+            my $pid = fork // die "fork: $!";
+            hold(20) unless $pid;
+            record($grandchild, "$pid\n");
+        }
+        if ($mark) {
             $SIG{TERM} = sub {
-                open(my $ready, ">", "stopping") or die $!;
-                close($ready) or die $!;
-                wait_for_release();
+                record($mark, "");
+                wait_for($release);
                 exit 0;
             };
         }
-        open(my $pid, ">", $ARGV[0]) or die $!;
-        print {$pid} "$$\n";
-        close($pid) or die $!;
-        POSIX::pause() while $ARGV[1];
-        wait_for_release();
+        record($pid_file, "$$\n");
+        hold(20) if $mark;
+        wait_for("release");
         "#,
-        pid_file,
-        hold_on_term,
-    ]);
+    );
+    command.args([pid_file, grandchild.unwrap_or_default()]);
+    command.args(on_term.iter().flatten());
     command
 }
 
 fn stopped_at_deadline() -> TestResult {
-    // POSIX::pause waits in the leader itself, so there is no subprocess
-    // whose lifetime could conceal a failed SIGCONT.
-    let mut command = Command::new("/usr/bin/perl");
-    command.args([
-        "-MPOSIX",
-        "-e",
+    // `hold` waits in the leader itself, so there is no subprocess whose
+    // lifetime could conceal a failed SIGCONT.
+    let command = holding_perl(
         r#"
         $SIG{TERM} = sub {
             open(my $f, ">", "term") or die $!;
@@ -453,9 +475,9 @@ fn stopped_at_deadline() -> TestResult {
         print {$f} "$$\n";
         close($f) or die $!;
         kill "STOP", $$ or die $!;
-        POSIX::pause() while 1;
+        hold(20);
         "#,
-    ]);
+    );
     let deadline = Duration::from_secs(2);
     let grace = Duration::from_secs(8);
     let (done, outcome) = mpsc::sync_channel(1);

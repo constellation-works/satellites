@@ -25,10 +25,9 @@ use cw_supervise::{Cap, Captured, End, Outcome, Run};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process_group};
 use std::os::unix::process::ExitStatusExt as _;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-use support::{Reaper, TestResult};
+use support::{Reaper, TestResult, gone_within};
 
 const SEED: u64 = 0x39106;
 
@@ -54,8 +53,9 @@ const UNUSED_GRACE: Duration = Duration::from_secs(600);
 /// 2 s for the output and the rest for a loaded host.
 const SLACK: Duration = Duration::from_secs(20);
 
-/// The child: `perl -e CHILD BEHAVIOR DIR`. It records its own id and that
-/// of any process it leaves, in files in `DIR`.
+/// The child: `perl -e CHILD BEHAVIOR DIR`. It records its own id in
+/// `DIR/leader`, and a process it lets escape records its own in
+/// `DIR/escaped`. Every process it may leave waits on the reaper.
 const CHILD: &str = r#"
     use POSIX ();
     my ($behavior, $dir) = @ARGV;
@@ -74,25 +74,31 @@ const CHILD: &str = r#"
     print STDERR "e" x $err;
     if ($behavior eq "exit_nonzero") { exit 3 }
     if ($behavior eq "kill_itself") { kill "TERM", $$; sleep 30 }
-    if ($behavior eq "ignore_term") { $SIG{TERM} = "IGNORE"; sleep 30 }
-    if ($behavior eq "exit_on_term") { $SIG{TERM} = sub { exit 0 }; sleep 30 }
+    if ($behavior eq "ignore_term") { $SIG{TERM} = "IGNORE"; hold(30) }
+    if ($behavior eq "exit_on_term") { $SIG{TERM} = sub { exit 0 }; hold(30) }
     if ($behavior eq "stop_then_continue") {
         my $leader = $$;
         my $member = fork // die "fork: $!";
         if (!$member) {
             close STDOUT;
             close STDERR;
-            # A fork does not carry the alarm over.
-            alarm 10;
-            while (1) { select undef, undef, undef, 0.05; kill "CONT", $leader }
+            # A fork does not carry the alarm over. The id is signalled only
+            # while it is still the parent's, so it is no other process's.
+            # The leader is continued once more at the end, so that it is not
+            # left stopped.
+            my $until = time + 10;
+            while (held() && time < $until && getppid == $leader) {
+                select undef, undef, undef, 0.05;
+                kill "CONT", $leader;
+            }
+            kill "CONT", $leader if getppid == $leader;
+            exit;
         }
-        record("member", $member);
         kill "STOP", $$;
     }
     if ($behavior eq "leave_member") {
         my $member = fork // die "fork: $!";
-        if (!$member) { alarm 10; sleep 10; exit }
-        record("member", $member);
+        if (!$member) { hold(10) }
     }
     if ($behavior =~ /^escape/) {
         pipe my $left, my $leaving or die "pipe: $!";
@@ -103,10 +109,12 @@ const CHILD: &str = r#"
             record("escaped", $$);
             alarm 8;
             if ($behavior eq "escape_writing") {
-                while (syswrite STDOUT, "o") { select undef, undef, undef, 0.05 }
+                while (syswrite STDOUT, "o") {
+                    exit unless held();
+                    select undef, undef, undef, 0.05;
+                }
             }
-            sleep 8;
-            exit;
+            hold(8);
         }
         close $leaving;
         <$left>;
@@ -115,7 +123,7 @@ const CHILD: &str = r#"
     if ($behavior eq "move_group") {
         setpgrp(0, getpgrp(getppid)) or die "setpgrp: $!";
         print "o" x 100000;
-        sleep 30;
+        hold(30);
     }
     if ($behavior eq "close_input") { close STDIN }
     exit 0;
@@ -236,15 +244,9 @@ impl Case {
 
     fn run(&self) -> TestResult {
         let dir = tempfile::tempdir()?;
-        let mut reaper = Reaper::default();
-        for name in ["leader", "member", "escaped"] {
-            reaper.pid_file(dir.path().join(name));
-        }
-        let mut command = Command::new("perl");
-        command
-            .args(["-e", CHILD, self.behavior])
-            .arg(dir.path())
-            .env_clear();
+        let reaper = Reaper::new(dir.path())?;
+        let mut command = reaper.perl(CHILD);
+        command.arg(self.behavior).arg(dir.path());
         let timed = self.hangs() && !self.overflows();
         let (deadline, grace) = if timed {
             (SHORT_DEADLINE, GRACE)
@@ -295,7 +297,7 @@ impl Case {
         let recorded = std::fs::read_to_string(dir.path().join("leader")).unwrap_or_default();
         if let Ok(leader) = recorded.parse() {
             let within = Duration::from_secs(5);
-            assert!(reaper.gone_within(leader, within), "the leader remains");
+            assert!(gone_within(leader, within), "the leader remains");
             assert!(group_gone_within(leader, within), "the group has a member");
         }
         Ok(())
