@@ -1,6 +1,7 @@
 """Render aggregate evidence only, with provenance and proposed design bars."""
 
 import platform
+from importlib.metadata import version
 
 from pins import CRED_DATA, EXCLUSIONS, PROJECTS, PROVIDER_CATEGORIES, PYTHON, RELEASES, TOKENIZER_SHA256
 from scan import BETTERLEAKS, KINGFISHER
@@ -29,6 +30,8 @@ def render(c1, c3, split, files, labels, compilers, coverage):
     categories = sorted(set().union(*(counts.keys() for counts in c1.values()))
                         - {"Overall", "Provider-token subset"}, key=str.casefold)
     cpu = platform.processor() or platform.machine()
+    # Report the tiktoken package that actually tokenized the values, not a copy of the pin.
+    tiktoken_version = version("tiktoken")
     lines = [
         "# cw-redact stage 0 benchmark", "",
         "Run `make redact-bench` from the satellites checkout. It writes this Markdown report and an aggregate JSON "
@@ -44,7 +47,7 @@ def render(c1, c3, split, files, labels, compilers, coverage):
         *(f"- {project} `{sha}`." for project, sha in PROJECTS.items()),
         *(f"- {name} `{release[1]}`, archive `{release[2]}`, SHA-256 `{release[3]}`."
           for name, release in RELEASES.items()),
-        f"- `tiktoken 0.12.0` and `cl100k_base` vocabulary SHA-256 `{TOKENIZER_SHA256}`. "
+        f"- `tiktoken {tiktoken_version}` and `cl100k_base` vocabulary SHA-256 `{TOKENIZER_SHA256}`. "
         "Python dependency versions and wheel hashes are in the harness requirements file.", "",
         "## Detection settings", "",
         "| Tool | Settings |", "| --- | --- |",
