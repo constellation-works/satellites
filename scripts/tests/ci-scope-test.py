@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 
@@ -3007,13 +3009,121 @@ def _write_executable(path, content):
     os.chmod(path, 0o700)
 
 
+MAKE_TIMEOUT_SECONDS = 30.0
+MAKE_GRACE_SECONDS = 0.5
+MAKE_REAP_TIMEOUT_SECONDS = 2.0
+
+
+def _signal_process_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _process_group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # STD-03 R12: a probe that cannot answer counts as survival.
+        return True
+
+
+def _terminate_and_reap_group(proc, pgid, grace):
+    """Terminate an unreaped child's process group (SIGTERM -> grace -> SIGKILL) and reap."""
+    if proc.returncode is None:
+        _signal_process_group(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            if not _process_group_alive(pgid):
+                break
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+        # STD-03 R12/R14: sweep the process group with SIGKILL while proc is still
+        # unreaped so pgid cannot have been recycled.
+        _signal_process_group(pgid, signal.SIGKILL)
+
+    partial_out = ""
+    partial_err = ""
+    try:
+        partial_out, partial_err = proc.communicate(timeout=MAKE_REAP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=MAKE_REAP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+    return partial_out, partial_err
+
+
+def _run_bounded_command(
+    cmd,
+    *,
+    cwd,
+    env,
+    timeout=MAKE_TIMEOUT_SECONDS,
+    grace=MAKE_GRACE_SECONDS,
+):
+    """Run a command in its own process group with bounded wait and group cleanup (STD-03 R11-R14, R22)."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        start_new_session=True,
+        close_fds=True,
+    )
+    pgid = proc.pid
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        partial_out, partial_err = _terminate_and_reap_group(proc, pgid, grace)
+        raise subprocess.TimeoutExpired(
+            cmd,
+            timeout,
+            output=partial_out or exc.output,
+            stderr=partial_err or exc.stderr,
+        ) from None
+    except BaseException:
+        _terminate_and_reap_group(proc, pgid, grace)
+        raise
+    finally:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
 class MissingToolGuidanceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
         cls.ci_pins = extract_ci_tool_pins(cls.workflow)
 
-    def _run_make_missing_tool(self, target, *, ci):
+    def _run_make_missing_tool(
+        self,
+        target,
+        *,
+        ci,
+        timeout=MAKE_TIMEOUT_SECONDS,
+        grace=MAKE_GRACE_SECONDS,
+        cargo_stub_script=None,
+        extra_env=None,
+    ):
         make_path = shutil.which("make")
         if make_path is None:
             self.fail("make executable not found on PATH")
@@ -3069,17 +3179,18 @@ class MissingToolGuidanceTest(unittest.TestCase):
 
         log_path = root / "cargo-stub.log"
         cargo_stub = bin_dir / "cargo"
+        default_stub = (
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$*" >> "$STUB_LOG"\n'
+            'case "$1" in\n'
+            "  deny|nextest) exit 1 ;;\n"
+            "  test) exit 0 ;;\n"
+            '  *) printf "unexpected cargo stub call: %s\\n" "$*" >&2; exit 99 ;;\n'
+            "esac\n"
+        )
         _write_executable(
             cargo_stub,
-            (
-                "#!/bin/sh\n"
-                'printf "%s\\n" "$*" >> "$STUB_LOG"\n'
-                'case "$1" in\n'
-                "  deny|nextest) exit 1 ;;\n"
-                "  test) exit 0 ;;\n"
-                '  *) printf "unexpected cargo stub call: %s\\n" "$*" >&2; exit 99 ;;\n'
-                "esac\n"
-            ),
+            cargo_stub_script if cargo_stub_script is not None else default_stub,
         )
 
         path_dirs = []
@@ -3108,13 +3219,14 @@ class MissingToolGuidanceTest(unittest.TestCase):
             "STUB_LOG": str(log_path),
             "CI": "true" if ci else "",
         }
-        proc = subprocess.run(
+        if extra_env:
+            env.update(extra_env)
+        proc = _run_bounded_command(
             [make_path, "-f", str(MAKEFILE_PATH), f"CARGO={cargo_stub}", target],
             cwd=ws_dir,
             env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
+            timeout=timeout,
+            grace=grace,
         )
         calls = (
             log_path.read_text(encoding="utf-8").splitlines()
@@ -3122,6 +3234,61 @@ class MissingToolGuidanceTest(unittest.TestCase):
             else []
         )
         return proc, calls
+
+    def test_missing_tool_make_timeout_terminates_process_group_and_reaps_child(self):
+        pid_tmp = tempfile.TemporaryDirectory(prefix="satellites-timeout-pids-")
+        self.addCleanup(pid_tmp.cleanup)
+        pid_dir = Path(pid_tmp.name)
+        os.chmod(pid_dir, 0o700)
+        child_pid_file = pid_dir / "child.pid"
+        grandchild_pid_file = pid_dir / "grandchild.pid"
+
+        stalling_stub = (
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$$" > "$CHILD_PID_FILE"\n'
+            "python3 -I -c "
+            "\"import os, pathlib, signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "pathlib.Path(os.environ['GRANDCHILD_PID_FILE']).write_text("
+            "str(os.getpid()) + '\\n', encoding='utf-8'); "
+            "time.sleep(30)\" &\n"
+            "wait\n"
+        )
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self._run_make_missing_tool(
+                "deny",
+                ci=False,
+                timeout=1.5,
+                grace=0.2,
+                cargo_stub_script=stalling_stub,
+                extra_env={
+                    "CHILD_PID_FILE": str(child_pid_file),
+                    "GRANDCHILD_PID_FILE": str(grandchild_pid_file),
+                },
+            )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 10.0, f"timeout cleanup took too long: {elapsed:.2f}s")
+        self.assertTrue(child_pid_file.exists(), "stalling cargo stub did not start before timeout")
+        self.assertTrue(
+            grandchild_pid_file.exists(),
+            "SIGTERM-ignoring grandchild did not register before timeout",
+        )
+        for label, pid_file in (
+            ("cargo stub child", child_pid_file),
+            ("SIGTERM-ignoring grandchild", grandchild_pid_file),
+        ):
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 1.0
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.02)
+            self.assertFalse(alive, f"{label} (pid {pid}) survived make timeout cleanup")
 
     def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
         proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
