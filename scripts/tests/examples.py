@@ -8,6 +8,7 @@ fails the check, so a new one is either run or left out with a reason.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -55,6 +56,27 @@ RUN = {
     ("cw-testkit", "isolated_child"): ([], "", "greeting=hello"),
 }
 
+# More runs of examples named above, each with variables set:
+# (crate, example, variables, text its output holds)
+WITH_VARIABLES = (
+    # Two below the largest tally: adding 2 reaches it, adding 3 is refused.
+    (
+        "cw-app",
+        "command_pair",
+        {"TALLY_START": str(2**64 - 3)},
+        f"""\
+tally: {2**64 - 1}
+error[tally_zero]: cannot add zero
+error[tally_overflow]: adding 3 to {2**64 - 1} passes the largest tally
+tally: {2**64 - 1}
+audited commands:
+  tally add Success target=Some("tally") code=None
+  tally add Failure target=None code=Some("tally_zero")
+  tally add Failure target=None code=Some("tally_overflow")
+""",
+    ),
+)
+
 # These start a sandbox, which a host can forbid. cw-sandbox's own tests cover
 # the same calls and say when the host cannot confine a child.
 LEFT_OUT = {
@@ -62,8 +84,10 @@ LEFT_OUT = {
 }
 
 
-def failure(program, arguments, stdin, expected, umask):
+def failure(program, arguments, stdin, expected, umask, variables):
     """Run one example; return what went wrong, or None."""
+    # Only a run that names TALLY_START gets one, whatever the caller has set.
+    environment = {k: v for k, v in os.environ.items() if k != "TALLY_START"}
     try:
         done = subprocess.run(
             [program, *arguments],
@@ -72,6 +96,7 @@ def failure(program, arguments, stdin, expected, umask):
             text=True,
             timeout=DEADLINE,
             umask=umask,
+            env=environment | variables,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -109,9 +134,17 @@ def main():
         if names.count(name) > 1
     ]
     if not problems:
-        for (crate, name), (arguments, stdin, expected) in RUN.items():
+        runs = [(key, *run, {}) for key, run in RUN.items()]
+        runs += [
+            ((crate, name), [], "", expected, variables)
+            for crate, name, variables, expected in WITH_VARIABLES
+            if (crate, name) in RUN
+        ]
+        for (crate, name), arguments, stdin, expected, variables in runs:
             for umask in UMASKS:
-                wrong = failure(built / name, arguments, stdin, expected, umask)
+                wrong = failure(
+                    built / name, arguments, stdin, expected, umask, variables
+                )
                 if wrong:
                     problems.append(f"{crate}: {name} under umask {umask:03o}: {wrong}")
     if problems:
