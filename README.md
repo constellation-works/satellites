@@ -12,14 +12,14 @@ its own: no dependency on Orbit, its own docs and examples, and semver from its 
 
 ## Installation
 
-Add the crate you need to your Rust project. For example, to use the file and locking helpers, run `cargo add cw-fs@0.1.1`.
+Add the crate you need to your Rust project. For example, to use the file and locking helpers, run `cargo add cw-fs@0.1.2`.
 
 ## Crates
 
 | Crate | What it does | Release |
 |---|---|---|
 | [cw-base](crates/cw-base) | One error type that keeps a unit's typed error whole, with its kind and code; a clock a test can pin; RFC 3339 timestamps | [0.1.1](https://crates.io/crates/cw-base/0.1.1) |
-| [cw-fs](crates/cw-fs) | Durable, owner-only file access and one advisory lock with a deadline | [0.1.1](https://crates.io/crates/cw-fs/0.1.1) |
+| [cw-fs](crates/cw-fs) | Durable, owner-only file access and one advisory lock with a deadline | [0.1.2](https://crates.io/crates/cw-fs/0.1.2) |
 | [cw-testkit](crates/cw-testkit) | Test isolation for command-line tools: private temp roots, a child command with a cleared environment, and a golden-file harness | [0.1.1](https://crates.io/crates/cw-testkit/0.1.1) |
 | [cw-supervise](crates/cw-supervise) | Run a child process in its own group with a required deadline, polite and forced stop attempts, a final sweep attempt if a child is spawned, and capped output | [0.1.2](https://crates.io/crates/cw-supervise/0.1.2) |
 | [cw-git](crates/cw-git) | Bounded Git calls for one repository, with sealed and operator profiles and typed object reads | [0.2.0](https://crates.io/crates/cw-git/0.2.0) |
