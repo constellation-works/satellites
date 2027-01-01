@@ -18,6 +18,7 @@ no record and no file name.
 | `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
+| `rename_new(from, to)` | Rename a directory to a name that must be free, then sync its parent; never replaces anything |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
 
@@ -38,7 +39,7 @@ judge only what this table names, on Unix by owner and mode:
 | `read_consistent` | The live directory and its parent |
 | `stage_copy`, `StagedDir::publish` | The live directory, its parent and every entry in the tree, for `publish` the staged one |
 | `write_atomic`, `create_new` | Neither the directory nor an existing file: the first replaces a file or link of that name, the second refuses any |
-| `create_private_dir` | Nothing that exists |
+| `create_private_dir`, `rename_new` | Nothing that exists |
 | `dir::create_private_dir_no_follow` | Every component must be a real directory. Existing directories retain their owner and mode |
 | `dir::private_root` | The directory, and every directory above it for being stable |
 
@@ -146,6 +147,28 @@ read. It retries even when the read returned an error. Hold the writer lock acro
 entire stage-and-publish operation, and publish every change to the live tree through this
 helper so the reader can use directory identity as the generation.
 
+## Renaming to a free name
+
+`rename_new(from, to)` puts a prepared directory in place without the risk of replacing
+what is there. `std::fs::rename` replaces an empty directory, and checking first leaves a
+moment in which the name can be taken. Here the check and the rename are one system call.
+Both names must be on one filesystem. It judges no owner or mode, of the directory or of
+those above either name, and it follows links above them.
+
+| `RenameError` | What it means | Renamed |
+|---|---|---|
+| `Occupied` | Something is at the new name: a file, a directory, even an empty one, or a link, even a dangling one | No |
+| `Unsupported` | This filesystem or platform has no such rename. There is no fallback | No |
+| `NotRenamed` | Any other failure | No |
+| `Unsynced` | The parent directory could not be synced, so a crash can still undo the rename | Yes |
+
+- It does not sync what is inside the directory. Do that first when it has to survive a
+  crash.
+- On Linux a filesystem answers `EINVAL` both when it has no such rename and when it cannot
+  store the name. Both are `Unsupported`, with the system's error as the source.
+- On macOS a new name that already means the directory itself is not refused. The same path
+  stays as it is, and on a volume that ignores case a new spelling takes effect.
+
 ## The lock
 
 An OS advisory lock (`std::fs::File::try_lock`: `flock` on Unix, `LockFileEx` on Windows)
@@ -199,6 +222,7 @@ compile-checked only, and has these limits:
 | Symbolic link at the path | Refused | Refused |
 | Owner, mode and hard-link checks | Run | Skipped |
 | Directory flush after a rename | Run (`EINVAL`/`ENOTSUP` tolerated) | No-op |
+| `rename_new` | Runs where the filesystem supports it | Always `Unsupported` |
 | Holder named in a lock timeout | When the recorded process is alive | Never, this process included (the record cannot be read through the holder's lock) |
 | Same thread re-acquiring a lock | Refused for any path spelling | Refused only for the same spelling |
 

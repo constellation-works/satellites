@@ -8,7 +8,8 @@
 //!
 //! - [`file`](mod@file): [`write_atomic`], [`create_new`], [`append`],
 //!   [`read`] and [`read_tail`] with a [`Cap`], [`remove`].
-//! - [`dir`]: [`list`], [`create_private_dir`], [`stage_copy`] and [`read_consistent`].
+//! - [`dir`]: [`list`], [`create_private_dir`], [`stage_copy`], [`read_consistent`] and
+//!   [`rename_new`], which never replaces anything.
 //!   On Unix, `dir::create_private_dir_no_follow` also refuses links and
 //!   restores owner permissions on each new directory.
 //! - [`inspect`]: [`inspect_file`], [`inspect_dir`], which refuse state that
@@ -35,6 +36,7 @@
 //! - a symbolic link is still refused, but the owner, mode and hard-link
 //!   checks are skipped;
 //! - the directory flush after a rename is a no-op;
+//! - [`rename_new`] renames nothing and returns [`RenameError::Unsupported`];
 //! - a lock timeout names no holder, this process included;
 //! - re-entry is caught only for the same spelling of the lock's path.
 
@@ -45,7 +47,10 @@ pub mod inspect;
 pub mod lock;
 mod sync;
 
-pub use dir::{PublishError, StagedDir, create_private_dir, list, read_consistent, stage_copy};
+pub use dir::{
+    PublishError, RenameError, StagedDir, create_private_dir, list, read_consistent, rename_new,
+    stage_copy,
+};
 pub use error::{EntryKind, Error, Result};
 pub use file::{Cap, append, create_new, read, read_tail, remove, write_atomic};
 pub use inspect::{inspect_dir, inspect_file};
