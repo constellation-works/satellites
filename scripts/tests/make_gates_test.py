@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -97,6 +98,19 @@ def _signal_group(proc, sig):
         proc.kill()
 
 
+def _group_alive(proc):
+    """Probe the unreaped child's group; only ESRCH proves it gone (STD-03 R12)."""
+    if proc.returncode is not None:
+        return False
+    if os.name != "posix":
+        return not _leader_exited(proc)
+    try:
+        os.killpg(proc.pid, 0)
+    except OSError as err:
+        return err.errno != errno.ESRCH
+    return True
+
+
 def _stop_process_group(proc, *, grace=TERMINATE_GRACE_SECONDS, sweep_only=False):
     """Sweep a child's process group before reaping it (STD-03 R12-R14)."""
     if proc.returncode is not None:
@@ -104,7 +118,9 @@ def _stop_process_group(proc, *, grace=TERMINATE_GRACE_SECONDS, sweep_only=False
     if not sweep_only and not _leader_exited(proc):
         _signal_group(proc, signal.SIGTERM)
         deadline = time.monotonic() + grace
-        while not _leader_exited(proc):
+        # Members may outlive the leader. Its unreaped zombie can still answer
+        # the probe, in which case the whole grace period elapses.
+        while _group_alive(proc):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -533,6 +549,44 @@ if args and args[0] == "test":
                 timeout=0.2,
             )
         self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_stop_gives_group_members_grace_after_leader_exits(self):
+        grace = 1.0
+        # (member cleanup time, expected escalation time)
+        for member_done, escalated in ((0.5, 0.5), (float("inf"), grace)):
+            with self.subTest(member_done=member_done):
+                now = 0.0
+                leader_exited = False
+                events = []
+                proc = mock.Mock(pid=4242, returncode=None)
+                proc.wait.side_effect = lambda timeout: events.append(("reap", now))
+
+                def killpg(pgid, sig):
+                    nonlocal leader_exited
+                    self.assertEqual(pgid, proc.pid)
+                    if sig == 0:
+                        if now >= member_done:
+                            raise ProcessLookupError(errno.ESRCH, "group gone")
+                        return
+                    # The leader exits as soon as it gets the polite signal.
+                    leader_exited = True
+                    events.append((sig, now))
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                with mock.patch.object(os, "killpg", killpg), \
+                        mock.patch.object(time, "sleep", sleep), \
+                        mock.patch.object(time, "monotonic", lambda: now), \
+                        mock.patch.dict(globals(), _leader_exited=lambda _: leader_exited):
+                    _stop_process_group(proc, grace=grace)
+
+                self.assertEqual(
+                    [name for name, _ in events], [signal.SIGTERM, signal.SIGKILL, "reap"]
+                )
+                for _, at in events[1:]:
+                    self.assertAlmostEqual(at, escalated, delta=POLL_INTERVAL_SECONDS)
 
     def test_help(self):
         help_text = self.run_make("help").stdout
