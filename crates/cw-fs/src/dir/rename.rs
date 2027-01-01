@@ -57,9 +57,10 @@ pub enum RenameError {
 /// all is tolerated. What is inside `from` is not flushed: do that first when
 /// it has to survive a crash.
 ///
-/// Neither directory is judged, so one open to other users works. Links above
-/// either name are followed. A link at `from` is itself renamed, and so is a
-/// file.
+/// No owner or mode is judged, of `from` or of any directory above either
+/// name, so a directory that others can read or write works. A link above
+/// either name is followed without a check: a caller that must refuse one
+/// checks first. A link at `from` is itself renamed, and so is a file.
 ///
 /// On macOS a `to` that already names `from` itself is not refused: the same
 /// path is left as it is, and on a volume that ignores case a new spelling

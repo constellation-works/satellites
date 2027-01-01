@@ -152,7 +152,8 @@ helper so the reader can use directory identity as the generation.
 `rename_new(from, to)` puts a prepared directory in place without the risk of replacing
 what is there. `std::fs::rename` replaces an empty directory, and checking first leaves a
 moment in which the name can be taken. Here the check and the rename are one system call.
-Use it in any directory, also one open to other users, with both names on one filesystem.
+Both names must be on one filesystem. It judges no owner or mode, of the directory or of
+those above either name, and it follows links above them.
 
 | `RenameError` | What it means | Renamed |
 |---|---|---|

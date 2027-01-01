@@ -6,8 +6,6 @@ use std::path::Path;
 use super::{RenameError, rename_with};
 use crate::error::Error;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn answers(
     errno: rustix::io::Errno,
@@ -19,7 +17,8 @@ fn answers(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn a_filesystem_without_the_rename_is_told_apart_from_a_wrong_request() -> TestResult {
+fn a_filesystem_without_the_rename_is_told_apart_from_a_wrong_request()
+-> Result<(), Box<dyn std::error::Error>> {
     use rustix::io::Errno;
     let root = tempfile::tempdir()?;
     let from = root.path().join("from");
