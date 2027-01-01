@@ -125,6 +125,11 @@ def main():
         f"{crate}: no example {name}"
         for crate, name in sorted((RUN.keys() | LEFT_OUT) - found)
     ]
+    problems += [
+        f"{crate}: WITH_VARIABLES example {name} is not in RUN"
+        for crate, name, _variables, _expected in WITH_VARIABLES
+        if (crate, name) not in RUN
+    ]
     # Cargo builds every example into one directory, so the second of two with
     # the same name replaces the first.
     names = [name for _, name in found]
@@ -138,7 +143,6 @@ def main():
         runs += [
             ((crate, name), [], "", expected, variables)
             for crate, name, variables, expected in WITH_VARIABLES
-            if (crate, name) in RUN
         ]
         for (crate, name), arguments, stdin, expected, variables in runs:
             for umask in UMASKS:
@@ -149,7 +153,7 @@ def main():
                     problems.append(f"{crate}: {name} under umask {umask:03o}: {wrong}")
     if problems:
         sys.exit("\n".join(problems))
-    print(f"examples: {len(RUN)} ran under {len(UMASKS)} umasks")
+    print(f"examples: {len(runs)} ran under {len(UMASKS)} umasks")
 
 
 if __name__ == "__main__":
