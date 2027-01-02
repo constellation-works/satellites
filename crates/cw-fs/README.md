@@ -233,7 +233,14 @@ process of this user, so a zombie, or another such process that reused the pid, 
 
 ## Example
 
+The example requests `0700` for its temporary directory and nested `store`, subject to the umask.
+It needs owner write and search permissions on the temporary directory to create `store`; removing
+either can make nested creation fail. The store needs owner read, write, and search permissions for
+the later file operations. For example, `0777` leaves the temporary directory at `0000`. Run it
+with a umask that preserves all owner permissions, such as:
+
 ```sh
+umask 0022
 cargo run -p cw-fs --example private_store
 ```
 
@@ -242,6 +249,9 @@ In a project of your own, add what it uses and copy the file to `examples/`:
 ```sh
 cargo add cw-fs tempfile
 ```
+
+Choose a umask that preserves owner write and search permissions on the temporary directory and
+all owner permissions on the nested store.
 
 ## License
 

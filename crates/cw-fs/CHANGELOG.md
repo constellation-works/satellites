@@ -20,7 +20,11 @@
 ### Documentation
 
 - The docs say that the umask can remove owner permissions from what this crate creates.
-- The example works under any umask, and the README says what it needs in a project of your own.
+- The example requests `0700` for its temporary root and nested store, subject to the umask. The
+  root needs owner write and search permissions to create the store; the store needs owner
+  permissions for the later file operations. A umask that removes owner write or search can
+  prevent nested creation (for example, `0777` leaves the root at `0000`). The README states this
+  requirement for running or copying the example.
 
 ## 0.1.1
 
