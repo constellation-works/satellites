@@ -153,25 +153,33 @@ def _stop_process_group(proc, *, grace=TERMINATE_GRACE_SECONDS, sweep_only=False
     """Sweep a child's process group before reaping it (STD-03 R12-R14)."""
     if proc.returncode is not None:
         return
-    if not sweep_only and not _leader_exited(proc):
-        _signal_group(proc, signal.SIGTERM)
-        deadline = time.monotonic() + grace
-        # Members may outlive the leader. Its unreaped zombie can still answer
-        # the probe, in which case the whole grace period elapses.
-        while _group_alive(proc):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
-    if os.name == "posix":
-        _signal_group(proc, signal.SIGKILL)
-    elif not _leader_exited(proc):
-        proc.kill()
+    signal_refused = False
     try:
-        proc.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        _signal_group(proc, signal.SIGKILL)
-        proc.wait(timeout=grace)
+        if not sweep_only and not _leader_exited(proc):
+            try:
+                _signal_group(proc, signal.SIGTERM)
+            except PermissionError:
+                signal_refused = True
+                raise
+            deadline = time.monotonic() + grace
+            # Members may outlive the leader. Its unreaped zombie can still answer
+            # the probe, in which case the whole grace period elapses.
+            while _group_alive(proc):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
+    finally:
+        if not signal_refused and proc.returncode is None:
+            if os.name == "posix":
+                _signal_group(proc, signal.SIGKILL)
+            elif not _leader_exited(proc):
+                proc.kill()
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                _signal_group(proc, signal.SIGKILL)
+                proc.wait(timeout=grace)
 
 
 def _drain_chunk(sel, stream, buf, max_bytes):
@@ -829,6 +837,222 @@ if args and args[0] == "test":
                         ("close", "selector"),
                     ],
                 )
+
+    def test_run_bounded_command_finishes_cleanup_when_grace_is_interrupted(self):
+        leader = 4242
+        timeout = 0.1
+        now = 0.0
+        leader_exited = False
+        group_gone = False
+        term_sent = False
+        interrupted = False
+        interrupt = KeyboardInterrupt("grace wait interrupted")
+        events = []
+        real_sel = selectors.DefaultSelector()
+        self.addCleanup(real_sel.close)
+
+        class RecordingPipe:
+            def __init__(self, name, fd):
+                self._name = name
+                self._raw = os.fdopen(fd, "rb", buffering=0)
+
+            @property
+            def closed(self):
+                return self._raw.closed
+
+            def fileno(self):
+                return self._raw.fileno()
+
+            def close(self):
+                events.append(("close", self._name))
+                self._raw.close()
+
+        class RecordingSelector:
+            def register(self, fileobj, events_mask, data=None):
+                return real_sel.register(fileobj, events_mask, data)
+
+            def unregister(self, fileobj):
+                return real_sel.unregister(fileobj)
+
+            def get_map(self):
+                return real_sel.get_map()
+
+            def select(self, timeout=None):
+                return real_sel.select(timeout)
+
+            def close(self):
+                events.append(("close", "selector"))
+                real_sel.close()
+
+        stdout_r, stdout_w = os.pipe()
+        stderr_r, stderr_w = os.pipe()
+        os.close(stdout_w)
+        os.close(stderr_w)
+        stdout = RecordingPipe("stdout", stdout_r)
+        stderr = RecordingPipe("stderr", stderr_r)
+        self.addCleanup(stdout._raw.close)
+        self.addCleanup(stderr._raw.close)
+        selector = RecordingSelector()
+
+        proc = mock.Mock(
+            pid=leader,
+            args=["make", "target"],
+            returncode=None,
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+        def wait(timeout):
+            events.append(("reap", timeout))
+            proc.returncode = -signal.SIGKILL
+            return proc.returncode
+
+        proc.wait.side_effect = wait
+
+        def killpg(pgid, sig):
+            nonlocal group_gone, leader_exited, term_sent
+            self.assertEqual(pgid, leader)
+            if sig == 0:
+                if group_gone:
+                    raise ProcessLookupError(errno.ESRCH, "group gone")
+                return
+            events.append(("signal", sig))
+            if sig == signal.SIGTERM:
+                term_sent = True
+            elif sig == signal.SIGKILL:
+                leader_exited = True
+                group_gone = True
+
+        def sleep(seconds):
+            nonlocal interrupted, now
+            if term_sent and not interrupted:
+                interrupted = True
+                events.append(("interrupt",))
+                raise interrupt
+            now += seconds
+
+        with mock.patch.object(subprocess, "Popen", return_value=proc) as popen, \
+                mock.patch.object(os, "name", "posix"), \
+                mock.patch.object(os, "killpg", killpg), \
+                mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(time, "sleep", sleep), \
+                mock.patch.object(time, "monotonic", lambda: now), \
+                mock.patch.object(selectors, "DefaultSelector", return_value=selector), \
+                mock.patch.dict(globals(), _leader_exited=lambda _: leader_exited):
+            with self.assertRaises(KeyboardInterrupt) as ctx:
+                _run_bounded_command(["make", "target"], cwd=self.root, env=self.env, timeout=timeout)
+
+        popen.assert_called_once()
+        self.assertIs(ctx.exception, interrupt)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        self.assertTrue(stdout.closed)
+        self.assertTrue(stderr.closed)
+        self.assertEqual(
+            events,
+            [
+                ("signal", signal.SIGTERM),
+                ("interrupt",),
+                ("signal", signal.SIGKILL),
+                ("reap", TERMINATE_GRACE_SECONDS),
+                ("close", "stdout"),
+                ("close", "stderr"),
+                ("close", "selector"),
+            ],
+        )
+
+    def test_wait_process_preserves_refused_terminate_and_reaps_if_exited(self):
+        leader = 4242
+        grace = 0.5
+        for case, leader_after_refusal in (("still live", False), ("exited", True)):
+            with self.subTest(case):
+                events = []
+                real_sel = selectors.DefaultSelector()
+                self.addCleanup(real_sel.close)
+
+                class RecordingPipe:
+                    def __init__(self, name, fd):
+                        self._name = name
+                        self._raw = os.fdopen(fd, "rb", buffering=0)
+
+                    @property
+                    def closed(self):
+                        return self._raw.closed
+
+                    def fileno(self):
+                        return self._raw.fileno()
+
+                    def close(self):
+                        events.append(("close", self._name))
+                        self._raw.close()
+
+                class RecordingSelector:
+                    def register(self, fileobj, events_mask, data=None):
+                        return real_sel.register(fileobj, events_mask, data)
+
+                    def unregister(self, fileobj):
+                        return real_sel.unregister(fileobj)
+
+                    def get_map(self):
+                        return real_sel.get_map()
+
+                    def select(self, timeout=None):
+                        raise RuntimeError("loop failure")
+
+                    def close(self):
+                        events.append(("close", "selector"))
+                        real_sel.close()
+
+                stdout_r, stdout_w = os.pipe()
+                stderr_r, stderr_w = os.pipe()
+                os.close(stdout_w)
+                os.close(stderr_w)
+                stdout = RecordingPipe("stdout", stdout_r)
+                stderr = RecordingPipe("stderr", stderr_r)
+                self.addCleanup(stdout._raw.close)
+                self.addCleanup(stderr._raw.close)
+                selector = RecordingSelector()
+
+                proc = mock.Mock(
+                    pid=leader,
+                    args=["make", "target"],
+                    returncode=None,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+
+                def wait(timeout):
+                    events.append(("reap", timeout))
+                    proc.returncode = 0
+                    return 0
+
+                proc.wait.side_effect = wait
+
+                def killpg(pgid, sig):
+                    self.assertEqual(pgid, leader)
+                    events.append(("signal", sig))
+                    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+                leader_checks = iter((False, False, leader_after_refusal))
+
+                with mock.patch.object(os, "name", "posix"), \
+                        mock.patch.object(os, "killpg", killpg), \
+                        mock.patch.object(sys, "platform", "linux"), \
+                        mock.patch.object(selectors, "DefaultSelector", return_value=selector), \
+                        mock.patch.dict(globals(), _leader_exited=lambda _: next(leader_checks, leader_after_refusal)):
+                    with self.assertRaises(PermissionError):
+                        _wait_process(proc, timeout=5.0, grace=grace)
+
+                self.assertTrue(stdout.closed)
+                self.assertTrue(stderr.closed)
+                expected = [("signal", signal.SIGTERM)]
+                if leader_after_refusal:
+                    expected.append(("reap", grace))
+                expected.extend([
+                    ("close", "stdout"),
+                    ("close", "stderr"),
+                    ("close", "selector"),
+                ])
+                self.assertEqual(events, expected)
 
     @_requires_waitid
     def test_help(self):
