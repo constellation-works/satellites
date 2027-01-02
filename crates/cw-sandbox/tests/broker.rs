@@ -1791,6 +1791,7 @@ fn test_ancestor_reply_arrives_while_a_forked_child_waits_to_exec() {
         child_execd: Arc<AtomicBool>,
         held: Arc<Mutex<Option<HoldChild>>>,
         closed: Mutex<Vec<Closed>>,
+        refusals: Mutex<Vec<Refusal>>,
     }
 
     impl Handler for ForkingHandler {
@@ -1845,7 +1846,8 @@ fn test_ancestor_reply_arrives_while_a_forked_child_waits_to_exec() {
         }
 
         fn refusal(&self, refusal: Refusal) -> Vec<u8> {
-            panic!("unexpected refusal: {refusal:?}")
+            self.refusals.lock().expect("refusals").push(refusal);
+            b"unexpected refusal".to_vec()
         }
 
         fn closed(&self, closed: Closed) {
@@ -1861,6 +1863,7 @@ fn test_ancestor_reply_arrives_while_a_forked_child_waits_to_exec() {
         child_execd: Arc::clone(&child_execd),
         held: Arc::clone(&held),
         closed: Mutex::new(Vec::new()),
+        refusals: Mutex::new(Vec::new()),
     });
     let server = Server::bind(
         socket,
@@ -1880,6 +1883,10 @@ fn test_ancestor_reply_arrives_while_a_forked_child_waits_to_exec() {
         .deadline(Instant::now() + Duration::from_secs(5));
     let response = exchange(server.socket(), b"fork", timing).expect("fork exchange");
     assert_eq!(response.body, b"echo:fork");
+    assert!(
+        server.wait_idle(Duration::from_secs(5)),
+        "timed out waiting for the fork worker to return its admitted place"
+    );
     let mut child = held
         .lock()
         .expect("held")
@@ -1905,11 +1912,16 @@ fn test_ancestor_reply_arrives_while_a_forked_child_waits_to_exec() {
     while *handler.closed.lock().expect("closed") != expected_closed {
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for HandlerPanicked: {:?}",
-            *handler.closed.lock().expect("closed")
+            "timed out waiting for HandlerPanicked: closed {:?}, refusals {:?}",
+            *handler.closed.lock().expect("closed"),
+            *handler.refusals.lock().expect("refusals")
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(
+        handler.refusals.lock().expect("refusals").is_empty(),
+        "unexpected refusal while waiting for HandlerPanicked"
+    );
     let mut child = held
         .lock()
         .expect("held")
