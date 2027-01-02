@@ -208,14 +208,15 @@ def _wait_process(
     max_bytes=MAX_OUTPUT_BYTES,
 ):
     """Wait for a spawned process group with bounded output and pre-reap sweep (STD-03 R11-R15, R22)."""
-    sel = selectors.DefaultSelector()
-    stdout_buf = bytearray()
-    stderr_buf = bytearray()
-    streams = {}
+    sel = None
     stop_reason = None
-    overflow_stream = None
     stop_attempted = False
     try:
+        sel = selectors.DefaultSelector()
+        stdout_buf = bytearray()
+        stderr_buf = bytearray()
+        streams = {}
+        overflow_stream = None
         for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
             if stream is not None and not stream.closed:
                 os.set_blocking(stream.fileno(), False)
@@ -291,7 +292,8 @@ def _wait_process(
             try:
                 _close_pipes(proc)
             finally:
-                sel.close()
+                if sel is not None:
+                    sel.close()
 
 
 def _run_bounded_command(cmd, *, cwd, env, timeout=MAKE_TIMEOUT_SECONDS):
@@ -719,6 +721,35 @@ if args and args[0] == "test":
                             _stop_process_group(proc, sweep_only=True)
                         proc.wait.assert_not_called()
                     killpg.assert_called_once_with(leader, signal.SIGKILL)
+
+    def test_run_bounded_command_cleans_up_after_selector_setup_failure(self):
+        setup_error = OSError("injected selector setup failure")
+        spawned = []
+        real_popen = subprocess.Popen
+        signal_group = mock.Mock(wraps=_signal_group)
+
+        def spawn(*args, **kwargs):
+            proc = real_popen(*args, **kwargs)
+            spawned.append(proc)
+            self.addCleanup(self._cleanup_process, proc)
+            return proc
+
+        with mock.patch.object(subprocess, "Popen", side_effect=spawn), \
+                mock.patch.object(selectors, "DefaultSelector", side_effect=setup_error), \
+                mock.patch.dict(globals(), _signal_group=signal_group):
+            with self.assertRaises(OSError) as caught:
+                _run_bounded_command(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    cwd=self.root,
+                    env=self.env,
+                )
+
+        self.assertIs(caught.exception, setup_error)
+        self.assertEqual(len(spawned), 1)
+        signal_group.assert_any_call(spawned[0], signal.SIGKILL)
+        self.assertIsNotNone(spawned[0].returncode)
+        self.assertTrue(spawned[0].stdout.closed)
+        self.assertTrue(spawned[0].stderr.closed)
 
     def test_wait_process_reaps_and_closes_after_refused_group_sweep(self):
         leader, other = 4242, 4243
