@@ -1,6 +1,6 @@
 """Build and test a program that uses these crates against this checkout.
 
-Usage: downstream.py [--target-dir <dir>] <checkout> [<command> ...]
+Usage: downstream.py [--target-dir <dir>] [--scratch-dir <dir>] <checkout> [<command> ...]
 
 Shows before a release what a change here breaks in a program that uses the
 crates. The program's last commit is cloned into a temporary directory, its
@@ -8,6 +8,10 @@ pins on the crates are moved to the versions in this checkout, and <command>
 runs there (default: `cargo test --workspace --all-targets`) after Cargo
 resolves the intended local crates. The checkout is only read, and the
 test uses the committed files.
+
+--scratch-dir makes that temporary directory inside an existing <dir> instead
+of the system temporary directory. <command> keeps the caller's environment,
+TMPDIR included.
 
 Exits with the command's status, or 2 when the program could not be prepared.
 """
@@ -470,11 +474,27 @@ def prepare(checkout, scratch, crates, *, target_dir=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--target-dir", type=Path, help="keep the build here")
+    parser.add_argument(
+        "--scratch-dir",
+        type=Path,
+        help="make the clone's temporary directory inside this existing directory",
+    )
     parser.add_argument("checkout", type=Path, help="a Git checkout of the program")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="what to run in it")
     options = parser.parse_args()
     target_dir = options.target_dir.resolve() if options.target_dir else None
-    with tempfile.TemporaryDirectory(prefix="downstream-") as scratch:
+    scratch_parent = options.scratch_dir.resolve() if options.scratch_dir else None
+    if scratch_parent is not None and not scratch_parent.is_dir():
+        print(f"error: not an existing directory: {scratch_parent}", file=sys.stderr)
+        return 2
+    try:
+        # Only the clone's directory moves; the command inherits the caller's
+        # environment, TMPDIR included.
+        scratch_context = tempfile.TemporaryDirectory(prefix="downstream-", dir=scratch_parent)
+    except OSError as error:
+        print(f"error: cannot create a temporary directory: {error}", file=sys.stderr)
+        return 2
+    with scratch_context as scratch:
         scratch = Path(scratch).resolve()
         try:
             clone = prepare(
