@@ -3,8 +3,8 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 #![expect(
     clippy::disallowed_methods,
-    reason = "the fixture starts the isolated supervisor helper and reads its readiness and result \
-        files"
+    reason = "the fixture starts the isolated supervisor helper, reads its readiness and result \
+        files, and copies that helper's HOME and leash onto fixture commands"
 )]
 
 mod support;
@@ -22,7 +22,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, 
 use std::env;
 use std::io;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -208,8 +208,26 @@ fn live() -> TestResult {
     await_redelivery(&outcome)
 }
 
+/// `HOME` the isolated helper was given: a private temporary root.
+#[expect(
+    clippy::expect_used,
+    reason = "the isolated helper always sets HOME before a fixture is built"
+)]
+fn fixture_home() -> PathBuf {
+    PathBuf::from(env::var_os("HOME").expect("the isolated helper sets HOME"))
+}
+
+/// The helper publishes the parent's leash. The fixture environment is
+/// cleared, so the leash is set again on the command.
+fn pass_leash(command: &mut Command) {
+    if let Some(leash) = env::var_os(LEASH) {
+        command.env(LEASH, leash);
+    }
+}
+
 fn child_with_grandchild() -> Command {
-    holding_sh(
+    let mut command = holding_sh(
+        &fixture_home(),
         r#"
         hold 30 &
         grandchild=$!
@@ -219,7 +237,9 @@ fn child_with_grandchild() -> Command {
         wait "$grandchild"
         "#,
         &[],
-    )
+    );
+    pass_leash(&mut command);
+    command
 }
 
 fn run_helper(case: &str) -> TestResult {
@@ -420,6 +440,7 @@ fn slow_child() -> Command {
 /// it writes to `grandchild`. It writes its own pid only after setup.
 fn waiting_child(pid_file: &str, on_term: Option<[&str; 2]>, grandchild: Option<&str>) -> Command {
     let mut command = holding_perl(
+        &fixture_home(),
         r#"
         use Time::HiRes qw(time);
         sub record {
@@ -455,6 +476,7 @@ fn waiting_child(pid_file: &str, on_term: Option<[&str; 2]>, grandchild: Option<
         wait_for("release");
         "#,
     );
+    pass_leash(&mut command);
     command.args([pid_file, grandchild.unwrap_or_default()]);
     command.args(on_term.iter().flatten());
     command
@@ -463,7 +485,8 @@ fn waiting_child(pid_file: &str, on_term: Option<[&str; 2]>, grandchild: Option<
 fn stopped_at_deadline() -> TestResult {
     // `hold` waits in the leader itself, so there is no subprocess whose
     // lifetime could conceal a failed SIGCONT.
-    let command = holding_perl(
+    let mut command = holding_perl(
+        &fixture_home(),
         r#"
         $SIG{TERM} = sub {
             open(my $f, ">", "term") or die $!;
@@ -478,6 +501,7 @@ fn stopped_at_deadline() -> TestResult {
         hold(20);
         "#,
     );
+    pass_leash(&mut command);
     let deadline = Duration::from_secs(2);
     let grace = Duration::from_secs(8);
     let (done, outcome) = mpsc::sync_channel(1);
