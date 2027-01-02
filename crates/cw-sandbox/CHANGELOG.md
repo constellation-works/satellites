@@ -1,25 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-### Newly refused
+### Breaking
+
+No type changed, but calls that 0.2.1 accepted are now refused.
+[Moving from 0.2](README.md#moving-from-02) says what to check.
 
 - `rule::expand` and `rule::expand_each` return `Error::NoAncestor` for every
   relative rule, including one whose prefix exists below the working directory and used to expand.
 - `bwrap::Rules::expand`, `bwrap::write_grants` and `bwrap::prepare_write_grants` return
   `Error::Relative` for every relative rule—exact, trailing `/**` or wildcard, positive or
-  `!`-marked—before reading the filesystem, whatever the working directory holds. Exact and
-  trailing `/**` rules used to be resolved or compared against the working directory; wildcard
-  rules in `bwrap::Rules::expand` used to return `Error::NoAncestor` through `rule::expand_each`.
+  `!`-marked—before reading the filesystem, whatever the working directory holds. They used to
+  resolve such a rule against the working directory, or compare it as written.
 - `broker::Server::bind` returns `Error::Limits` for a zero
   `broker::Limits::operation`.
 
 ### Added
 
 - `broker::Handler::watcher_failed` is told once, with the peer's pid and the `io::Error`, when a
-  worker closes a connection because its cancellation watcher pipe or thread could not be started.
-  Its default ignores it. A defaulted trait method follows `Handler::accept_failed` and avoids a
-  breaking change to the exhaustive `Closed` enum while preserving the structured `io::Error`.
+  worker closes a connection because its cancellation watcher could not be started. Its default
+  ignores it.
 - The opt-in `test-support` feature adds `broker::Server::wait_idle` to wait with a deadline until
   no connection holds an admitted place.
 
@@ -30,8 +31,10 @@
 - The rule `/**` names the filesystem root in `bwrap::Rules` and in
   `landlock::Boundary::read_exclusions`. `bwrap::Rules` used to read it as an empty path, so
   `/**` gave no writable root. It now makes the root writable, and `!/**` holds it read-only.
-- A broker that cannot start a call's cancellation watcher closes the connection without calling
-  the handler. The watcher now needs a pipe for each call.
+- The broker's cancellation watcher needs a pipe for each call. When the pipe or the watcher's
+  thread cannot be started, the connection is closed, `Handler::call` is not run, and
+  `Handler::watcher_failed` is told. A thread that could not be started used to be reported as
+  `Closed::HandlerPanicked`.
 - `broker::Handler::closed` is documented as told of each connection closed without an answer,
   except a watcher that could not start (`Handler::watcher_failed`) and three closes no method is
   told of: a connection whose blocking mode or timeouts could not be set, a connection the queue
@@ -40,13 +43,11 @@
 
 ### Fixed
 
-- When a worker cannot start its cancellation watcher pipe or thread, the broker now reports the
-  failure to `Handler::watcher_failed` instead of silently dropping the error and closing the
-  connection with no report. `Handler::call` is not run, and a panic inside `watcher_failed` is
-  dropped rather than reported as `Closed::HandlerPanicked`.
+- The crate compiles on Windows. Only `rule` and the error types are there; the sandboxes, the
+  broker and the `path` and `fd` modules stay on Unix.
 - `broker::Limits::anchor_wait` and `broker::Limits::request` accept any duration, up to
   `Duration::MAX`. Shorter waits end when they did before.
-- A broker reply is sent when the handler returns. It no longer waits for the cancellation
+- A broker reply is sent when `Handler::call` returns. It no longer waits for the cancellation
   watcher's 50 ms poll.
 - A `Grant::WriteTree` extra grant on a file, carved by a read restriction, compiles to
   `Grant::WriteOnlyFile`.
