@@ -722,6 +722,7 @@ if args and args[0] == "test":
                         proc.wait.assert_not_called()
                     killpg.assert_called_once_with(leader, signal.SIGKILL)
 
+    @_requires_waitid
     def test_run_bounded_command_cleans_up_after_selector_setup_failure(self):
         setup_error = OSError("injected selector setup failure")
         spawned = []
