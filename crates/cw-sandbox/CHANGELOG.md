@@ -35,6 +35,11 @@ No type changed, but calls that 0.2.1 accepted are now refused.
   thread cannot be started, the connection is closed, `Handler::call` is not run, and
   `Handler::watcher_failed` is told. A thread that could not be started used to be reported as
   `Closed::HandlerPanicked`.
+- `broker::Handler::closed` is documented as told of each connection closed without an answer,
+  except a watcher that could not start (`Handler::watcher_failed`) and three closes no method is
+  told of: a connection whose blocking mode or timeouts could not be set, a connection the queue
+  could not take, and a queued connection still waiting when the server stops. Those three were
+  never reported, and the docs now say so. No behavior changes.
 
 ### Fixed
 

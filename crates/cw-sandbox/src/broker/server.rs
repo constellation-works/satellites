@@ -33,7 +33,8 @@ const POLL: Duration = Duration::from_millis(50);
 ///
 /// A connection closed because its cancellation watcher could not be started
 /// is reported to [`Handler::watcher_failed`] instead, keeping this
-/// exhaustive enum semver-compatible.
+/// exhaustive enum semver-compatible. A few closes have no variant at all;
+/// [`Handler::closed`] names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Closed {
     /// No anchor was set before the anchor wait ended, or the server was
@@ -125,10 +126,16 @@ pub trait Handler: Send + Sync {
     /// ends the write.
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
 
-    /// A connection was closed without an answer, except when its
-    /// cancellation watcher could not be started, which is reported to
-    /// [`Self::watcher_failed`]. Nothing is sent; this is for the caller's
-    /// log, and the default ignores it.
+    /// A connection was closed without an answer. Nothing is sent; this is
+    /// for the caller's log, and the default ignores it.
+    ///
+    /// Not every close without an answer comes here. A connection closed
+    /// because its cancellation watcher could not be started is reported to
+    /// [`Self::watcher_failed`]. Three closes are reported to neither method:
+    /// a connection whose blocking mode or read or write timeout could not be
+    /// set on its socket, a connection that could not be queued for a worker,
+    /// and a queued connection still waiting when the server stops. Each peer
+    /// sees a close, as it does for the reported ones.
     fn closed(&self, closed: Closed) {
         let _ = closed;
     }
@@ -679,6 +686,8 @@ impl Acceptor {
 
     fn admit(&self, stream: UnixStream) {
         // An accepted socket may inherit the listener's non-blocking flag.
+        // A failure here closes the connection with no report to the
+        // handler: `Handler::closed` documents this.
         if stream.set_nonblocking(false).is_err()
             || stream
                 .set_read_timeout(Some(self.limits.operation))
@@ -716,6 +725,8 @@ impl Acceptor {
             peer,
             anchor,
         };
+        // A connection the queue cannot take is closed with no report
+        // (`Handler::closed` documents this).
         if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
             self.queue.try_send(admitted)
         {
@@ -878,6 +889,8 @@ impl Worker {
             };
             // Released however this connection ends, an unwind included.
             let _place = Place(&self.admitted);
+            // A connection still queued when the server stops is dropped
+            // with no report (`Handler::closed` documents this).
             if !self.stop.load(Ordering::SeqCst) {
                 let pid = admitted.peer.pid;
                 // A handler that panics must not take the worker or its

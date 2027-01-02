@@ -25,10 +25,12 @@ In the order the server applies them (`server.rs:256–384`). The port keeps the
 
 | Step | On failure | The peer sees |
 | --- | --- | --- |
-| Set the read and write timeouts on the accepted socket | closed | nothing |
+| Set the blocking mode and the read and write timeouts on the accepted socket | closed, not reported to the handler | nothing |
 | Wait for the anchor, up to the anchor wait | closed, reported to the caller | nothing |
 | Authenticate the peer against the anchor | closed, reported to the caller | nothing |
 | Admit, if fewer than in-flight plus queued are admitted | answered | the caller's bytes for `Refusal::Busy` |
+| Queue the admitted connection, if the queue takes it | closed, not reported to the handler | nothing |
+| Take the queued connection, unless the server has stopped | closed, not reported to the handler | nothing |
 | Read one frame, against a deadline that starts when a worker takes the connection | over the cap: answered. Incomplete or late: closed | the caller's bytes for `Refusal::TooLarge`, or nothing |
 | Authenticate the peer again | closed, reported to the caller | nothing |
 | Start the cancellation watcher (pipe and thread) | closed, reported to `Handler::watcher_failed` | nothing |
@@ -38,6 +40,7 @@ In the order the server applies them (`server.rs:256–384`). The port keeps the
 Two things follow and are part of the contract:
 
 - **A peer that fails authentication learns nothing.** It is never answered, so the socket gives an unconfined or foreign process no oracle (`server.rs:264–279`, `:373–376`).
+- **Three closes are reported to no handler method.** The three rows marked "not reported to the handler" are closed with no report, so `Handler::closed` does not hear them (§9). The peer sees the same close as for any other.
 - **A full broker answers before it reads.** `Busy` is written without reading the request, so a client may see its own send fail and must still read the response (`client.rs:226–242`).
 
 ## 4. Surface
@@ -86,7 +89,7 @@ pub trait Handler: Send + Sync {
     fn call(&self, request: Request) -> Vec<u8>;
     /// The body sent back for one of the two refusals that are answered.
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
-    /// A connection closed without an answer, except when the cancellation watcher could not start. For the caller's log; nothing is sent.
+    /// A connection closed without an answer, except a cancellation watcher that could not start (`watcher_failed`) and the three §3 closes marked as not reported to the handler. For the caller's log; nothing is sent.
     fn closed(&self, closed: Closed) {}
     /// A connection closed without an answer because its cancellation watcher pipe or thread could not start. For the caller's log; nothing is sent and `call` is not run.
     fn watcher_failed(&self, pid: u32, error: io::Error) {}
@@ -229,4 +232,4 @@ One difference between the platforms was found and is in the README: a live peer
 
 - **The owner file.** One line, a pid and a start time, under each run directory. Read by the sweep and by nobody else. At most one per live run; removed with the run.
 - **The sweep report.** Returned to whoever swept, and kept by the `RunSocket` a `create` made. One entry per run directory removed or left in doubt, so it is bounded by the directories under the parent. The crate keeps none of it after that value is dropped.
-- **Closed connections, refusals, failed accepts and failed watchers.** The crate logs nothing. It reports each to `Handler::closed`, `Handler::refusal` or `Handler::watcher_failed`, and a run of failed accepts once to `Handler::accept_failed`; the caller decides whether to record it. Orbit keeps its present warning for a refused connection and its present audit rows.
+- **Closed connections, refusals, failed accepts and failed watchers.** The crate logs nothing. It reports each to `Handler::closed`, `Handler::refusal` or `Handler::watcher_failed`, except the three closes §3 marks as not reported to the handler, which it reports to no method. A run of failed accepts is reported once to `Handler::accept_failed`. The caller decides whether to record any of it. Orbit keeps its present warning for a refused connection and its present audit rows.
