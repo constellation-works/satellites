@@ -18,7 +18,7 @@ no record and no file name.
 | `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
-| `rename_new(from, to)` | Rename a directory to a name nothing occupies, then sync its parent; never replaces anything (on macOS a destination naming the source succeeds, see below) |
+| `rename_new(from, to)` | Rename a directory to a name nothing occupies, then sync its parent; never replaces anything (on macOS a destination naming the source is not refused, see below) |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
 

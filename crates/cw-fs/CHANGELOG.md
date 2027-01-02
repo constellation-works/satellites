@@ -5,9 +5,10 @@
 ### Added
 
 - `rename_new` renames a directory without replacing anything, in one system call, and syncs its
-  parent. A taken name is refused, except on macOS, where a name that is the source itself
-  succeeds and leaves the path as it is. `RenameError` tells a taken name, a filesystem or
-  platform without such a rename, another failure and a failed sync apart. Linux and macOS.
+  parent. A taken name is refused. The one exception is on macOS, where a name that is the source
+  itself is not refused: the same path stays as it is, and a case-only spelling takes effect on a
+  case-insensitive volume. `RenameError` tells a taken name, a filesystem or platform without such
+  a rename, another failure and a failed sync apart. Linux and macOS.
 - `dir::create_private_dir_no_follow`, on Unix, creates a private directory and its missing parents
   through a path without links. On success each new one is `0700`, whatever the umask. The README
   lists where it returns an error instead.

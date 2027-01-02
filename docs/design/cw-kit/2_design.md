@@ -6,7 +6,7 @@ updated_date: 2026-12-25
 status: Accepted
 feature: cw-kit
 doc_role: design
-summary: The rule for what may enter the kit, then for each crate what it holds and, where the earlier copies disagreed, which behaviour the kit took and from where. `cw-fs` `rename_new` refuses a taken name and never replaces another entry; on macOS the one exception is a destination that names the source, which succeeds, leaving the same path as it is or applying a case-only spelling on a case-insensitive volume, and a failed parent sync is still reported as an unsynced rename. The summary also covers the edges between crates, what a project crate may name, the frame the kit serves, and what no longer holds from the umbrella proposal.
+summary: The rule for what may enter the kit, then for each crate what it holds and, where the earlier copies disagreed, which behaviour the kit took and from where. `cw-fs` `rename_new` refuses a taken name and never replaces another entry; on macOS the one exception is a destination that names the source, which is not refused, leaving the same path as it is or applying a case-only spelling on a case-insensitive volume, and a failed parent sync is still reported as an unsynced rename. The summary also covers the edges between crates, what a project crate may name, the frame the kit serves, and what no longer holds from the umbrella proposal.
 ---
 
 # cw-kit — Design
