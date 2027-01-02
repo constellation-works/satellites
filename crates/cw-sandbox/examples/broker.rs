@@ -50,6 +50,14 @@ impl Handler for Shout {
     fn closed(&self, closed: Closed) {
         eprintln!("closed without an answer: {closed:?}");
     }
+
+    #[expect(
+        clippy::print_stderr,
+        reason = "the example reports a closed connection where a host would log it"
+    )]
+    fn watcher_failed(&self, pid: u32, error: std::io::Error) {
+        eprintln!("closed without an answer for pid {pid}: watcher failed: {error}");
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

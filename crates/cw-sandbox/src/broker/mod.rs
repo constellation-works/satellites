@@ -32,7 +32,10 @@
 //!    ([`Closed::IncompleteRequest`]).
 //! 6. The peer is authenticated again. A peer that changed is closed
 //!    ([`Closed::PeerChanged`]).
-//! 7. The body goes to [`Handler::call`], and what it returns is written
+//! 7. A cancellation watcher pipe and thread are started. On failure the
+//!    connection is closed without calling [`Handler::call`] and the error
+//!    is reported to [`Handler::watcher_failed`].
+//! 8. The body goes to [`Handler::call`], and what it returns is written
 //!    back. A failed write is ignored.
 //!
 //! The broker separates a confined child from its host. It is not a

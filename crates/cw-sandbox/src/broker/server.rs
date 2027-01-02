@@ -30,6 +30,10 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// A connection that was closed without an answer. For the caller's log:
 /// the peer is told nothing.
+///
+/// A connection closed because its cancellation watcher could not be started
+/// is reported to [`Handler::watcher_failed`] instead, keeping this
+/// exhaustive enum semver-compatible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Closed {
     /// No anchor was set before the anchor wait ended, or the server was
@@ -95,15 +99,16 @@ pub enum Refusal {
 /// logged are the handler's.
 ///
 /// A panic that unwinds out of any of these methods does not stop the
-/// server. In [`Self::call`], [`Self::refusal`] or [`Self::closed`] it
-/// stays in the connection it happened on: that connection is closed
-/// without an answer, the worker and its place go on to the next one, and
-/// nothing is retried. A panic in [`Self::call`] or [`Self::refusal`] is
-/// reported once, as [`Closed::HandlerPanicked`]; a panic in
-/// [`Self::closed`] or [`Self::accept_failed`] is dropped, and what it was
-/// reporting with it. The handler's own state after its panic, a poisoned
-/// lock for one, is the handler's to recover. A process built to abort on
-/// panic ends as it would anywhere else.
+/// server. In [`Self::call`], [`Self::refusal`], [`Self::closed`] or
+/// [`Self::watcher_failed`] it stays in the connection it happened on: that
+/// connection is closed without an answer, the worker and its place go on to
+/// the next one, and nothing is retried. A panic in [`Self::call`] or
+/// [`Self::refusal`] is reported once, as [`Closed::HandlerPanicked`]; a
+/// panic in [`Self::closed`], [`Self::watcher_failed`] or
+/// [`Self::accept_failed`] is dropped, and what it was reporting with it.
+/// The handler's own state after its panic, a poisoned lock for one, is the
+/// handler's to recover. A process built to abort on panic ends as it would
+/// anywhere else.
 pub trait Handler: Send + Sync {
     /// Perform one authenticated request and return the response body.
     ///
@@ -120,10 +125,26 @@ pub trait Handler: Send + Sync {
     /// ends the write.
     fn refusal(&self, refusal: Refusal) -> Vec<u8>;
 
-    /// A connection was closed without an answer. Nothing is sent; this is
-    /// for the caller's log, and the default ignores it.
+    /// A connection was closed without an answer, except when its
+    /// cancellation watcher could not be started, which is reported to
+    /// [`Self::watcher_failed`]. Nothing is sent; this is for the caller's
+    /// log, and the default ignores it.
     fn closed(&self, closed: Closed) {
         let _ = closed;
+    }
+
+    /// A connection was closed without an answer because its cancellation
+    /// watcher pipe or thread could not be started, for instance because
+    /// this process is out of descriptors or threads. Nothing is sent, and
+    /// [`Self::call`] is not run. This is for the caller's log, and the
+    /// default ignores it.
+    ///
+    /// Called once for each connection that fails at watcher startup. A
+    /// panic here is dropped and is not reported as
+    /// [`Closed::HandlerPanicked`]. The server keeps its worker and goes on
+    /// serving.
+    fn watcher_failed(&self, pid: u32, error: io::Error) {
+        let _ = (pid, error);
     }
 
     /// The server could not take a waiting connection, for instance because
@@ -713,8 +734,9 @@ impl Worker {
             return;
         }
         // Without a cancellation watcher the handler cannot safely run.
-        if let Ok(response) = self.call(&stream, body, peer.pid) {
-            respond(stream, &response);
+        match self.call(&stream, body, peer.pid) {
+            Ok(response) => respond(stream, &response),
+            Err(error) => watcher_failed(&*self.handler, peer.pid, error),
         }
     }
 
@@ -870,6 +892,13 @@ fn refusal_body(handler: &dyn Handler, refusal: Refusal, pid: u32) -> Option<Vec
 /// that panics here is not told that either: nothing reports a report.
 fn report(handler: &dyn Handler, closed: Closed) {
     let _ = catch_unwind(AssertUnwindSafe(|| handler.closed(closed)));
+}
+
+/// Tell the handler a connection was closed because its cancellation watcher
+/// could not start. A panic here is dropped so it is never reported as
+/// [`Closed::HandlerPanicked`].
+fn watcher_failed(handler: &dyn Handler, pid: u32, error: io::Error) {
+    let _ = catch_unwind(AssertUnwindSafe(|| handler.watcher_failed(pid, error)));
 }
 
 fn respond(mut stream: UnixStream, body: &[u8]) {
