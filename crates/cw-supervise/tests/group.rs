@@ -8,18 +8,62 @@
 mod support;
 
 use cw_supervise::{Cap, End, Error, Run};
+use std::env;
+use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{Reaper, TestResult, gone_within, pids, sh, written};
+use support::{FIXTURE_PATH, LEASH, Reaper, TestResult, gone_within, leash_in, pids, sh, written};
 
 /// How long a killed descendant may take to be reaped by init.
 const REAPED_WITHIN: Duration = Duration::from_secs(2);
 
 /// How long a held process is watched for ending though nothing released it.
 const STAYS: Duration = Duration::from_millis(200);
+
+/// Set on the isolated helper so a direct run of that ignored test does nothing.
+const LEASH_ISOLATED: &str = "CW_SUPERVISE_LEASH_ISOLATED";
+
+/// A caller variable the leash fixtures must not receive.
+const HOSTILE_MARKER: &str = "CW_SUPERVISE_HOSTILE";
+
+/// What the shell fixture writes before `hold`: its pid and environment.
+const SHELL_PROBE: &str = r#"
+/usr/bin/perl -e '
+    die "PERL5OPT set\n" if exists $ENV{PERL5OPT};
+    die "PERL5LIB set\n" if exists $ENV{PERL5LIB};
+    die "BASH_ENV set\n" if exists $ENV{BASH_ENV};
+    die "ENV set\n" if exists $ENV{ENV};
+    die "hostile marker\n" if exists $ENV{CW_SUPERVISE_HOSTILE};
+    my ($pid, $ready) = @ARGV;
+    my $keys = join " ", sort keys %ENV;
+    open my $mark, ">", "$ready.new" or die "open: $!";
+    print $mark "$pid\n", ($ENV{HOME} // ""), "\n", ($ENV{PATH} // ""), "\n";
+    print $mark ($ENV{CW_SUPERVISE_TEST_LEASH} // ""), "\n", $keys, "\n";
+    close $mark or die "close: $!";
+    rename "$ready.new", $ready or die "rename: $!";
+' "$$" "$1" || exit 1
+hold 30
+"#;
+
+/// What the direct Perl fixture writes once `held` is true.
+const PERL_PROBE: &str = r#"
+die "not held" unless held();
+die "PERL5OPT set\n" if exists $ENV{PERL5OPT};
+die "PERL5LIB set\n" if exists $ENV{PERL5LIB};
+die "BASH_ENV set\n" if exists $ENV{BASH_ENV};
+die "ENV set\n" if exists $ENV{ENV};
+die "hostile marker\n" if exists $ENV{CW_SUPERVISE_HOSTILE};
+my $keys = join " ", sort keys %ENV;
+open my $mark, ">", "$ARGV[0].new" or die "open: $!";
+print $mark "$$\n", ($ENV{HOME} // ""), "\n", ($ENV{PATH} // ""), "\n";
+print $mark ($ENV{CW_SUPERVISE_TEST_LEASH} // ""), "\n", $keys, "\n";
+close $mark or die "close: $!";
+rename "$ARGV[0].new", $ARGV[0] or die "rename: $!";
+hold(30);
+"#;
 
 #[test]
 fn dropping_the_reaper_ends_what_it_holds_also_on_an_unwind() -> TestResult {
@@ -319,4 +363,148 @@ fn a_missing_program_is_a_spawn_error_with_not_found() {
         }
         Error::Unsupported => panic!("unix is supported"),
     }
+}
+
+/// Shell and direct Perl leash fixtures become ready, and leave when the
+/// reaper drops, with a private home even when the caller environment is hostile.
+#[test]
+fn leash_fixtures_ready_and_release_from_a_private_environment() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let hostile_home = scratch.path().join("hostile-home");
+    let mut helper = Command::new(env::current_exe()?);
+    helper
+        .args(["--exact", "leash_fixture_helper", "--ignored"])
+        .env_clear()
+        .env(LEASH_ISOLATED, "1")
+        .env("HOME", &hostile_home)
+        .env("PATH", "/hostile/bin")
+        .env("PERL5OPT", "-MCwSuperviseHostile")
+        .env("PERL5LIB", "/hostile/lib")
+        .env("BASH_ENV", "/hostile/bash-env")
+        .env("ENV", "/hostile/profile")
+        .env(HOSTILE_MARKER, "leak")
+        .env("TMPDIR", scratch.path())
+        .current_dir(scratch.path());
+    let outcome = Run::new(helper, Duration::from_secs(25)).run()?;
+    assert!(
+        matches!(outcome.end, End::Exited(status) if status.success()),
+        "isolated leash fixtures failed: {outcome:?}"
+    );
+    Ok(())
+}
+
+/// Entry point of [`leash_fixtures_ready_and_release_from_a_private_environment`].
+#[test]
+#[ignore = "entry point for the isolated leash fixture helper"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "isolated helper reads the marker that selects this entry point"
+)]
+fn leash_fixture_helper() -> TestResult {
+    if env::var_os(LEASH_ISOLATED).is_none() {
+        return Ok(());
+    }
+    let hostile_home = env::var_os("HOME").ok_or("the isolated run sets HOME")?;
+    exercise("shell", true, hostile_home.as_os_str())?;
+    exercise("perl", false, hostile_home.as_os_str())?;
+    Ok(())
+}
+
+/// One leash fixture: it reports the private environment once it is ready,
+/// stays while the leash is held, and exits when the reaper drops.
+fn exercise(kind: &str, shell: bool, hostile_home: &OsStr) -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let reaper = Reaper::new(scratch.path())?;
+    let mode = rustix::fs::stat(reaper.home())?.st_mode & 0o777;
+    if mode != 0o700 {
+        return Err(format!("{kind} home mode is {mode:o}").into());
+    }
+    let ready = scratch.path().join("ready");
+    let ready_text = ready.to_str().ok_or("a UTF-8 path")?;
+    let command = if shell {
+        reaper.sh(SHELL_PROBE, &[ready_text])
+    } else {
+        let mut command = reaper.perl(PERL_PROBE);
+        command.arg(&ready);
+        command
+    };
+    let run = thread::spawn(move || Run::new(command, Duration::from_secs(10)).run());
+    let bytes = match written(&ready, || !run.is_finished()) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let outcome = run.join().map_err(|_panic| "the run panicked")?;
+            return Err(format!("{kind} did not become ready: {error}; {outcome:?}").into());
+        }
+    };
+    let pid = check_ready(&bytes, &reaper, scratch.path(), hostile_home, shell)?;
+    if gone_within(pid, STAYS) {
+        return Err(format!("{kind} ended while the leash was held").into());
+    }
+    drop(reaper);
+    let outcome = run.join().map_err(|_panic| "the run panicked")??;
+    if !matches!(outcome.end, End::Exited(status) if status.success()) {
+        return Err(format!("{kind} was not released: {outcome:?}").into());
+    }
+    if !gone_within(pid, REAPED_WITHIN) {
+        return Err(format!("{kind} stayed after the leash was released").into());
+    }
+    Ok(())
+}
+
+fn check_ready(
+    bytes: &[u8],
+    reaper: &Reaper,
+    scratch: &std::path::Path,
+    hostile_home: &OsStr,
+    shell: bool,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    let text = String::from_utf8(bytes.to_vec())?;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() != 5 {
+        return Err(format!("ready file has {} lines: {text}", lines.len()).into());
+    }
+    let pid = lines[0]
+        .parse::<i32>()
+        .map_err(|_| format!("pid {:?}", lines[0]))?;
+    if OsStr::new(lines[1]) != reaper.home().as_os_str() {
+        return Err(format!(
+            "HOME is {:?}, private home is {:?}",
+            lines[1],
+            reaper.home()
+        )
+        .into());
+    }
+    if OsStr::new(lines[1]) == hostile_home {
+        return Err("fixture HOME is the hostile caller home".into());
+    }
+    if lines[2] != FIXTURE_PATH {
+        return Err(format!("PATH is {}", lines[2]).into());
+    }
+    let leash = leash_in(scratch);
+    if OsStr::new(lines[3]) != leash.as_os_str() {
+        return Err(format!("leash is {:?}, expected {leash:?}", lines[3]).into());
+    }
+    let mut actual: Vec<&str> = lines[4].split_whitespace().collect();
+    actual.sort_unstable();
+    let mut required = vec![LEASH, "HOME", "PATH"];
+    required.sort_unstable();
+    if shell {
+        // /bin/sh may export names it sets after the environment is cleared.
+        // dash adds PWD. macOS /bin/sh also adds SHLVL and `_`. Any other
+        // name, including a hostile caller variable, is refused.
+        const SHELL_OWNED: &[&str] = &["PWD", "SHLVL", "_"];
+        for name in &required {
+            if !actual.contains(name) {
+                return Err(format!("missing {name} among {actual:?}").into());
+            }
+        }
+        for name in &actual {
+            if !required.contains(name) && !SHELL_OWNED.contains(name) {
+                return Err(format!("unexpected key {name} among {actual:?}").into());
+            }
+        }
+    } else if actual != required {
+        return Err(format!("keys {actual:?}, expected {required:?}").into());
+    }
+    Ok(pid)
 }

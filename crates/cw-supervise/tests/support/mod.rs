@@ -7,6 +7,10 @@
 //! reaper is dropped. [`Reaper::sh`] and the perl fixtures have
 //! `hold SECONDS`, a sleep the reaper cuts short; perl also has `held()`,
 //! for a loop.
+//!
+//! A leash fixture's environment is cleared. `HOME` is a private temporary
+//! directory and `PATH` is [`FIXTURE_PATH`], so a variable of the caller,
+//! including `PERL5OPT`, cannot reach the fixture.
 
 #![allow(dead_code, reason = "each test binary uses part of it")]
 #![expect(
@@ -20,12 +24,16 @@ use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use std::fs::File;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// The variable that names the leash to a fixture process.
 pub const LEASH: &str = "CW_SUPERVISE_TEST_LEASH";
+
+/// `PATH` of a leash fixture: the system directories, never the caller's.
+pub const FIXTURE_PATH: &str = "/usr/bin:/bin";
 
 /// `held()` and `hold($seconds)`. A process that finds no leash is not held.
 /// `hold` looks again every 10 ms rather than block in `flock`, so a signal
@@ -54,31 +62,38 @@ pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// no signal: only a process that was given the leash can be ended by it.
 /// Declare it after the temporary directory of its leash, so it drops first.
 pub struct Reaper {
+    home: tempfile::TempDir,
     path: PathBuf,
     lock: File,
 }
 
 impl Reaper {
-    /// A reaper whose leash is a new file in `dir`.
+    /// A reaper whose leash is a new file in `dir`. Its fixtures' `HOME` is a
+    /// private directory created there too.
     pub fn new(dir: &Path) -> io::Result<Self> {
         let path = leash_in(dir);
+        let home = private_home(dir)?;
         let lock = File::create_new(&path)?;
         lock.lock()?;
-        Ok(Self { path, lock })
+        Ok(Self { home, path, lock })
     }
 
-    /// [`holding_sh`] with this reaper's leash.
+    /// The private directory this reaper passes to its fixtures as `HOME`.
+    pub fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// [`holding_sh`] with this reaper's leash and private home.
     pub fn sh(&self, script: &str, args: &[&str]) -> Command {
-        let mut command = holding_sh(script, args);
+        let mut command = holding_sh(self.home.path(), script, args);
         command.env(LEASH, &self.path);
         command
     }
 
-    /// [`holding_perl`] with this reaper's leash, in an otherwise empty
-    /// environment.
+    /// [`holding_perl`] with this reaper's leash and private home.
     pub fn perl(&self, script: &str) -> Command {
-        let mut command = holding_perl(script);
-        command.env_clear().env(LEASH, &self.path);
+        let mut command = holding_perl(self.home.path(), script);
+        command.env(LEASH, &self.path);
         command
     }
 }
@@ -105,18 +120,40 @@ pub fn sh(script: &str, args: &[&str]) -> Command {
 }
 
 /// [`sh`] with `hold SECONDS`, which replaces the shell, or the background
-/// job, it is called in. The environment it runs in must name the leash.
-pub fn holding_sh(script: &str, args: &[&str]) -> Command {
+/// job, it is called in. The child environment is cleared: `HOME` is `home`
+/// and `PATH` is [`FIXTURE_PATH`]. The caller sets [`LEASH`] when the script
+/// waits on one.
+pub fn holding_sh(home: &Path, script: &str, args: &[&str]) -> Command {
     let hold = format!("hold() {{ exec /usr/bin/perl -e '{PERL_LEASH} hold(shift)' \"$1\"; }}");
-    sh(&format!("{hold}\n{script}"), args)
+    let mut command = sh(&format!("{hold}\n{script}"), args);
+    private_env(&mut command, home);
+    command
 }
 
 /// `perl -e <script>` with `held()` and `hold($seconds)`. Further words become
-/// `@ARGV`. The environment it runs in must name the leash.
-pub fn holding_perl(script: &str) -> Command {
+/// `@ARGV`. The child environment is cleared: `HOME` is `home` and `PATH` is
+/// [`FIXTURE_PATH`]. The caller sets [`LEASH`] when the script waits on one.
+pub fn holding_perl(home: &Path, script: &str) -> Command {
     let mut command = Command::new("/usr/bin/perl");
     command.arg("-e").arg(format!("{PERL_LEASH}\n{script}"));
+    private_env(&mut command, home);
     command
+}
+
+/// A `0700` directory under `dir`. That mode has no group or other bit, so
+/// the hostile-environment umask of `0002` does not widen it.
+fn private_home(dir: &Path) -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(dir)
+}
+
+/// Clears `command`'s environment and sets the fixture's own `HOME` and `PATH`.
+fn private_env(command: &mut Command, home: &Path) {
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", FIXTURE_PATH);
 }
 
 /// The process ids printed one per line in `text`.
