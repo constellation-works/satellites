@@ -189,6 +189,7 @@ def _wait_process(
     streams = {}
     stop_reason = None
     overflow_stream = None
+    stop_attempted = False
     try:
         for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
             if stream is not None and not stream.closed:
@@ -226,6 +227,7 @@ def _wait_process(
             if stop_reason is not None:
                 break
 
+        stop_attempted = True
         _stop_process_group(proc, grace=grace, sweep_only=(stop_reason == "exited"))
 
         drain_deadline = time.monotonic() + drain_wait
@@ -253,10 +255,21 @@ def _wait_process(
             )
         return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
     finally:
-        if proc.returncode is None:
-            _stop_process_group(proc, grace=grace)
-        _close_pipes(proc)
-        sel.close()
+        try:
+            if proc.returncode is None:
+                try:
+                    if not stop_attempted:
+                        _stop_process_group(proc, grace=grace)
+                finally:
+                    if proc.returncode is None and (
+                        stop_reason == "exited" or _leader_exited(proc)
+                    ):
+                        proc.wait(timeout=grace)
+        finally:
+            try:
+                _close_pipes(proc)
+            finally:
+                sel.close()
 
 
 def _run_bounded_command(cmd, *, cwd, env, timeout=MAKE_TIMEOUT_SECONDS):
@@ -647,6 +660,124 @@ if args and args[0] == "test":
                             _stop_process_group(proc, sweep_only=True)
                         proc.wait.assert_not_called()
                     killpg.assert_called_once_with(leader, signal.SIGKILL)
+
+    def test_wait_process_reaps_and_closes_after_refused_group_sweep(self):
+        leader, other = 4242, 4243
+        grace = 0.5
+        cases = (
+            ("linux post-loop sweep", "linux", [leader], False),
+            ("darwin extra member post-loop sweep", "darwin", [other, leader], False),
+            ("linux finally sweep after loop error", "linux", [leader], True),
+        )
+        for case, platform, listed, fail_in_loop in cases:
+            with self.subTest(case):
+                events = []
+                real_sel = selectors.DefaultSelector()
+                self.addCleanup(real_sel.close)
+
+                class RecordingPipe:
+                    def __init__(self, name, fd):
+                        self._name = name
+                        self._raw = os.fdopen(fd, "rb", buffering=0)
+
+                    @property
+                    def closed(self):
+                        return self._raw.closed
+
+                    def fileno(self):
+                        return self._raw.fileno()
+
+                    def close(self):
+                        events.append(("close", self._name))
+                        self._raw.close()
+
+                class RecordingSelector:
+                    def register(self, fileobj, events_mask, data=None):
+                        return real_sel.register(fileobj, events_mask, data)
+
+                    def unregister(self, fileobj):
+                        return real_sel.unregister(fileobj)
+
+                    def get_map(self):
+                        return real_sel.get_map()
+
+                    def select(self, timeout=None):
+                        if fail_in_loop:
+                            raise RuntimeError("loop failure")
+                        return real_sel.select(timeout)
+
+                    def close(self):
+                        events.append(("close", "selector"))
+                        real_sel.close()
+
+                stdout_r, stdout_w = os.pipe()
+                stderr_r, stderr_w = os.pipe()
+                os.close(stdout_w)
+                os.close(stderr_w)
+                stdout = RecordingPipe("stdout", stdout_r)
+                stderr = RecordingPipe("stderr", stderr_r)
+                self.addCleanup(stdout._raw.close)
+                self.addCleanup(stderr._raw.close)
+                selector = RecordingSelector()
+
+                proc = mock.Mock(
+                    pid=leader,
+                    args=["make", "target"],
+                    returncode=None,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+
+                def wait(timeout):
+                    events.append(("reap", timeout))
+                    proc.returncode = 0
+                    return 0
+
+                proc.wait.side_effect = wait
+
+                def killpg(pgid, sig):
+                    self.assertEqual(pgid, leader)
+                    events.append(("signal", sig))
+                    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+                def list_group(pgid, members, size):
+                    self.assertEqual(pgid, leader)
+                    members[:len(listed)] = listed
+                    return len(listed)
+
+                library = mock.Mock()
+                library.proc_listpgrppids.side_effect = list_group
+                leader_checks = iter((False, True)) if fail_in_loop else None
+
+                def leader_exited(_proc):
+                    if leader_checks is not None:
+                        return next(leader_checks, True)
+                    return True
+
+                with mock.patch.object(os, "killpg", killpg), \
+                        mock.patch.object(ctypes, "CDLL", return_value=library), \
+                        mock.patch.object(sys, "platform", platform), \
+                        mock.patch.object(selectors, "DefaultSelector", return_value=selector), \
+                        mock.patch.dict(globals(), _leader_exited=leader_exited):
+                    with self.assertRaises(PermissionError):
+                        _wait_process(proc, timeout=5.0, grace=grace)
+
+                self.assertTrue(stdout.closed)
+                self.assertTrue(stderr.closed)
+                signal_indices = [idx for idx, (kind, _) in enumerate(events) if kind == "signal"]
+                reap_indices = [idx for idx, (kind, _) in enumerate(events) if kind == "reap"]
+                self.assertEqual(signal_indices, [0])
+                self.assertEqual(reap_indices, [1])
+                self.assertEqual(
+                    events,
+                    [
+                        ("signal", signal.SIGKILL),
+                        ("reap", grace),
+                        ("close", "stdout"),
+                        ("close", "stderr"),
+                        ("close", "selector"),
+                    ],
+                )
 
     def test_help(self):
         help_text = self.run_make("help").stdout

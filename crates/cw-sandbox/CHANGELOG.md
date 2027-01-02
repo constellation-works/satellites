@@ -2,8 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- `broker::Handler::watcher_failed` is told once, with the peer's pid and the `io::Error`, when a
+  worker closes a connection because its cancellation watcher pipe or thread could not be started.
+  Its default ignores it. A defaulted trait method follows `Handler::accept_failed` and avoids a
+  breaking change to the exhaustive `Closed` enum while preserving the structured `io::Error`.
+
 ### Fixed
 
+- When a worker cannot start its cancellation watcher pipe or thread, the broker now reports the
+  failure to `Handler::watcher_failed` instead of silently dropping the error and closing the
+  connection with no report. `Handler::call` is not run, and a panic inside `watcher_failed` is
+  dropped rather than reported as `Closed::HandlerPanicked`.
 - `broker::Limits::anchor_wait` and `broker::Limits::request` accept any duration, up to
   `Duration::MAX`. Shorter waits end when they did before.
 

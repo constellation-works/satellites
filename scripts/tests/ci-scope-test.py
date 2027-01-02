@@ -1,6 +1,8 @@
 """Offline regression tests for .github/workflows/ci.yml scope classification and gating."""
 
+from contextlib import contextmanager
 from copy import deepcopy
+from functools import wraps
 import errno
 import fcntl
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import urllib.parse
@@ -3024,6 +3027,8 @@ MAKE_POLL_MIN_SECONDS = 0.001
 MAKE_POLL_MAX_SECONDS = 0.02
 MAKE_SELECT_POLL_SECONDS = 0.05
 _WAITID_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+_WAITID_CAPABILITY_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOWAIT")
+REQUIRE_WAITID_ENV = "CI_SCOPE_REQUIRE_WAITID"
 
 
 class CommandOutputLimitError(RuntimeError):
@@ -3031,12 +3036,34 @@ class CommandOutputLimitError(RuntimeError):
 
 
 def _require_waitid(label):
-    missing = [name for name in _WAITID_ATTRS if not hasattr(os, name)]
+    missing = _missing_waitid_attrs()
     if missing:
         names = ", ".join(f"os.{name}" for name in missing)
         raise RuntimeError(
             f"{label} requires {names} for pre-reap process-group supervision (STD-03 §R13-R14)"
         )
+
+
+def _missing_waitid_attrs():
+    return [name for name in _WAITID_ATTRS if not hasattr(os, name)]
+
+
+def _requires_waitid(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        missing = _missing_waitid_attrs()
+        if missing:
+            names = ", ".join(f"os.{name}" for name in missing)
+            reason = f"requires {names} for pre-reap process-group supervision"
+            if os.environ.get(REQUIRE_WAITID_ENV) == "1":
+                self.fail(
+                    f"{REQUIRE_WAITID_ENV}=1 requires waitid capabilities, "
+                    f"but test cannot run: {reason}"
+                )
+            self.skipTest(reason)
+        return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _only_exited_leader(pgid):
@@ -3417,11 +3444,134 @@ def _assert_fixture_lock_released(testcase, lock_path, label, timeout=1.0):
         time.sleep(0.02)
 
 
+FIXTURE_READY_LIMIT_SECONDS = 30.0
+
+
+@contextmanager
+def _clock_held_until_ready(testcase, ready_path, limit=FIXTURE_READY_LIMIT_SECONDS):
+    """Stop the clock _run_bounded_command reads until the fixture writes ready_path.
+
+    A timeout or output limit then counts only from readiness, so fixture startup
+    (interpreter start, make, shells) is charged to none of it (as in advisor_gate_test.py).
+    Yields a list that receives the monotonic time ready_path was first seen. After
+    `limit` seconds the clock is released anyway and the test fails once the run
+    returns. The leader's exit still ends the supervision loop, so a fixture that
+    dies before it is ready returns promptly and the test reports it.
+    """
+    real_monotonic = time.monotonic
+    start = real_monotonic()
+    ready_at = []
+    released_at = []
+
+    def held_clock():
+        now = real_monotonic()
+        if not released_at:
+            if ready_path.exists():
+                ready_at.append(now)
+                released_at.append(now)
+            elif now - start >= limit:
+                released_at.append(now)
+            else:
+                return start
+        return start + (now - released_at[0])
+
+    held = SimpleNamespace(monotonic=held_clock, sleep=time.sleep)
+    module_globals = globals()
+    saved = module_globals["time"]
+    module_globals["time"] = held
+    try:
+        yield ready_at
+    finally:
+        module_globals["time"] = saved
+    if not ready_at:
+        testcase.fail(f"the fixture never reported ready by writing {ready_path}")
+
+
 class MissingToolGuidanceTest(unittest.TestCase):
+    WAITID_DEPENDENT_CASES = (
+        "test_missing_tool_clean_make_exit_sweeps_detached_stdio_descendant",
+        "test_missing_tool_make_timeout_terminates_process_group_and_reaps_child",
+        "test_missing_tool_make_output_limit_terminates_and_sweeps_child",
+        "test_bounded_command_setup_and_cleanup_failures_leave_no_leaked_child",
+        "test_local_missing_tool_paths_match_ci_pins_without_unverified_install",
+        "test_ci_missing_tool_paths_still_fail_closed",
+    )
+    WAITID_INDEPENDENT_CASES = (
+        "test_guidance_checker_rejects_unpinned_install_and_version_drift",
+        "test_ci_tool_pin_extractor_rejects_unpinned_or_drifted_workflow",
+    )
+
     @classmethod
     def setUpClass(cls):
         cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
         cls.ci_pins = extract_ci_tool_pins(cls.workflow)
+
+    def _run_without_waitid(self, case_names, *, require_waitid=False):
+        test_path = str(Path(__file__).resolve())
+        case_args = [f"MissingToolGuidanceTest.{name}" for name in case_names]
+        driver = (
+            "import os, runpy, sys\n"
+            f"for name in {_WAITID_CAPABILITY_ATTRS!r}:\n"
+            "    if hasattr(os, name):\n"
+            "        delattr(os, name)\n"
+            f"sys.argv = [{test_path!r}, '-v', *{case_args!r}]\n"
+            f"runpy.run_path({test_path!r}, run_name='__main__')\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="ci-scope-no-waitid-") as root:
+            root_path = Path(root)
+            home_dir = root_path / "home"
+            tmp_dir = root_path / "tmp"
+            home_dir.mkdir()
+            tmp_dir.mkdir()
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(home_dir),
+                "TMPDIR": str(tmp_dir),
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+            }
+            if require_waitid:
+                env[REQUIRE_WAITID_ENV] = "1"
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", driver],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+
+    def test_missing_waitid_skips_supervision_cases_and_runs_independent_checks(self):
+        cases = (*self.WAITID_DEPENDENT_CASES, *self.WAITID_INDEPENDENT_CASES)
+        result = self._run_without_waitid(cases)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn(f"OK (skipped={len(self.WAITID_DEPENDENT_CASES)})", output)
+        for name in self.WAITID_DEPENDENT_CASES:
+            self.assertRegex(
+                output,
+                rf"(?m)^{re.escape(name)} .* skipped .*os\.waitid",
+                f"missing visible waitid skip for {name}: {output}",
+            )
+        for name in self.WAITID_INDEPENDENT_CASES:
+            self.assertRegex(
+                output,
+                rf"(?m)^{re.escape(name)} .* \.\.\. ok$",
+                f"independent test did not run for {name}: {output}",
+            )
+
+    def test_require_waitid_fails_instead_of_skipping_supervision_cases(self):
+        result = self._run_without_waitid(
+            self.WAITID_DEPENDENT_CASES,
+            require_waitid=True,
+        )
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(f"{REQUIRE_WAITID_ENV}=1", output)
+        self.assertIn("os.waitid", output)
+        self.assertIn(f"FAILED (failures={len(self.WAITID_DEPENDENT_CASES)})", output)
+        self.assertNotIn("skipped=", output)
 
     def _run_make_missing_tool(
         self,
@@ -3434,6 +3584,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         max_stderr_bytes=MAKE_MAX_STDERR_BYTES,
         cargo_stub_script=None,
         extra_env=None,
+        python3_start_delay=0.0,
     ):
         make_path = shutil.which("make")
         if make_path is None:
@@ -3482,10 +3633,12 @@ class MissingToolGuidanceTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Pin `python3` in our isolated PATH to the running interpreter.
+        # Pin `python3` in our isolated PATH to the running interpreter. A start
+        # delay, when given, models a slow host before the interpreter runs.
+        start_delay = f"sleep {python3_start_delay:g}\n" if python3_start_delay else ""
         _write_executable(
             bin_dir / "python3",
-            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n",
+            f"#!/bin/sh\n{start_delay}exec {shlex.quote(sys.executable)} \"$@\"\n",
         )
 
         log_path = root / "cargo-stub.log"
@@ -3548,6 +3701,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         )
         return proc, calls
 
+    @_requires_waitid
     def test_missing_tool_clean_make_exit_sweeps_detached_stdio_descendant(self):
         state_tmp = tempfile.TemporaryDirectory(prefix="satellites-clean-sweep-")
         self.addCleanup(state_tmp.cleanup)
@@ -3555,15 +3709,30 @@ class MissingToolGuidanceTest(unittest.TestCase):
         os.chmod(state_dir, 0o700)
         lock_file = state_dir / "descendant.lock"
         ready_file = state_dir / "descendant.ready"
-        leaked_marker = state_dir / "leaked.marker"
+        release_file = state_dir / "descendant.release"
 
+        def _release_descendant():
+            release_file.write_text("release\n", encoding="utf-8")
+            # Keep the release file until the descendant has seen it and exited; the
+            # state directory is removed by a later cleanup, which would race the poll.
+            _assert_fixture_lock_released(
+                self, lock_file, "detached-stdio descendant (released at cleanup)", timeout=5.0
+            )
+
+        # Cleanups run LIFO: this runs before the state directory is removed.
+        self.addCleanup(_release_descendant)
+
+        # The descendant keeps its flock for as long as it lives, so a free lock
+        # after the run proves it is gone. It exits only on release (bounded wait).
         descendant_code = (
             "import fcntl, os, pathlib, time; "
             "fh = open(os.environ['DESCENDANT_LOCK'], 'a+', encoding='utf-8'); "
             "fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); "
             "pathlib.Path(os.environ['DESCENDANT_READY']).write_text('ready\\n', encoding='utf-8'); "
-            "time.sleep(0.5); "
-            "pathlib.Path(os.environ['LEAKED_MARKER']).write_text('leaked\\n', encoding='utf-8')"
+            "release = pathlib.Path(os.environ['DESCENDANT_RELEASE']); "
+            "deadline = time.monotonic() + 30.0\n"
+            "while not release.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
         )
         parent_code = (
             "import os, pathlib, subprocess, sys, time; "
@@ -3579,6 +3748,8 @@ class MissingToolGuidanceTest(unittest.TestCase):
             "    if child.poll() is not None:\n"
             "        raise SystemExit(98)\n"
             "    time.sleep(0.01)\n"
+            "if found:\n"
+            "    time.sleep(2.0)\n"
             "raise SystemExit(1 if found else 97)\n"
         )
         stub_with_detached_descendant = (
@@ -3591,18 +3762,16 @@ class MissingToolGuidanceTest(unittest.TestCase):
             extra_env={
                 "DESCENDANT_LOCK": str(lock_file),
                 "DESCENDANT_READY": str(ready_file),
-                "LEAKED_MARKER": str(leaked_marker),
+                "DESCENDANT_RELEASE": str(release_file),
             },
         )
         self.assertNotEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(ready_file.exists(), "detached-stdio descendant did not start before make exited")
+        # The sweep on clean exit must have killed the descendant before the run
+        # returned; a still-held flock is the kernel-backed proof that it survived.
         _assert_fixture_lock_released(self, lock_file, "detached-stdio descendant")
-        time.sleep(0.7)
-        self.assertFalse(
-            leaked_marker.exists(),
-            "detached-stdio descendant outlived clean make exit and wrote marker",
-        )
 
+    @_requires_waitid
     def test_missing_tool_make_timeout_terminates_process_group_and_reaps_child(self):
         state_tmp = tempfile.TemporaryDirectory(prefix="satellites-timeout-locks-")
         self.addCleanup(state_tmp.cleanup)
@@ -3630,24 +3799,27 @@ class MissingToolGuidanceTest(unittest.TestCase):
             "time.sleep(30)"
         )
         stalling_stub = f"#!/bin/sh\nexec python3 -I -c {shlex.quote(child_code)}\n"
-        started = time.monotonic()
-        with self.assertRaises(subprocess.TimeoutExpired):
-            self._run_make_missing_tool(
-                "deny",
-                ci=False,
-                timeout=1.5,
-                grace=0.2,
-                cargo_stub_script=stalling_stub,
-                extra_env={
-                    "CHILD_LOCK": str(child_lock),
-                    "CHILD_READY": str(child_ready),
-                    "GRANDCHILD_LOCK": str(grandchild_lock),
-                    "GRANDCHILD_READY": str(grandchild_ready),
-                },
-            )
-        elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 10.0, f"timeout cleanup took too long: {elapsed:.2f}s")
-        self.assertTrue(child_ready.exists(), "stalling cargo stub did not start before timeout")
+        # The 1.5 s timeout counts only from grandchild readiness (the child writes
+        # its ready file first), so the fixture's slow python3 start is not charged to it.
+        with _clock_held_until_ready(self, grandchild_ready) as ready_at:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self._run_make_missing_tool(
+                    "deny",
+                    ci=False,
+                    timeout=1.5,
+                    grace=0.2,
+                    python3_start_delay=3.0,
+                    cargo_stub_script=stalling_stub,
+                    extra_env={
+                        "CHILD_LOCK": str(child_lock),
+                        "CHILD_READY": str(child_ready),
+                        "GRANDCHILD_LOCK": str(grandchild_lock),
+                        "GRANDCHILD_READY": str(grandchild_ready),
+                    },
+                )
+        elapsed = time.monotonic() - ready_at[0]
+        self.assertLess(elapsed, 10.0, f"timeout cleanup took too long after readiness: {elapsed:.2f}s")
+        self.assertTrue(child_ready.exists(), "stalling cargo stub never published its ready file")
         self.assertTrue(
             grandchild_ready.exists(),
             "SIGTERM-ignoring grandchild did not register before timeout",
@@ -3655,6 +3827,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         _assert_fixture_lock_released(self, child_lock, "cargo stub child")
         _assert_fixture_lock_released(self, grandchild_lock, "SIGTERM-ignoring grandchild")
 
+    @_requires_waitid
     def test_missing_tool_make_output_limit_terminates_and_sweeps_child(self):
         limit = 4096
         for stream_name in ("stdout", "stderr"):
@@ -3683,28 +3856,33 @@ class MissingToolGuidanceTest(unittest.TestCase):
                         'if [ "$1" = "nextest" ]; then exit 1; fi\n'
                         f"exec python3 -I -c {shlex.quote(noisy_code)}\n"
                     )
-                    started = time.monotonic()
-                    with self.assertRaises(CommandOutputLimitError) as raised:
-                        self._run_make_missing_tool(
-                            "test",
-                            ci=False,
-                            timeout=5.0,
-                            grace=0.2,
-                            max_stdout_bytes=limit,
-                            max_stderr_bytes=limit,
-                            cargo_stub_script=noisy_stub,
-                            extra_env={
-                                "NOISY_LOCK": str(lock_file),
-                                "NOISY_READY": str(ready_file),
-                            },
-                        )
-                    elapsed = time.monotonic() - started
-                    self.assertLess(elapsed, 4.0, f"output-limit handling took too long: {elapsed:.2f}s")
+                    with _clock_held_until_ready(self, ready_file) as ready_at:
+                        with self.assertRaises(CommandOutputLimitError) as raised:
+                            self._run_make_missing_tool(
+                                "test",
+                                ci=False,
+                                timeout=5.0,
+                                grace=0.2,
+                                max_stdout_bytes=limit,
+                                max_stderr_bytes=limit,
+                                cargo_stub_script=noisy_stub,
+                                extra_env={
+                                    "NOISY_LOCK": str(lock_file),
+                                    "NOISY_READY": str(ready_file),
+                                },
+                            )
+                    elapsed = time.monotonic() - ready_at[0]
+                    self.assertLess(
+                        elapsed,
+                        4.0,
+                        f"output-limit handling took too long after readiness: {elapsed:.2f}s",
+                    )
                     self.assertIn(stream_name, str(raised.exception))
                     self.assertIn(str(limit), str(raised.exception))
                     self.assertTrue(ready_file.exists(), "noisy cargo stub did not run")
                     _assert_fixture_lock_released(self, lock_file, f"{mode} {stream_name} child")
 
+    @_requires_waitid
     def test_bounded_command_setup_and_cleanup_failures_leave_no_leaked_child(self):
         tmp = tempfile.TemporaryDirectory(prefix="satellites-setup-fail-")
         self.addCleanup(tmp.cleanup)
@@ -3801,6 +3979,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
                 self.assertIsInstance(raised.exception.__cause__, OSError)
                 self.assertEqual(raised.exception.__cause__.errno, errno.ENOMEM)
 
+    @_requires_waitid
     def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
         proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
         self.assertNotEqual(proc_deny.returncode, 0, proc_deny.stderr)
@@ -3819,6 +3998,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         self.assertIn("test --workspace --doc --locked", test_calls)
         self.assertFalse(any(call.startswith("install") for call in test_calls))
 
+    @_requires_waitid
     def test_ci_missing_tool_paths_still_fail_closed(self):
         for target, tool, probe in (
             ("deny", "cargo-deny", "deny --version"),
@@ -3939,5 +4119,18 @@ class MissingToolGuidanceTest(unittest.TestCase):
                     extract_ci_tool_pins(parse_workflow_yaml(yaml_text))
 
 
+class _SkipSummaryResult(unittest.TextTestResult):
+    def printErrors(self):
+        super().printErrors()
+        if self.skipped and not self.showAll:
+            self.stream.writeln("Skipped tests:")
+            for test, reason in self.skipped:
+                self.stream.writeln(f"SKIP: {self.getDescription(test)} ({reason})")
+
+
+class _SkipSummaryRunner(unittest.TextTestRunner):
+    resultclass = _SkipSummaryResult
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(testRunner=_SkipSummaryRunner)

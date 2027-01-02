@@ -73,15 +73,15 @@ your own that must hold on both names each operation it is about:
   as `(deny network*)` is, gives way to every clause with one.
 
 ```rust,no_run
-# use cw_sandbox::rule::WriteScope;
-# use cw_sandbox::seatbelt::{self, Network, Profile};
+# #[cfg(unix)]
 # fn confine(
 #     read: &[String],
 #     modify: &[String],
-#     scope: &WriteScope<'_>,
+#     scope: &cw_sandbox::rule::WriteScope<'_>,
 #     scratch: &[std::path::PathBuf],
 #     own_clauses: &str,
 # ) -> Result<std::process::Command, Box<dyn std::error::Error>> {
+# use cw_sandbox::seatbelt::{self, Network, Profile};
 // A trial, not a file check: a process already inside a Seatbelt sandbox
 // cannot apply another profile.
 if !seatbelt::probe().available() {
@@ -195,13 +195,13 @@ so check that `test-support` is absent from the production dependency graph.
 Always use `Anchor::for_sandbox` in production. Its checks are unchanged.
 
 ```rust,no_run
-# use std::sync::Arc;
-# use cw_sandbox::broker::{Anchor, Handler, Limits, RunSocket, Server};
+# #[cfg(unix)]
 # fn serve(
 #     parent: &std::path::Path,
-#     handler: Arc<dyn Handler>,
+#     handler: std::sync::Arc<dyn cw_sandbox::broker::Handler>,
 #     sandbox: &mut std::process::Command,
 # ) -> Result<(), Box<dyn std::error::Error>> {
+# use cw_sandbox::broker::{Anchor, Limits, RunSocket, Server};
 // A private directory for this run, and the server on its socket. Until an
 // anchor is set, nobody is served.
 let server = Server::bind(RunSocket::create(parent)?, handler, Limits::default())?;
@@ -306,7 +306,7 @@ two answered refusals say are the handler's.
   grants. The crate does not log: what a caller may want to log is returned, as
   `Compiled::notices`, `Ruleset::vanished`, the broker's `Sweep` and the
   directories `Profile::pin_denied_ancestors` could not list, or handed to
-  `Handler::closed`.
+  `Handler::closed`, `Handler::watcher_failed` or `Handler::accept_failed`.
 
 Seatbelt's:
 
@@ -408,7 +408,9 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   carries one exchange.
 - **Waiting is bounded.** Every socket read and write has a timeout.
   A zero `Limits::operation` is refused before binding. If a worker cannot start
-  its cancellation watcher, it closes the connection without dispatching.
+  its cancellation watcher pipe or thread, it closes the connection without
+  calling `Handler::call` and reports the `io::Error` to
+  `Handler::watcher_failed`.
   The request deadline starts when a worker takes the connection.
   At most `Limits::in_flight` calls run (from 1 through `Limits::MAX_IN_FLIGHT`) and
   `Limits::queued` wait (at most `Limits::MAX_QUEUED`). The admission channel and
@@ -420,12 +422,13 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   and the server tries again with a short pause between tries. Linux keeps the
   connection waiting until then; macOS closes it.
 - **A handler that panics costs one connection.** A panic that unwinds out of
-  `Handler::call`, `Handler::refusal` or `Handler::closed` stays on the connection
+  `Handler::call`, `Handler::refusal`, `Handler::closed` or
+  `Handler::watcher_failed` stays on the connection
   it happened on, on a worker and on the accept thread alike. That peer sees a
   close, its request is not retried, and the worker and its place go on to the
   next connection. A panic in `call` or `refusal` is reported once, as
-  `Closed::HandlerPanicked`; a panic in `closed` or `accept_failed` is dropped with
-  what it was reporting.
+  `Closed::HandlerPanicked`; a panic in `closed`, `watcher_failed` or
+  `accept_failed` is dropped with what it was reporting.
 - **The socket is private to the user.** `RunSocket::create` checks the directory
   a run directory is created under with `cw_fs::dir::private_root`: that directory
   itself must be owned by the effective user, not a link, and carry no group or

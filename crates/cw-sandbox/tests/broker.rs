@@ -28,6 +28,8 @@ use cw_sandbox::broker::{
     exchange,
 };
 use std::io::{self, Read as _, Write as _};
+#[cfg(feature = "test-support")]
+use std::os::fd::AsFd as _;
 use std::os::fd::{FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
@@ -68,10 +70,13 @@ const SOCKET: &str = "CW_SANDBOX_TEST_SOCKET";
 struct Recording {
     /// When set, `refusal` and `closed` panic after they record.
     callbacks_panic: AtomicBool,
+    /// When set, `watcher_failed` panics after it records.
+    watcher_failed_panics: AtomicBool,
     calls: Mutex<Vec<(Vec<u8>, u32)>>,
     cancelled: AtomicBool,
     closed: Mutex<Vec<Closed>>,
     refusals: Mutex<Vec<Refusal>>,
+    watcher_failures: Mutex<Vec<(u32, Option<i32>)>>,
     released: AtomicBool,
 }
 
@@ -93,6 +98,14 @@ impl Recording {
 
     fn refusals(&self) -> Vec<Refusal> {
         self.refusals.lock().expect("refusals").clone()
+    }
+
+    #[cfg(feature = "test-support")]
+    fn watcher_failures(&self) -> Vec<(u32, Option<i32>)> {
+        self.watcher_failures
+            .lock()
+            .expect("watcher_failures")
+            .clone()
     }
 
     fn release(&self) {
@@ -161,6 +174,17 @@ impl Handler for Recording {
         assert!(
             !self.callbacks_panic.load(Ordering::SeqCst),
             "the fixture handler was asked to panic in closed"
+        );
+    }
+
+    fn watcher_failed(&self, pid: u32, error: io::Error) {
+        self.watcher_failures
+            .lock()
+            .expect("watcher_failures")
+            .push((pid, error.raw_os_error()));
+        assert!(
+            !self.watcher_failed_panics.load(Ordering::SeqCst),
+            "the fixture handler was asked to panic in watcher_failed"
         );
     }
 }
@@ -1498,4 +1522,163 @@ fn the_watcher_handles_disconnect_and_unwind_on_one_worker() {
             pid: std::process::id()
         }]
     );
+}
+
+#[cfg(feature = "test-support")]
+#[expect(
+    unsafe_code,
+    reason = "descriptor fixture: lowers this isolated child test process's soft RLIMIT_NOFILE"
+)]
+fn limit_descriptors(count: libc::rlim_t) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is initialized and live for both calls.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = count.min(limit.rlim_max);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn take_all_descriptors() -> Vec<OwnedFd> {
+    let mut held = Vec::new();
+    loop {
+        match io::stderr().as_fd().try_clone_to_owned() {
+            Ok(descriptor) => held.push(descriptor),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EMFILE), "{error}");
+                return held;
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "test-support", target_os = "linux"))]
+#[expect(
+    unsafe_code,
+    reason = "probes whether this kernel attaches SO_PEERPIDFD to accepted peers"
+)]
+fn server_holds_peer_pidfd(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd as _;
+    let mut pidfd: libc::c_int = -1;
+    let mut length = libc::socklen_t::try_from(size_of::<libc::c_int>()).unwrap_or(0);
+    // SAFETY: `pidfd` and `length` describe the output buffer exactly.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERPIDFD,
+            (&raw mut pidfd).cast(),
+            &raw mut length,
+        )
+    };
+    if rc == 0 && pidfd >= 0 {
+        // SAFETY: `getsockopt` returned a fresh descriptor we close immediately.
+        unsafe {
+            libc::close(pidfd);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(all(feature = "test-support", not(target_os = "linux")))]
+fn server_holds_peer_pidfd(_stream: &UnixStream) -> bool {
+    false
+}
+
+/// Runs in an isolated subprocess so lowering `RLIMIT_NOFILE` cannot affect
+/// other tests even under `cargo test`.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "child process for test_ancestor_watcher_failure_reports_and_keeps_serving"]
+fn watcher_failure_child() {
+    limit_descriptors(128);
+    let running = Running::start(limits(|limits| {
+        limits.in_flight = 1;
+        limits.queued = 0;
+    }));
+    running.anchor_self();
+    let socket = running.server.socket();
+    let pid = std::process::id();
+
+    assert_eq!(ask(socket, b"warmup"), "echo:warmup");
+
+    let mut expected_bodies = vec!["warmup".to_owned()];
+    let mut expected_failures = Vec::new();
+
+    for (round, panic_in_callback) in [(1, false), (2, true)] {
+        running
+            .handler
+            .watcher_failed_panics
+            .store(panic_in_callback, Ordering::SeqCst);
+        let free_before = take_all_descriptors().len();
+        assert!(
+            free_before >= 4,
+            "need headroom to admit a connection: {free_before}"
+        );
+
+        let mut failing = connect(socket);
+        // The single place is taken, so `failing` has been accepted and authenticated.
+        assert_eq!(ask(socket, b"probe"), "busy");
+
+        // Wait until the accept thread has dropped the refused probe's socket:
+        // only `failing`'s client end, server end, and optional Linux pidfd
+        // remain open above baseline.
+        let expected_free = free_before - 2 - usize::from(server_holds_peer_pidfd(&failing));
+        let deadline = Instant::now() + SETTLE;
+        let mut held = loop {
+            let held = take_all_descriptors();
+            if held.len() == expected_free {
+                break held;
+            }
+            drop(held);
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for probe descriptor to close in round {round} (expected {expected_free} free, baseline {free_before})"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+
+        // Leave exactly one free descriptor: `reauthenticate` opens at most
+        // one at a time, while `io::pipe()` needs two and fails with EMFILE.
+        drop(held.pop());
+        send(&mut failing, b"watcher-fail");
+        let answer = reply(&mut failing);
+        drop(held);
+        assert_eq!(answer, "closed", "round {round}");
+
+        let after = format!("after-{round}");
+        assert_eq!(ask(socket, after.as_bytes()), format!("echo:{after}"));
+        expected_bodies.push(after);
+        expected_failures.push((pid, Some(libc::EMFILE)));
+
+        assert_eq!(running.handler.bodies(), expected_bodies, "round {round}");
+        assert_eq!(running.handler.closed(), [], "round {round}");
+        assert_eq!(
+            running.handler.watcher_failures(),
+            expected_failures,
+            "round {round}"
+        );
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_watcher_failure_reports_and_keeps_serving() {
+    let binary = std::env::current_exe().expect("the test binary's path");
+    let status = Command::new(binary)
+        .args([
+            "--exact",
+            "watcher_failure_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .status()
+        .expect("run watcher_failure_child");
+    assert!(status.success(), "watcher_failure_child failed: {status}");
 }
