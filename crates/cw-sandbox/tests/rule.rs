@@ -41,7 +41,19 @@ fn touch(path: &Path) {
 }
 
 fn rule(root: &Path, tail: &str) -> String {
-    format!("{}/{tail}", root.display())
+    // Windows canonical paths start with a verbatim prefix whose '?' is
+    // a glob operator. Spell the rule as a normal drive or UNC path.
+    #[cfg(windows)]
+    let root = {
+        let path = root.to_str().expect("temporary path").replace('\\', "/");
+        match path.strip_prefix("//?/UNC/") {
+            Some(share) => format!("//{share}"),
+            None => path.strip_prefix("//?/").unwrap_or(&path).to_owned(),
+        }
+    };
+    #[cfg(not(windows))]
+    let root = root.display();
+    format!("{root}/{tail}")
 }
 
 #[test]
@@ -142,6 +154,16 @@ fn a_later_allow_overrides_an_earlier_deny_whatever_their_width() {
     let rules = ["!/work/a/b/c".to_owned(), "/work/**".to_owned()];
     let list = List::compile(&rules).expect("the rules translate");
     assert!(list.allows(Path::new("/work/a/b/c")));
+}
+
+#[test]
+fn an_exact_file_rule_matches_the_search_root_without_a_trailing_separator() {
+    let (_temp, root) = root();
+    let file = root.join("settings");
+    touch(&file);
+    let exact = rule(&root, "settings");
+
+    assert_eq!(expand(&[exact]).expect("expand"), BTreeSet::from([file]));
 }
 
 #[test]
