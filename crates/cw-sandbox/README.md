@@ -502,8 +502,12 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
   drops them first when the child holds the other end. A Landlock ruleset stays open
   the same way, close-on-exec, until its command is dropped.
 - A relative path is not resolved against a working directory: the crate reads none.
-  `rule::expand`, `rule::expand_each`, `Boundary::grants`, `Ruleset::new` and
-  `create_write_root` refuse one. `physical` collapses it by name and leaves it relative.
+  `rule::expand` and `rule::expand_each` refuse one with `Error::NoAncestor`, and
+  `bwrap::Rules::expand`, `bwrap::write_grants`, `bwrap::prepare_write_grants`,
+  `Boundary::grants`, `Ruleset::new` and `create_write_root` refuse one with
+  `Error::Relative` (for the three Bubblewrap entry points, for every rule form,
+  positive or `!`-marked, before reading the filesystem). `physical` collapses it by
+  name and leaves it relative.
 
 - `Profile::raw` is not read. A caller's line can allow anything, and a line placed
   after a deny outranks it. On macOS 27 a line that names a single operation, such as

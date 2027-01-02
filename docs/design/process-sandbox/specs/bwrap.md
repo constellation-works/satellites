@@ -48,6 +48,8 @@ pub fn probe_as(candidate: Option<&Path>, uid: u32, gid: u32) -> Probe;
 /// A write rule list, compiled and expanded by one walk.
 pub struct Rules<'a> { /* the list, its matches, what it mounts */ }
 impl<'a> Rules<'a> {
+    /// Every rule, positive or `!`-marked, must be absolute; otherwise `Error::Relative`
+    /// is returned before the filesystem is read.
     pub fn expand(modify: &'a [String], scope: Option<WriteScope<'a>>) -> Result<Self, Error>;
     /// What each wildcard rule matched, for a caller that compares after the run.
     pub fn expansion(&self) -> &Matches<'a>;
@@ -113,6 +115,8 @@ pub struct WriteGrant { pub rule: String, pub path: PathBuf, pub kind: PathKind 
 pub struct Unsatisfied { pub rule: String, pub path: PathBuf, pub reason: String }
 #[non_exhaustive]
 pub struct Prepared { pub created: Vec<PathBuf>, pub unsatisfied: Vec<Unsatisfied> }
+/// Both return `Error::Relative` for any relative rule, positive or `!`-marked,
+/// before reading the filesystem.
 pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>, Error>;
 pub fn prepare_write_grants(modify: &[String], root: &Path) -> Result<Prepared, Error>;
 ```
@@ -133,6 +137,7 @@ The module's own documentation gives the order a caller writes the clauses in.
 10. **A grant's path is created only where the rules grant it.** `write_grants` reads the narrow re-allows off the same list the plan mounts. `prepare_write_grants` creates an absent one inside the caller's root, a directory owner-only and a file empty, and refuses a path that is a link, resolves through one, leaves the root or exists as the wrong kind. Outside the root it creates nothing and returns the grant (`write_grants.rs`).
 11. **An empty environment, and no launch that is not real.** The command's environment is cleared, so the program gets what the caller adds and `PWD`, which Bubblewrap sets to the directory it starts the program in. A plan from `render_only` cannot be launched, and no plan can be off Linux.
 12. **A failed probe is a refusal.** `probe` runs `/bin/true` in the namespaces and mounts a plan starts from, with an empty environment, ten seconds and capped output. Anything but success is `Failed` or `Unselected`, never a weaker yes. `probe_as` drops the supplementary groups, the group and the user in the child before the wrapper runs (`probe.rs:115–138`).
+13. **Every rule is absolute.** `Rules::expand`, `write_grants` and `prepare_write_grants` refuse any relative rule—exact, trailing `/**` or wildcard, positive or `!`-marked—with `Error::Relative` before reading the filesystem, whatever the working directory holds. `prepare_write_grants` checks the rule list before canonicalizing `root`.
 
 ## 5. What it does not promise
 
@@ -158,6 +163,7 @@ Tests named here are in `crates/cw-sandbox/tests/`: `bwrap.rs` holds the argumen
 - **The kernel's answer.** A child writes where the rules allow and nowhere else, cannot write, create in or move a denied directory, and writes a re-allowed one inside it (`bwrap_enforce.rs`, `writes_follow_the_rules_in_order`). A directory above a deny cannot be renamed aside (`a_directory_above_a_deny_cannot_be_renamed_aside`), including when a covering bind or a narrow re-allow was written first (`a_directory_above_a_deny_inside_a_narrow_reallow_cannot_be_renamed_aside`, `a_deny_parent_covered_by_a_broader_bind_cannot_be_renamed_aside`; arguments in `bwrap.rs`, `a_deny_beneath_a_narrow_reallow_pins_its_writable_parents` and `a_deny_parent_covered_by_a_broader_bind_is_reanchored`). Under the private `/tmp` the same holds only with `restore_scratch`; without it the directory moves and a file is planted in the deny's place, which the test runs as its control (`a_deny_under_the_private_tmp_keeps_the_directories_above_it`).
 - **Descriptors.** With the path replaced after the plan was written, the child writes the object that was opened, for `bind_by_descriptor` and for `pin`; a path that has become a link, or lies behind one, is refused by `pin` (`a_descriptor_mount_is_the_object_that_was_opened`, `a_pinned_mount_is_what_was_checked_and_a_link_is_refused`).
 - **Hiding.** A masked directory shows the stand-in and a masked file reads empty; a hidden directory is empty and what the child writes there never reaches the host (`a_mask_shows_the_stand_in_and_an_empty_file`, `a_hidden_directory_is_empty_and_what_is_written_there_stays_inside`). With nested directories the mask starts and shows the stand-in, and a hidden directory lists nothing (`a_mask_of_nested_directories_starts_and_shows_the_stand_in`, `a_hidden_directory_does_not_name_what_is_hidden_beneath_it`). The refusals are in `bwrap.rs`, `a_mask_the_child_could_get_around_is_refused`, `a_listed_file_under_a_listed_directory_is_checked_for_other_mounts` and `what_a_mount_beneath_a_hidden_directory_shows_is_checked_elsewhere`, with a kernel mount table in `bwrap_enforce.rs`, `a_real_mount_beneath_a_hidden_directory_is_checked_elsewhere`; hiding a top-level directory of the host view succeeds there unless the caller granted a path at or inside it (`a_hide_on_the_host_view_succeeds_unless_the_plan_grants_inside_it`).
+- **Relative rules.** `bwrap_rule_entry_points_require_absolute_rules` in `bwrap.rs` checks that `Rules::expand`, `write_grants` and `prepare_write_grants` return `Error::Relative` for exact, trailing `/**`, wildcard, empty and `!!` rules (positive and `!`-marked), both alone and mixed with absolute rules, even when the path exists under the working directory or when the scope or preparation root does not exist, while absolute rules keep their results.
 
 **How the tests are held.** The enforcement tests skip, with a `SKIP:` line, on a host where the probe does not answer `Applied`. The Linux CI job verifies the runner’s preinstalled Bubblewrap and sets `CW_SANDBOX_REQUIRE_BWRAP=1`, which makes that skip a failure. The argument tests start from `render_only`, so the expected options are the same on Linux and macOS.
 

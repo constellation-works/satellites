@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use super::descriptor::open;
-use super::rule::{exact_or_subtree_root, is_narrow_reallow};
+use super::rule::{exact_or_subtree_root, is_narrow_reallow, require_absolute};
 use crate::error::{Error, Result};
 use crate::path::create_private_dir;
 use crate::rule::List;
@@ -86,8 +86,10 @@ pub struct Prepared {
 ///
 /// # Errors
 ///
+/// [`Error::Relative`] for any relative rule, positive or `!`-marked, and
 /// [`Error::Glob`] for a rule that cannot be compiled.
 pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>> {
+    require_absolute(modify)?;
     let list = List::compile(modify)?;
     let mut grants = Vec::new();
     for (index, rule) in modify.iter().enumerate() {
@@ -125,17 +127,21 @@ pub fn write_grants(modify: &[String]) -> Result<Vec<WriteGrant>> {
 ///
 /// # Errors
 ///
-/// [`Error::WritePath`] for a granted path that is a link, resolves
-/// through one, leaves `root`, or exists as the wrong kind of file;
-/// [`Error::Io`] and [`Error::Unresolved`] when the filesystem refuses.
+/// [`Error::Relative`] for any relative rule, positive or `!`-marked,
+/// checked before the filesystem is read; [`Error::Glob`] for a rule that
+/// cannot be compiled; [`Error::WritePath`] for a granted path that is a
+/// link, resolves through one, leaves `root`, or exists as the wrong kind
+/// of file; [`Error::Io`] and [`Error::Unresolved`] when the filesystem
+/// refuses.
 pub fn prepare_write_grants(modify: &[String], root: &Path) -> Result<Prepared> {
+    let grants = write_grants(modify)?;
     let root = root.canonicalize().map_err(|error| Error::Unresolved {
         what: "write grant preparation root",
         path: root.to_path_buf(),
         source: error,
     })?;
     let mut prepared = Prepared::default();
-    for grant in write_grants(modify)? {
+    for grant in grants {
         if ensure_path(&root, &grant, &mut prepared)? {
             prepared.created.push(grant.path);
         }

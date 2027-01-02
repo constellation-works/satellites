@@ -2801,3 +2801,146 @@ fn a_root_subtree_mounts_the_filesystem_root() {
     mount_all(&mut plan, &denied);
     assert_eq!(plan.args()[START.len()..], ["--ro-bind", "/", "/"]);
 }
+
+/// Every Bubblewrap rule entry point requires every rule, positive or
+/// `!`-marked, to be absolute before reading the filesystem, whatever the
+/// working directory holds.
+#[test]
+fn bwrap_rule_entry_points_require_absolute_rules() {
+    assert!(Path::new("Cargo.toml").is_file(), "working directory file");
+    assert!(Path::new("src").is_dir(), "working directory folder");
+    let (_dir, root) = root();
+    let workspace = root.join("workspace");
+    let src = workspace.join("src");
+    fs::create_dir_all(&src).expect("workspace src");
+    let missing_root = root.join("missing");
+
+    for rule in [
+        // Exact, existing in cwd and absent.
+        "Cargo.toml",
+        "!Cargo.toml",
+        "src",
+        "!src",
+        "src/absent",
+        "!src/absent",
+        "./Cargo.toml",
+        "!./Cargo.toml",
+        "../Cargo.toml",
+        "!../Cargo.toml",
+        // Trailing subtree, existing in cwd and absent.
+        "src/**",
+        "!src/**",
+        "absent/**",
+        "!absent/**",
+        "./src/**",
+        "!./src/**",
+        // Wildcard.
+        "*.toml",
+        "!*.toml",
+        "src/*.rs",
+        "!src/*.rs",
+        "**/.env",
+        "!**/.env",
+        "src/?",
+        "!src/?",
+        // Empty and double-bang.
+        "",
+        "!",
+        "!!/abs",
+    ] {
+        let (expected_what, expected_path) = match rule.strip_prefix('!') {
+            Some(denied) => ("deny rule", Path::new(denied)),
+            None => ("write rule", Path::new(rule)),
+        };
+        let assert_relative = |label: &str, error: Error| {
+            assert!(
+                matches!(
+                    &error,
+                    Error::Relative { what, path }
+                        if *what == expected_what && path.as_path() == expected_path
+                ),
+                "{label} ({rule:?}): {error:?}"
+            );
+        };
+
+        let solo = [rule.to_owned()];
+        assert_relative(
+            "Rules::expand",
+            Rules::expand(&solo, None).expect_err("relative rule must fail"),
+        );
+
+        // Checked before inspecting scope or canonicalizing the prep root.
+        let scope = WriteScope {
+            root: &missing_root,
+            rules: &solo,
+        };
+        assert_relative(
+            "Rules::expand scoped",
+            Rules::expand(&solo, Some(scope)).expect_err("relative scoped rule must fail"),
+        );
+        assert_relative(
+            "write_grants",
+            write_grants(&solo).expect_err("relative grant list must fail"),
+        );
+        assert_relative(
+            "prepare_write_grants",
+            prepare_write_grants(&solo, &missing_root).expect_err("relative prep list must fail"),
+        );
+
+        // Also refused when mixed with valid absolute rules.
+        let mixed = [
+            subtree(&workspace),
+            deny(&subtree(&src)),
+            subtree(&src.join("ok")),
+            rule.to_owned(),
+        ];
+        assert_relative(
+            "Rules::expand mixed",
+            Rules::expand(&mixed, None).expect_err("mixed relative rule must fail"),
+        );
+        assert_relative(
+            "write_grants mixed",
+            write_grants(&mixed).expect_err("mixed relative grant list must fail"),
+        );
+        assert_relative(
+            "prepare_write_grants mixed",
+            prepare_write_grants(&mixed, &missing_root).expect_err("mixed relative prep must fail"),
+        );
+    }
+
+    assert!(!missing_root.exists(), "missing root must not be created");
+
+    // Relative deny beside a writable root (the ORB-45264 case).
+    let relative_deny = [subtree(&src), deny("src/absent")];
+    let error = Rules::expand(&relative_deny, None).expect_err("relative deny must fail");
+    assert!(
+        matches!(
+            &error,
+            Error::Relative { what: "deny rule", path } if path == Path::new("src/absent")
+        ),
+        "{error:?}"
+    );
+
+    // Absolute exact, subtree and wildcard rules keep working.
+    let kept = workspace.join("kept.txt");
+    let nested = src.join("ok");
+    fs::write(&kept, b"").expect("kept file");
+    let absolute_rules = [
+        exact(&kept),
+        subtree(&workspace),
+        deny(&subtree(&src)),
+        format!("{}/*.toml", workspace.display()),
+        subtree(&nested),
+    ];
+    let rules = Rules::expand(&absolute_rules, None).expect("absolute rules expand");
+    assert!(rules.writable_roots().contains(&workspace));
+    assert!(rules.writable_roots().contains(&kept));
+    let grants = write_grants(&absolute_rules).expect("absolute write_grants");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].path, nested);
+    let prepared = prepare_write_grants(&absolute_rules, &workspace).expect("absolute prep");
+    assert_eq!(prepared.created, std::slice::from_ref(&nested));
+    assert!(nested.is_dir());
+    let rules = Rules::expand(&absolute_rules, None).expect("absolute rules expand after prep");
+    assert!(rules.writable_roots().contains(&nested));
+}
