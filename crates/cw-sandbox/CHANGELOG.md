@@ -17,6 +17,8 @@
   worker closes a connection because its cancellation watcher pipe or thread could not be started.
   Its default ignores it. A defaulted trait method follows `Handler::accept_failed` and avoids a
   breaking change to the exhaustive `Closed` enum while preserving the structured `io::Error`.
+- The opt-in `test-support` feature adds `broker::Server::wait_idle` to wait with a deadline until
+  no connection holds an admitted place.
 
 ### Changed
 

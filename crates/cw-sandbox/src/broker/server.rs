@@ -319,12 +319,27 @@ impl Default for Limits {
 /// `cancelled`, joins the workers and removes the socket and its directory.
 /// It waits for running handlers to return. Only [`Self::shutdown`] can say
 /// that the directory could not be removed.
+#[cfg_attr(
+    not(feature = "test-support"),
+    doc = "
+The default build excludes the test-only idle wait.
+
+```compile_fail,E0599
+use cw_sandbox::broker::Server;
+use std::time::Duration;
+fn check(server: &Server) {
+    let _ = server.wait_idle(Duration::ZERO);
+}
+```"
+)]
 pub struct Server {
     stop: Arc<AtomicBool>,
     wake: UnixStream,
     accept: Option<JoinHandle<()>>,
     workers: Vec<JoinHandle<()>>,
     anchor: Arc<AnchorSlot>,
+    #[cfg(feature = "test-support")]
+    admitted: Arc<Admission>,
     path: PathBuf,
     // Removed after the threads are joined: by `shutdown`, or when this
     // field is dropped.
@@ -370,7 +385,7 @@ impl Server {
         listener.set_nonblocking(true).map_err(kernel)?;
         let (wake, wakeup) = UnixStream::pair().map_err(kernel)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let admitted = Arc::new(AtomicUsize::new(0));
+        let admitted = Arc::new(Admission::default());
         let anchor = Arc::new(AnchorSlot::default());
         let pending = Arc::new(Mutex::new(pending));
 
@@ -399,7 +414,7 @@ impl Server {
             wakeup,
             anchor: Arc::clone(&anchor),
             queue,
-            admitted,
+            admitted: Arc::clone(&admitted),
             stop: Arc::clone(&stop),
             handler,
         };
@@ -413,6 +428,8 @@ impl Server {
             accept: Some(accept),
             workers,
             anchor,
+            #[cfg(feature = "test-support")]
+            admitted,
             path,
             socket: Some(socket),
         })
@@ -444,6 +461,26 @@ impl Server {
     #[must_use]
     pub fn socket(&self) -> &Path {
         &self.path
+    }
+
+    /// Wait up to `timeout` until no connection holds an admitted place.
+    ///
+    /// **Tests only.** Keep the `test-support` feature out of production
+    /// builds; Cargo unifies features, so check the production dependency
+    /// graph.
+    ///
+    /// During normal serving, a worker releases its place only after
+    /// handling returns and drops the connection's stream, peer, and anchor.
+    /// This does not wait for a refused [`Refusal::Busy`] connection on the
+    /// accept thread, which releases its tentative count before answering and
+    /// dropping the refused socket. Any duration is accepted, up to
+    /// [`Duration::MAX`].
+    ///
+    /// Returns `true` when the count reached zero before `timeout` elapsed.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        self.admitted.wait_idle(timeout)
     }
 
     /// Stop accepting, cancel what runs and join every thread. A second
@@ -545,6 +582,55 @@ enum AnchorState {
     Closed,
 }
 
+/// Count of admitted connections, plus an idle notification channel when
+/// `test-support` is enabled.
+#[derive(Debug, Default)]
+struct Admission {
+    count: AtomicUsize,
+    #[cfg(feature = "test-support")]
+    idle: (Mutex<()>, Condvar),
+}
+
+impl Admission {
+    fn acquire(&self) -> usize {
+        self.count.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        let previous = self.count.fetch_sub(1, Ordering::SeqCst);
+        #[cfg(feature = "test-support")]
+        if previous == 1 {
+            // Take and drop the mutex before notifying so a waiter that
+            // observed a nonzero count cannot miss the notification.
+            drop(self.idle.0.lock());
+            self.idle.1.notify_all();
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = previous;
+    }
+
+    #[cfg(feature = "test-support")]
+    fn wait_idle(&self, timeout: Duration) -> bool {
+        let started = Instant::now();
+        let Ok(mut guard) = self.idle.0.lock() else {
+            return false;
+        };
+        loop {
+            if self.count.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            let remaining = time_left(started, timeout);
+            if remaining.is_zero() {
+                return false;
+            }
+            let Ok((next, _)) = self.idle.1.wait_timeout(guard, remaining) else {
+                return false;
+            };
+            guard = next;
+        }
+    }
+}
+
 /// An authenticated connection waiting for a worker.
 struct Admitted {
     stream: UnixStream,
@@ -559,7 +645,7 @@ struct Acceptor {
     wakeup: UnixStream,
     anchor: Arc<AnchorSlot>,
     queue: SyncSender<Admitted>,
-    admitted: Arc<AtomicUsize>,
+    admitted: Arc<Admission>,
     stop: Arc<AtomicBool>,
     handler: Arc<dyn Handler>,
 }
@@ -614,8 +700,8 @@ impl Acceptor {
                 return;
             }
         };
-        if self.admitted.fetch_add(1, Ordering::SeqCst) >= self.bound {
-            self.admitted.fetch_sub(1, Ordering::SeqCst);
+        if self.admitted.acquire() >= self.bound {
+            self.admitted.release();
             let busy = Refusal::Busy {
                 in_flight: self.limits.in_flight,
                 queued: self.limits.queued,
@@ -633,7 +719,7 @@ impl Acceptor {
         if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
             self.queue.try_send(admitted)
         {
-            self.admitted.fetch_sub(1, Ordering::SeqCst);
+            self.admitted.release();
         }
     }
 
@@ -693,7 +779,7 @@ impl Acceptor {
 struct Worker {
     limits: Limits,
     pending: Arc<Mutex<Receiver<Admitted>>>,
-    admitted: Arc<AtomicUsize>,
+    admitted: Arc<Admission>,
     stop: Arc<AtomicBool>,
     handler: Arc<dyn Handler>,
 }
@@ -807,11 +893,11 @@ impl Worker {
 }
 
 /// One admitted connection's place in the bound, given back on drop.
-struct Place<'a>(&'a AtomicUsize);
+struct Place<'a>(&'a Admission);
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.release();
     }
 }
 
