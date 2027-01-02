@@ -13,9 +13,9 @@
 
 ### Changed
 
-- When `dir::private_root` refuses a directory above the path, its error says why: other users can
-  write to it, with its mode and the `chmod` that fixes it, or it is not a directory. The error's
-  kind is the same.
+- When `dir::private_root` refuses a shared-writable, non-sticky directory above the path or a
+  non-directory ancestor, its diagnostic says why. Both cases still return `Error::Io` (`Kind::Io`)
+  with an underlying `PermissionDenied` I/O error.
 
 ### Documentation
 
