@@ -87,11 +87,33 @@ A segment ending in a possible token can stay buffered across flushes.
 The stream needs the next finalized character or EOF to decide the token’s
 right boundary. A continuation can extend the token within the line limit.
 It can be an identifier character or one that the token’s own rule accepts,
-such as the dot in a `ghs_` token. A token moved to the next line is still
-matched with the text before it. At the limit a longer shape can still
-split. A provider token longer than the line has its first line masked,
-even if a later identifier character would have suppressed it. The rest can
-be missed. Always collect `finish()`.
+such as the dot in a `ghs_` token. At the limit a longer shape can still
+split.
+
+At the 8 KiB line limit (8,192 bytes), the next finalized character decides a
+provider token that its rule has matched up to the limit. Length alone does
+not make a token: a prefix the rule does not match, such as `AIza` followed by
+more characters than its pattern allows, is left alone, as in one-shot
+matching.
+
+- The rule accepts the character, so the token continues past the limit. Its
+  first line is masked and the rest can be missed. One-shot matching masks the
+  whole token unless an identifier character follows its end; then the stream
+  still masks the first line.
+- The rule rejects the character, and it is not an identifier character. The
+  token ends at the limit and is masked.
+- The rule rejects the character, and it is an identifier character. The token
+  ends at the limit and is not masked, as in one-shot matching.
+
+When the character is an identifier character or one the rule accepts, and the
+token starts after the segment's first byte, the cut moves back to the token's
+start, and the token starts the next line. The stream keeps the original text
+before the cut, with its live matches, and matches the token again with that
+text in front. A context rule that covers the token therefore still applies.
+Matches that end before the cut are dropped, so the kept text is never
+rendered again. It is released when the segment that starts with the token is
+rendered or split. It is not counted against `max_pending_bytes`.
+Always collect `finish()`.
 
 A context rule can also see a new line
 start or word boundary. For example, flushing after the `x` in
@@ -101,12 +123,19 @@ across two calls to `push` without flushing leaves it unchanged.
 A possible PEM header and an unfinished private-key block stay buffered
 separately. A missing footer masks the block through EOF.
 
-`max_pending_bytes` limits the live bytes still undecided after a push
-(default 65,536). It excludes the current line, the line kept before a moved
-token and the PEM buffer. Budget for those separately when reading unbounded
-input. On `Error::PendingLimit` the stream has accepted none of that chunk.
-Retry with a different slice or finish the accepted prefix. Never forward
-the refused bytes unchanged.
+`max_pending_bytes` limits the original bytes still held for live matching
+(default 65,536). They run from the first byte not yet passed to the line
+stage through the last byte received, including an undecided escape. The
+check runs after each chunk. A chunk that would leave more than the limit is
+refused with `Error::PendingLimit`, and the stream has accepted none of it.
+Retry with a different slice or finish the accepted prefix. Never forward the
+refused bytes unchanged.
+
+The line stage is not counted. The current segment (8 KiB, or more when a live
+match runs past the limit), the text kept before a moved token and the PEM
+buffer are held separately. The PEM buffer holds a private-key block from its
+header to its end marker or EOF, with no size limit of its own. Budget for it
+separately when reading unbounded input.
 
 A marker callback sees a public label and the byte length. It must be
 deterministic and safe in every surrounding and return the same marker at
