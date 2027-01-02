@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The README's Example section says that the example requests `0700` for its temporary directory
+  and nested `store`, subject to the umask. It needs owner write and search permissions on the
+  temporary directory and all owner permissions on `store`, so it shows `umask 0022` before
+  `cargo run`, and asks for a umask that preserves those permissions when the example is copied
+  into a project of your own. The example's rustdoc states the same requirement.
+
 ## 0.1.2
 
 ### Added
@@ -25,8 +35,7 @@
 - The example requests `0700` for its temporary root and nested store, subject to the umask. The
   root needs owner write and search permissions to create the store; the store needs owner
   permissions for the later file operations. A umask that removes owner write or search can
-  prevent nested creation (for example, `0777` leaves the root at `0000`). The README states this
-  requirement for running or copying the example.
+  prevent nested creation (for example, `0777` leaves the root at `0000`).
 
 ## 0.1.1
 
