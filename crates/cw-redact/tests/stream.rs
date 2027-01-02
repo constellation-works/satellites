@@ -891,3 +891,35 @@ fn flush_can_create_a_word_boundary_or_line_start_for_context_rules() {
         assert_eq!(out, flushed);
     }
 }
+
+/// Only a whole line shows whether the quotes on it pair up. Until then, the
+/// text after the shared quote can be the start of a value.
+#[test]
+fn a_cut_line_keeps_the_text_after_a_shared_quote_masked() {
+    let filter = Redactor::builder().build().unwrap();
+    let head = "api_key=\"x_api_key=\" other";
+    let masked = "api_key=\"[REDACTED:double-quoted]\"[REDACTED:double-quoted]";
+    // At a flush, on both sides of the cut.
+    for (first, second, expected) in [
+        (head, " more\"\n", format!("{masked} more\"\n")),
+        ("say \"", &format!("{head}\n"), format!("say \"{masked}\n")),
+    ] {
+        let mut stream = filter.stream();
+        let mut out = stream.push(first).unwrap();
+        out += &stream.flush().unwrap();
+        out += &stream.push(second).unwrap();
+        out += &stream.finish().unwrap();
+        assert_eq!(out, expected);
+    }
+    // At the line limit.
+    let pad = format!("{} ", ".".repeat(8191 - head.len()));
+    let mut stream = filter.stream();
+    let out = stream.push(&format!("{pad}{head} more\"\n")).unwrap();
+    assert_eq!(out, format!("{pad}{masked} more\"\n"));
+    assert_eq!(stream.finish().unwrap(), "");
+    // A line that ends after a flush between lines is whole.
+    let mut stream = filter.stream();
+    let mut out = stream.push("first\n").unwrap() + &stream.flush().unwrap();
+    out += &stream.push("api_key=\"x_api_key=\" public\n").unwrap();
+    assert_eq!(out, "first\napi_key=\"[REDACTED:double-quoted]\" public\n");
+}

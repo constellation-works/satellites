@@ -470,6 +470,157 @@ fn consecutive_quoted_assignments_are_each_masked() {
     }
 }
 
+/// A complete value can end in an assignment of its own. The quote after it
+/// closes the value, so the text that follows is public.
+#[test]
+fn a_value_that_ends_in_an_assignment_leaves_the_following_text() {
+    let filter = Redactor::builder().build().unwrap();
+    for (quote, other, id) in [('\'', '"', "single-quoted"), ('"', '\'', "double-quoted")] {
+        for value in [
+            "x_api_key=".to_owned(),
+            "demo x_api_key: ".to_owned(),
+            format!("{other}demo{other} x_api_key="),
+            format!("it{other}s x_api_key="),
+        ] {
+            for tail in [
+                String::new(),
+                " public".to_owned(),
+                format!(" public {quote}tail{quote}"),
+                ", next=ok".to_owned(),
+                "})".to_owned(),
+                " | next".to_owned(),
+                format!(" y_api_key={quote}[REDACTED:{id}]{quote} public"),
+            ] {
+                for end in ["", "\n", "\r\nnext line"] {
+                    let input = format!("run api_key={quote}{value}{quote}{tail}{end}");
+                    let expected = format!("run api_key={quote}[REDACTED:{id}]{quote}{tail}{end}");
+                    assert_eq!(filter.text(&input), expected, "{input:?}");
+                    assert_eq!(filter.text(&expected), expected);
+                    support::every_split(&filter, &input, false).unwrap();
+                }
+            }
+        }
+    }
+    let input = r#"{"api_key":"x_api_key=","safe":12}"#;
+    let expected = r#"{"api_key":"[REDACTED:double-quoted]","safe":12}"#;
+    assert_eq!(filter.text(input), expected);
+}
+
+/// The same quote can also open the last value. Any sign of that keeps the text
+/// after it masked.
+#[test]
+fn a_quote_that_can_open_a_value_still_does() {
+    let filter = Redactor::builder().build().unwrap();
+    for (quote, other) in [('\'', '"'), ('"', '\'')] {
+        for input in [
+            // Text attached to the quote, directly or after a separator.
+            format!("api_key={quote}x_api_key={quote}other{quote} after"),
+            format!("api_key={quote}x_api_key={quote};other"),
+            format!("api_key={quote}x_api_key={other}{quote}other"),
+            // A stray quote before or after, so the value starts with a space.
+            format!("{quote}demo api_key={quote} x_api_key={quote} other{quote} after"),
+            format!("api_key={quote} x_api_key={quote} other{quote} after"),
+            format!("it{quote}s api_key={quote}x_api_key={quote} other"),
+            // The outer key can belong to an earlier value.
+            format!("api_key={quote}demo{quote}y_api_key={quote}x_api_key={quote} other"),
+            // The nested value opens in the other quote style.
+            format!("api_key={quote}x_api_key={other}{quote} other"),
+            format!("api_key={quote}x_api_key={other}{quote} other{other} after"),
+            // An escaped quote can be a stray one.
+            format!(r"api_key={quote}x_api_key={quote} other\{quote} after"),
+            format!(r"api_key={quote}x_api_key={quote} other\{quote} more{quote} after"),
+            format!(r"api_key={quote}it\{quote}s x_api_key={quote} other"),
+            // The nested value is not empty.
+            format!("api_key={quote}x_api_key={other}demo{quote} other"),
+            // The value after the public text is a real one.
+            format!("api_key={quote}x_api_key={quote} y_api_key={quote} other{quote} after"),
+        ] {
+            for end in ["", "\n", "\r\n"] {
+                let input = format!("{input}{end}");
+                let masked = filter.text(&input);
+                assert!(!masked.contains("other"), "{input:?} {masked:?}");
+                assert_eq!(filter.text(&masked), masked, "{input:?}");
+                support::every_split(&filter, &input, false).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_match_over_the_end_of_a_value_masks_on_to_the_next_end() {
+    let filter = Redactor::builder().build().unwrap();
+    for (input, expected) in [
+        (
+            r#"api_key='x_api_key="'"#,
+            "api_key='[REDACTED:single-quoted]",
+        ),
+        (
+            r#"api_key="x_api_key='" demo"#,
+            "api_key=\"[REDACTED:double-quoted]",
+        ),
+        (
+            r#"api_key='x_api_key="'demo" after"#,
+            "api_key='[REDACTED:single-quoted]",
+        ),
+        (
+            r#"api_key='x_api_key="'demo" after' public"#,
+            "api_key='[REDACTED:single-quoted]' public",
+        ),
+        (
+            r#"api_key="x_api_key='"demo' after" public"#,
+            "api_key=\"[REDACTED:double-quoted]\" public",
+        ),
+        ("?key=x_api_key=&demo after", "?key=[REDACTED:query] after"),
+        (
+            r#"aws_secret_access_key="demo value" after"#,
+            "aws_secret_access_key=[REDACTED:aws-assignment] after",
+        ),
+        (
+            r#"aws_secret_access_key='"api_key='"& after"#,
+            "aws_secret_access_key=[REDACTED:aws-assignment] after",
+        ),
+    ] {
+        for end in ["", "\n", "\r\nnext line"] {
+            let input = format!("{input}{end}");
+            let expected = format!("{expected}{end}");
+            assert_eq!(filter.text(&input), expected, "{input:?}");
+            assert_eq!(filter.text(&expected), expected);
+            support::every_split(&filter, &input, false).unwrap();
+        }
+    }
+}
+
+#[test]
+fn nested_assignments_are_unchanged_by_a_second_pass() {
+    let filter = Redactor::builder().build().unwrap();
+    let quotes = ["", "'", "\"", r"\'", "\\\""];
+    for prefix in ["", "it's ", "Authorization: "] {
+        for outer in ["'", "\""] {
+            for inner in quotes {
+                for value in ["", "demo", " demo"] {
+                    for (close, end) in [("", ""), ("", outer), (inner, ""), (inner, outer)] {
+                        for tail in ["", " after", "demo", " it's", " \"after\"", ",\"safe\":1}"] {
+                            for line in ["", "\n", "\r\nnext"] {
+                                let input = format!(
+                                    "{prefix}api_key={outer}x_api_key={inner}{value}{close}{end}{tail}{line}"
+                                );
+                                let masked = filter.text(&input);
+                                assert_eq!(filter.text(&masked), masked, "{input:?}");
+                                let stream = |text: &str| {
+                                    let mut stream = filter.stream();
+                                    stream.push(text).unwrap() + &stream.finish().unwrap()
+                                };
+                                let masked = stream(&input);
+                                assert_eq!(stream(&masked), masked, "{input:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn header_and_standalone_bearer_differences_are_deliberate() {
     let filter = Redactor::builder()

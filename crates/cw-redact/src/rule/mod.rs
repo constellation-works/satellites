@@ -1,11 +1,15 @@
 //! Rules identify only the credential capture within its surrounding context.
 
 mod builtin;
+mod quote;
 
 use regex::Regex;
 use std::collections::BTreeSet;
 
 use crate::{Error, Finding};
+use quote::{Quotes, Value};
+
+pub(crate) use builtin::ends;
 
 /// The precision-oriented profile for prose.
 #[derive(Clone, Copy, Debug, Default)]
@@ -142,8 +146,10 @@ impl Rules {
         text: &str,
         active: &[bool],
         live: &[Finding],
+        whole: bool,
         found: &mut Vec<Finding>,
     ) {
+        let mut values = Vec::new();
         for ((rule, pattern, _), enabled) in self.entries.iter().zip(active) {
             if !enabled {
                 continue;
@@ -158,10 +164,51 @@ impl Rules {
             // search again from the opening quote and not from the end of the
             // match. A key stands before that quote, so this advances.
             let mut start = 0;
+            let mut past = 0;
             while let Some(captures) = pattern.captures_at(text, start) {
-                found.extend(self.capture(rule, &captures, text, 0, live));
-                start = secret(rule, &captures).map_or(text.len(), |hit| hit.start() - 1);
+                let Some(hit) = secret(rule, &captures) else {
+                    break;
+                };
+                start = hit.start() - 1;
+                let apart = captures.get_match().start() >= past;
+                if apart {
+                    past = captures.get_match().end();
+                }
+                let span = hit.range();
+                values.push((
+                    Value { span, apart },
+                    self.capture(rule, &captures, text, 0, live),
+                ));
             }
+        }
+        // The quote that ends a complete value can look like the start of the
+        // next one. Drop a match that took only the public text after it.
+        values.sort_by_key(|(value, _)| value.span.start);
+        let mut quotes = None;
+        let mut closed: [Option<Value>; 2] = [None, None];
+        for (value, hit) in values {
+            let mut passed = closed
+                .iter()
+                .flatten()
+                .filter(|outer| outer.passed_by(&value))
+                .peekable();
+            let public = whole
+                && passed.peek().is_some()
+                && passed.all(|outer| {
+                    outer.followed_by(&value, text)
+                        && quotes
+                            .get_or_insert_with(|| Quotes::new(text))
+                            .close(text, &outer.span)
+                });
+            if public {
+                continue;
+            }
+            // Keep the last complete value in each quote style.
+            let quote = &text[value.span.start - 1..value.span.start];
+            if text[value.span.end..].starts_with(quote) {
+                closed[usize::from(quote == "\"")] = Some(value);
+            }
+            found.extend(hit);
         }
     }
 

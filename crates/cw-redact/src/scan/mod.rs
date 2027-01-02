@@ -2,6 +2,7 @@
 
 mod percent;
 mod run;
+mod settle;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,7 @@ use percent::Percent;
 
 pub(crate) use percent::{PercentState, Token};
 pub(crate) use run::Run;
+pub(crate) use settle::settle;
 
 /// One contiguous union of overlapping matches in the original UTF-8 input.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -32,6 +32,22 @@ follows:
   `'demo\'|next`: the value is masked to the end of the line. Put a space
   after an operator to keep the command that follows it.
 
+A quoted value can end in an assignment of its own, as in
+`api_key="x_api_key=" text`. The quote after it closes the value, so the
+text that follows stays. In these cases the quote can be the start of a value
+instead, and the text is masked:
+
+- It is attached to the quote, directly or after a separator.
+- Another quote of the same style on the line has no partner.
+- The first key is itself part of an earlier value.
+- A flush or the line limit cuts the line in a stream.
+
+When another match covers the character that ends a value, as in
+`api_key='x_api_key="'demo" text`, the value is masked up to the next
+character that can end it. Here that is the end of the line. This keeps the
+output the same when it is redacted again. A live value does not extend a
+match this way.
+
 The maximum live-value length counts a single complete match, including
 base64 symbols shared with neighboring bytes. A fully percent-encoded
 value takes three times its byte length. Overlapping matches can form a

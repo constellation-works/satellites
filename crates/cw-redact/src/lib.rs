@@ -182,7 +182,7 @@ impl Redactor {
     /// Find merged spans in original byte coordinates without copying secret text.
     pub fn scan(&self, input: &str) -> Vec<Finding> {
         let (live, active) = self.matcher.find(input);
-        let mut hits = self.candidates(input, &live, &active);
+        let mut hits = self.candidates(input, &live, &active, true);
         hits.extend(live);
         scan::merge(hits)
     }
@@ -199,9 +199,16 @@ impl Redactor {
         output
     }
 
-    fn candidates(&self, input: &str, live: &[Finding], active: &[bool]) -> Vec<Finding> {
+    // `whole` is false when the text starts or ends inside a line.
+    fn candidates(
+        &self,
+        input: &str,
+        live: &[Finding],
+        active: &[bool],
+        whole: bool,
+    ) -> Vec<Finding> {
         let mut hits = Vec::new();
-        self.rules.find(input, active, live, &mut hits);
+        self.rules.find(input, active, live, whole, &mut hits);
         if !live.is_empty() {
             // A delimiter of equal byte width preserves source offsets while
             // exposing a token immediately following a known secret.
@@ -210,7 +217,7 @@ impl Redactor {
                 masked.replace_range(hit.span.clone(), &"\0".repeat(hit.span.len()));
             }
             let mut extra = Vec::new();
-            self.rules.find(&masked, active, &[], &mut extra);
+            self.rules.find(&masked, active, &[], whole, &mut extra);
             for hit in live {
                 self.rules
                     .exposed(input, hit.span.end, active, live, &mut hits);
@@ -225,6 +232,7 @@ impl Redactor {
                 }
             }
         }
+        scan::settle(input, &mut hits);
         hits
     }
 
