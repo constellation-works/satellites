@@ -18,7 +18,7 @@ no record and no file name.
 | `dir::private_root(path, create)` | Check a private directory and its Unix ancestors before sharing the absolute path across operations; the path keeps system links (macOS's `/var`), which `stage_copy` and `read_consistent` refuse |
 | `inspect_file(path)` / `inspect_dir(path)` | `false` when absent; refused when unsafe |
 | `stage_copy(live)` | Copy a private tree into a unique, editable sibling; `StagedDir::publish` exchanges it with the live tree |
-| `rename_new(from, to)` | Rename a directory to a name that must be free, then sync its parent; never replaces anything |
+| `rename_new(from, to)` | Rename a directory to a name nothing occupies, then sync its parent; never replaces anything (on macOS a destination naming the source is not refused, see below) |
 | `read_consistent(live, attempts, read)` | Return a complete read or retry when publication changed its generation |
 | `Lock::acquire(path, label, wait)` | Exclusive advisory lock, waiting up to `wait` |
 
@@ -147,7 +147,7 @@ read. It retries even when the read returned an error. Hold the writer lock acro
 entire stage-and-publish operation, and publish every change to the live tree through this
 helper so the reader can use directory identity as the generation.
 
-## Renaming to a free name
+## Renaming without replacing
 
 `rename_new(from, to)` puts a prepared directory in place without the risk of replacing
 what is there. `std::fs::rename` replaces an empty directory, and checking first leaves a
@@ -157,7 +157,7 @@ those above either name, and it follows links above them.
 
 | `RenameError` | What it means | Renamed |
 |---|---|---|
-| `Occupied` | Something is at the new name: a file, a directory, even an empty one, or a link, even a dangling one | No |
+| `Occupied` | Something is at the new name: a file, a directory, even an empty one, or a link, even a dangling one. On macOS the source itself is not refused; see below | No |
 | `Unsupported` | This filesystem or platform has no such rename. There is no fallback | No |
 | `NotRenamed` | Any other failure | No |
 | `Unsynced` | The parent directory could not be synced, so a crash can still undo the rename | Yes |
@@ -166,8 +166,9 @@ those above either name, and it follows links above them.
   crash.
 - On Linux a filesystem answers `EINVAL` both when it has no such rename and when it cannot
   store the name. Both are `Unsupported`, with the system's error as the source.
-- On macOS a new name that already means the directory itself is not refused. The same path
-  stays as it is, and on a volume that ignores case a new spelling takes effect.
+- On macOS a new name that already means the directory itself is not refused, which is the one
+  exception to `Occupied`. The same path stays as it is, and on a volume that ignores case a new
+  spelling takes effect. The parent is still synced, so a failed sync is `Unsynced`.
 
 ## The lock
 
