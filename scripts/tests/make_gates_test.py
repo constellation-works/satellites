@@ -2,6 +2,7 @@
 """Exercise Make gate command boundaries in isolated temporary checkouts."""
 import ctypes
 import errno
+from functools import wraps
 import os
 from pathlib import Path
 import selectors
@@ -23,6 +24,22 @@ DRAIN_WAIT_SECONDS = 2.0
 POLL_INTERVAL_SECONDS = 0.02
 MAX_OUTPUT_BYTES = 1024 * 1024
 READ_CHUNK_BYTES = 65536
+REQUIRE_WAITID_ENV = "MAKE_GATES_REQUIRE_WAITID"
+WAITID_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+
+
+def _requires_waitid(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        missing = [f"os.{name}" for name in WAITID_ATTRS if not hasattr(os, name)]
+        if missing:
+            reason = "requires " + ", ".join(missing)
+            if os.environ.get(REQUIRE_WAITID_ENV) == "1":
+                self.fail(f"{REQUIRE_WAITID_ENV}=1: {reason}")
+            self.skipTest(reason)
+        return method(self, *args, **kwargs)
+
+    return wrapper
 
 FORBIDDEN_INHERITED_VARS = (
     "MAKEFLAGS",
@@ -209,9 +226,6 @@ def _wait_process(
             if sel.get_map():
                 events = sel.select(timeout=min(POLL_INTERVAL_SECONDS, remaining))
             else:
-                if not (hasattr(os, "waitid") and hasattr(os, "WNOWAIT")):
-                    stop_reason = "exited"
-                    break
                 time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
                 events = ()
             for key, _ in events:
@@ -458,6 +472,7 @@ if args and args[0] == "test":
         self.assertEqual(isolated["HOME"], str(self.root / "home"))
         self.assertEqual(isolated["TMPDIR"], str(self.root / "tmp"))
 
+    @_requires_waitid
     def test_deny_and_standards(self):
         self.assertNotEqual(self.run_make("deny", MISSING="1").returncode, 0)
         self.assertNotEqual(self.run_make("standards-check").returncode, 0)
@@ -484,6 +499,7 @@ if args and args[0] == "test":
             self.assertNotEqual(self.run_make("deny", STALE="1").returncode, 0)
             self.assertEqual(lock.read_text(), "stale")
 
+    @_requires_waitid
     def test_broker_fallback(self):
         scripts = self.root / "scripts/tests"
         scripts.mkdir(parents=True)
@@ -500,6 +516,7 @@ if args and args[0] == "test":
         self.assertIn("'test-support'", runs)
         self.assertIn("'test_ancestor'", runs)
 
+    @_requires_waitid
     def test_downstream_argument(self):
         bindir = self.root / "bin"
         bindir.mkdir()
@@ -512,6 +529,7 @@ if args and args[0] == "test":
         self.assertEqual((self.root / "args").read_text().splitlines()[-2:], ["--", path])
         self.assertFalse((self.root / "injected").exists())
 
+    @_requires_waitid
     def test_formatter_interleaving_and_status(self):
         ready = self.root / "ready"
         release = self.root / "release"
@@ -530,6 +548,7 @@ if args and args[0] == "test":
         self.assertNotIn("unstable on this toolchain", second.stderr)
         self.assertEqual(self.run_make("fmt-check").returncode, 0)
 
+    @_requires_waitid
     def test_fifo_wait_fails_when_first_formatter_exits_early(self):
         ready = self.root / "ready"
         release = self.root / "release"
@@ -551,6 +570,7 @@ if args and args[0] == "test":
         self.assertIn("exited", str(ctx.exception))
         self.assertIn("release", str(ctx.exception))
 
+    @_requires_waitid
     def test_fifo_wait_and_command_enforce_deadlines(self):
         ready = self.root / "ready"
         release = self.root / "release"
@@ -583,6 +603,37 @@ if args and args[0] == "test":
                 timeout=0.2,
             )
         self.assertLess(time.monotonic() - start, 5.0)
+
+    def test_missing_waitid_skips_or_fails_when_required(self):
+        @_requires_waitid
+        def supervised(_self):
+            self.fail("supervised test ran without waitid")
+
+        for name in WAITID_ATTRS:
+            with self.subTest(missing=name), mock.patch.dict(os.__dict__):
+                os.__dict__.pop(name, None)
+                with mock.patch.dict(os.environ, {REQUIRE_WAITID_ENV: "0"}):
+                    with self.assertRaises(unittest.SkipTest) as skipped:
+                        supervised(self)
+                    self.assertIn(f"os.{name}", str(skipped.exception))
+                with mock.patch.dict(os.environ, {REQUIRE_WAITID_ENV: "1"}):
+                    with self.assertRaises(AssertionError) as failed:
+                        supervised(self)
+                    self.assertIn(REQUIRE_WAITID_ENV, str(failed.exception))
+
+    def test_closed_pipes_do_not_mean_live_child_exited_without_waitid(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+             "os.close(1); os.close(2); time.sleep(30)"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True, close_fds=True,
+        )
+        self.addCleanup(self._cleanup_process, proc)
+        # Hide waitid even on Linux to exercise the unsupported branch.
+        with mock.patch.dict(os.__dict__):
+            os.__dict__.pop("waitid", None)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                _wait_process(proc, timeout=0.2, grace=0.1)
 
     def test_stop_gives_group_members_grace_after_leader_exits(self):
         grace = 1.0
@@ -779,11 +830,24 @@ if args and args[0] == "test":
                     ],
                 )
 
+    @_requires_waitid
     def test_help(self):
         help_text = self.run_make("help").stdout
         self.assertIn("downstream-test", help_text)
         self.assertNotIn("everything above", help_text)
 
 
+class _SkipSummaryResult(unittest.TextTestResult):
+    def printErrors(self):
+        super().printErrors()
+        if self.skipped and not self.showAll:
+            for test, reason in self.skipped:
+                self.stream.writeln(f"SKIP: {self.getDescription(test)} ({reason})")
+
+
+class _SkipSummaryRunner(unittest.TextTestRunner):
+    resultclass = _SkipSummaryResult
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(testRunner=_SkipSummaryRunner)
