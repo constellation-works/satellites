@@ -6,8 +6,11 @@
 
 - `rule::expand` and `rule::expand_each` return `Error::NoAncestor` for every
   relative rule, including one whose prefix exists below the working directory and used to expand.
-  `bwrap::Rules::expand` refuses a relative rule that needs expansion (one with a wildcard other
-  than a trailing `/**`) the same way.
+- `bwrap::Rules::expand`, `bwrap::write_grants` and `bwrap::prepare_write_grants` return
+  `Error::Relative` for every relative rule—exact, trailing `/**` or wildcard, positive or
+  `!`-marked—before reading the filesystem, whatever the working directory holds. Exact and
+  trailing `/**` rules used to be resolved or compared against the working directory; wildcard
+  rules in `bwrap::Rules::expand` used to return `Error::NoAncestor` through `rule::expand_each`.
 - `broker::Server::bind` returns `Error::Limits` for a zero
   `broker::Limits::operation`.
 

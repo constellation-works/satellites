@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, absolute};
 use crate::path::{below, keeps_place, physical};
 use crate::rule::{
     Glob, List, Matches, WriteScope, canonical_existing, expand_each, static_prefix,
@@ -45,11 +45,14 @@ impl<'a> Rules<'a> {
     ///
     /// # Errors
     ///
-    /// [`Error::Glob`] for a rule that cannot be compiled, [`Error::Scope`]
-    /// for a scoped rule that a link redirects or that lies outside its
-    /// root, and [`Error::Io`], [`Error::NoAncestor`] or
-    /// [`Error::Unresolved`] when the filesystem cannot be walked.
+    /// [`Error::Relative`] for any relative rule, positive or `!`-marked,
+    /// checked before the filesystem is read; [`Error::Glob`] for a rule
+    /// that cannot be compiled; [`Error::Scope`] for a scoped rule that a
+    /// link redirects or that lies outside its root; and [`Error::Io`],
+    /// [`Error::NoAncestor`] or [`Error::Unresolved`] when the filesystem
+    /// cannot be walked.
     pub fn expand(modify: &'a [String], scope: Option<WriteScope<'a>>) -> Result<Self> {
+        require_absolute(modify)?;
         let list = List::compile(modify)?;
         if let Some(scope) = &scope {
             for rule in modify.iter().filter(|rule| scope.lists(rule)) {
@@ -185,6 +188,19 @@ impl<'a> Rules<'a> {
             .get(index)
             .is_some_and(|rule| is_narrow_reallow(&self.modify[..index], rule))
     }
+}
+
+/// Refuse any rule in `modify`, positive or `!`-marked, whose path is not
+/// absolute.
+pub(super) fn require_absolute(modify: &[String]) -> Result<()> {
+    for rule in modify {
+        let (what, body) = match rule.strip_prefix('!') {
+            Some(denied) => ("deny rule", denied),
+            None => ("write rule", rule.as_str()),
+        };
+        absolute(what, Path::new(body))?;
+    }
+    Ok(())
 }
 
 /// Whether `rule` re-allows a path strictly beneath an earlier deny: a
