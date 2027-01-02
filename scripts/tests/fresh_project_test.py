@@ -368,12 +368,16 @@ class FreshProjectTest(unittest.TestCase):
 
 
 class ExamplesTest(unittest.TestCase):
-    def run_examples(self, packages, run=(), left_out=(), with_variables=()):
+    def run_examples(self, packages, run=(), left_out=(), with_variables=(), extra_with_tables=()):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             scripts = root / "scripts" / "tests"
             scripts.mkdir(parents=True)
             shutil.copy2(EXAMPLES, scripts)
+            if extra_with_tables:
+                with (scripts / EXAMPLES.name).open("a", encoding="utf-8") as examples_file:
+                    for table_name, table_value in extra_with_tables:
+                        examples_file.write(f"\n{table_name} = {table_value!r}\n")
             shutil.copy2(INVENTORY, scripts)
             (root / "Cargo.toml").write_text(
                 '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\n', encoding="utf-8"
@@ -394,8 +398,12 @@ class ExamplesTest(unittest.TestCase):
             entry = (
                 "import runpy, sys; "
                 "main = runpy.run_path(sys.argv.pop(1))['main']; "
-                f"main.__globals__.update(RUN={dict.fromkeys(run, ([], '', 'fixture output'))!r}, "
-                f"LEFT_OUT={set(left_out)!r}, WITH_VARIABLES={with_variables!r}); main()"
+                "namespace = main.__globals__; "
+                f"namespace.update(RUN={dict.fromkeys(run, ([], '', 'fixture output'))!r}, "
+                f"LEFT_OUT={set(left_out)!r}); "
+                f"provided = {{'WITH_VARIABLES': {with_variables!r}}}; "
+                "namespace.update({name: provided.get(name, ()) "
+                "for name in tuple(namespace) if name.startswith('WITH_')}); main()"
             )
             return subprocess.run(
                 [sys.executable, "-I", "-B", "-c", entry, str(scripts / EXAMPLES.name), str(built)],
@@ -419,6 +427,17 @@ class ExamplesTest(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout, "examples: 2 ran under 2 umasks\n")
+
+    def test_run_examples_clears_extra_with_tables_from_copied_module(self):
+        done = self.run_examples(
+            (("demo", "", ("examples/demo.rs",)),),
+            run=(("demo", "demo"),),
+            extra_with_tables=(
+                ("WITH_INPUT", (("missing", "tool_pair", {}, "fixture output"),)),
+            ),
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "examples: 1 ran under 2 umasks\n")
 
     def test_runtime_inventory_requires_an_entry_for_nested_and_explicit_examples(self):
         done = self.run_examples((
