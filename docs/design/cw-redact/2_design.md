@@ -137,6 +137,11 @@ Rarity needs a byte-pair vocabulary of over a megabyte. It sits behind a `wide` 
 
 Findings are spans over the original text. Every enumerated occurrence is a finding ([section 3.1](#31-live-values)): enumeration is not thinned to a non-overlapping subset first. Overlapping spans merge into one: a merged span is a run of findings whose spans overlap, directly or through a chain, and its span is the union of the run — a later-starting finding that extends an earlier one extends the merged span to its own end. Merge work runs over every reported finding — including overlapping findings that collapse into the same merged span — so its cost grows with the report count, not only with the number of final merged spans. The text is rendered once, from the merged spans, so no part of a merged span survives in the output.
 
+Two steps adjust assignment matches before the merge:
+
+- **A shared quote.** A quoted value can end in another assignment, as in `api_key="x_api_key=" text`. The quote that closes it then also matches as an opening quote. That second match is dropped when its text is public: it starts with a space, directly or after separators, or holds only separators, and the other quotes on the line pair up. Otherwise it stays. A stream segment that starts or ends inside a line always keeps it.
+- **A covered end.** When another shape match covers the character that ends a value, the value's span grows to the next character that can end it. The marker would otherwise hide that end, and a second pass would take the text after the marker as the value. A live value does not extend a match this way.
+
 A merged span takes the label of its winning finding. The winner is chosen from one kind: a live value if the run has one, otherwise a shape. Within that kind it is the first finding by:
 
 1. the earliest start;

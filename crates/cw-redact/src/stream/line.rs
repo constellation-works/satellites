@@ -20,13 +20,16 @@ pub(super) struct Line {
     pem: Pem,
     left_identifier: bool,
     waiting: bool,
+    // The last rendered segment ended inside a line.
+    partial: bool,
+    finished: bool,
 }
 
 impl Line {
     fn candidates(&self, filter: &Redactor) -> Vec<Finding> {
         let mut hits = if self.before.input.is_empty() {
             let active = filter.matcher.active(&self.input);
-            filter.candidates(&self.input, &self.live, &active)
+            filter.candidates(&self.input, &self.live, &active, self.whole())
         } else {
             self.in_context(filter)
         };
@@ -34,6 +37,10 @@ impl Line {
             hits.retain(|hit| hit.span.start != 0 || !filter.rules.token(hit));
         }
         hits
+    }
+
+    fn whole(&self) -> bool {
+        !self.partial && (self.finished || self.input.ends_with('\n'))
     }
 
     fn in_context(&self, filter: &Redactor) -> Vec<Finding> {
@@ -46,7 +53,7 @@ impl Line {
             hit
         }));
         let active = filter.matcher.active(&text);
-        let mut hits = filter.candidates(&text, &live, &active);
+        let mut hits = filter.candidates(&text, &live, &active, false);
         hits.retain(|hit| hit.span.end > cut);
         for hit in &mut hits {
             hit.span.start = hit.span.start.saturating_sub(cut);
@@ -111,7 +118,8 @@ impl Line {
         out
     }
 
-    pub(super) fn render(&mut self, filter: &Redactor, out: &mut String) {
+    pub(super) fn finish(&mut self, filter: &Redactor, out: &mut String) {
+        self.finished = true;
         self.segment(filter, out, Some(false));
     }
 
@@ -176,6 +184,7 @@ impl Line {
                 .is_some_and(|ch| filter.rules.identifier(ch));
         hits.append(&mut self.live);
         filter.render(&self.input, crate::scan::merge(hits), out);
+        self.partial = !self.input.ends_with('\n');
         self.input.clear();
         self.before = Before::default();
         self.pem = Pem::default();

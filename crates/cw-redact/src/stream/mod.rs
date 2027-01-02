@@ -143,7 +143,7 @@ impl<'a> Stream<'a> {
     /// Consume the stream and mask everything left, including an unclosed PEM.
     pub fn finish(mut self) -> Result<String, Error> {
         let mut out = self.accept("", true)?;
-        self.line.render(self.redactor, &mut out);
+        self.line.finish(self.redactor, &mut out);
         Ok(out)
     }
 }

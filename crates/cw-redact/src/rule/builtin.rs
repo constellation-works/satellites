@@ -135,6 +135,19 @@ pub(super) fn rules(ssh: bool) -> Vec<Rule> {
     rules
 }
 
+// Whether a character ends the value of an assignment, as the value groups
+// above have it. For any other rule, nothing follows its value.
+pub(crate) fn ends(id: &str, ch: char) -> bool {
+    match id {
+        "double-quoted" => matches!(ch, '"' | '\r' | '\n'),
+        "single-quoted" => matches!(ch, '\'' | '\r' | '\n'),
+        "aws-assignment" => ch == '&' || ch.is_whitespace(),
+        "assignment" => ch.is_whitespace() || "\"',;)}]".contains(ch),
+        "query" => ch.is_whitespace() || "&\"',;)}]".contains(ch),
+        _ => true,
+    }
+}
+
 // Every alternative must contain at least one of these exact literals.
 // Use punctuation when Unicode case folding could change a keyword.
 fn keywords(id: &str) -> &'static [&'static str] {
