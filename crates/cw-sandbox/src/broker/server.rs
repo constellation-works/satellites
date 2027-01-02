@@ -769,8 +769,10 @@ impl Worker {
                     }
                 }
             })?;
-            // Close the pipe before the scope joins, even on unwind.
-            let _finish = finish;
+            // Write to the pipe before the scope joins, even on unwind: a
+            // forked process holding a copy of the write end must not keep
+            // the watcher waiting.
+            let _finish = Finish { pipe: finish };
             Ok(self.handler.call(Request {
                 body,
                 peer_pid,
@@ -810,6 +812,19 @@ struct Place<'a>(&'a AtomicUsize);
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Signals the watcher when the handler returns or unwinds.
+struct Finish {
+    pipe: io::PipeWriter,
+}
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        // Written once while the watcher's read end is still open: a write
+        // to a closed pipe can raise `SIGPIPE`.
+        let _ = self.pipe.write_all(&[1]);
     }
 }
 

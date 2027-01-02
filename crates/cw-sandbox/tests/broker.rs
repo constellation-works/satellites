@@ -1682,3 +1682,252 @@ fn test_ancestor_watcher_failure_reports_and_keeps_serving() {
         .expect("run watcher_failure_child");
     assert!(status.success(), "watcher_failure_child failed: {status}");
 }
+
+#[cfg(feature = "test-support")]
+#[expect(
+    unsafe_code,
+    reason = "async-signal-safe pipe write inside CommandExt::pre_exec"
+)]
+fn write_one_byte(descriptor: std::os::fd::RawFd) -> io::Result<()> {
+    let byte = 1u8;
+    loop {
+        // SAFETY: `byte` is initialized and live for the 1-byte write.
+        let written = unsafe { libc::write(descriptor, (&raw const byte).cast(), 1) };
+        if written == 1 {
+            return Ok(());
+        }
+        if written == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[expect(
+    unsafe_code,
+    reason = "async-signal-safe pipe read inside CommandExt::pre_exec"
+)]
+fn wait_one_byte(descriptor: std::os::fd::RawFd) -> io::Result<()> {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: `byte` is initialized and writable for the 1-byte read.
+        let read = unsafe { libc::read(descriptor, (&raw mut byte).cast(), 1) };
+        if read >= 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// A handler return and an unwind must end the cancellation watcher by a
+/// write, not by waiting for a forked child holding the pipe's write end to
+/// exec.
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_reply_arrives_while_a_forked_child_waits_to_exec() {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+
+    struct HoldChild {
+        release: Option<io::PipeWriter>,
+        spawner: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl HoldChild {
+        fn release(&mut self) {
+            if let Some(mut release) = self.release.take() {
+                let _ = release.write_all(&[1]);
+            }
+            if let Some(spawner) = self.spawner.take() {
+                spawner.join().expect("join the forking thread");
+            }
+        }
+    }
+
+    impl Drop for HoldChild {
+        fn drop(&mut self) {
+            if let Some(mut release) = self.release.take() {
+                let _ = release.write_all(&[1]);
+            }
+            if let Some(spawner) = self.spawner.take() {
+                let _ = spawner.join();
+            }
+        }
+    }
+
+    struct ReleaseOnDrop(Arc<Mutex<Option<HoldChild>>>);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            if let Ok(mut slot) = self.0.lock()
+                && let Some(mut held) = slot.take()
+            {
+                held.release();
+            }
+        }
+    }
+
+    struct ForkingHandler {
+        child_execd: Arc<AtomicBool>,
+        held: Arc<Mutex<Option<HoldChild>>>,
+        closed: Mutex<Vec<Closed>>,
+    }
+
+    impl Handler for ForkingHandler {
+        fn call(&self, request: Request) -> Vec<u8> {
+            let (mut in_hook_rx, in_hook_tx) = io::pipe().expect("in-hook pipe");
+            let (release_rx, release_tx) = io::pipe().expect("release pipe");
+            let in_hook_fd = in_hook_tx.as_raw_fd();
+            let release_fd = release_rx.as_raw_fd();
+            let child_execd = Arc::clone(&self.child_execd);
+            let spawner = std::thread::spawn(move || {
+                let mut command = Command::new("/usr/bin/true");
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                // SAFETY: the closure calls only async-signal-safe `libc::write`,
+                // `libc::read` and `io::Error::last_os_error` on raw descriptors
+                // kept open by this thread until `spawn` returns.
+                #[expect(
+                    unsafe_code,
+                    reason = "holds the forked child before exec to retain pipe descriptors"
+                )]
+                unsafe {
+                    command.pre_exec(move || {
+                        write_one_byte(in_hook_fd)?;
+                        wait_one_byte(release_fd)
+                    });
+                }
+                let mut child = command.spawn().expect("spawn forked child");
+                child_execd.store(true, Ordering::SeqCst);
+                drop(in_hook_tx);
+                drop(release_rx);
+                let status = child.wait().expect("wait for forked child");
+                assert!(status.success(), "forked child failed: {status}");
+            });
+            *self.held.lock().expect("held") = Some(HoldChild {
+                release: Some(release_tx),
+                spawner: Some(spawner),
+            });
+            // Return only after the child is inside `pre_exec` and therefore
+            // holds copies of the host's open descriptors (including the
+            // watcher pipe's write end).
+            let mut byte = [0u8; 1];
+            in_hook_rx
+                .read_exact(&mut byte)
+                .expect("child reached pre_exec");
+            assert_ne!(
+                request.body, b"panic",
+                "the fixture handler was asked to panic"
+            );
+            [b"echo:".as_slice(), &request.body].concat()
+        }
+
+        fn refusal(&self, refusal: Refusal) -> Vec<u8> {
+            panic!("unexpected refusal: {refusal:?}")
+        }
+
+        fn closed(&self, closed: Closed) {
+            self.closed.lock().expect("closed").push(closed);
+        }
+    }
+
+    let root = short_root();
+    let socket = RunSocket::create(&root.path().join("run")).expect("run socket");
+    let child_execd = Arc::new(AtomicBool::new(false));
+    let held = Arc::new(Mutex::new(None));
+    let handler = Arc::new(ForkingHandler {
+        child_execd: Arc::clone(&child_execd),
+        held: Arc::clone(&held),
+        closed: Mutex::new(Vec::new()),
+    });
+    let server = Server::bind(
+        socket,
+        Arc::clone(&handler) as Arc<dyn Handler>,
+        limits(|limits| {
+            limits.in_flight = 1;
+            limits.queued = 0;
+        }),
+    )
+    .expect("bind the broker");
+    // Dropped before `server` on unwind so a stalled worker cannot deadlock.
+    let _release_on_drop = ReleaseOnDrop(Arc::clone(&held));
+    server.anchor(Anchor::for_ancestor(std::process::id()).expect("test process"));
+
+    // Normal return: the reply must reach the client before the forked child execs.
+    let timing = Timing::new(Duration::from_secs(5), 1 << 20)
+        .deadline(Instant::now() + Duration::from_secs(5));
+    let response = exchange(server.socket(), b"fork", timing).expect("fork exchange");
+    assert_eq!(response.body, b"echo:fork");
+    let mut child = held
+        .lock()
+        .expect("held")
+        .take()
+        .expect("forked child was held");
+    let execd_before_reply = child_execd.load(Ordering::SeqCst);
+    child.release();
+    assert!(
+        !execd_before_reply,
+        "reply waited for the forked child to exec"
+    );
+
+    // Unwind: the watcher must exit and the worker must report the panic
+    // before the forked child execs. A raw socket is used because a dropped
+    // duplicate of the accepted stream in the child can defer EOF until exec.
+    child_execd.store(false, Ordering::SeqCst);
+    let mut stream = connect(server.socket());
+    send(&mut stream, b"panic");
+    let expected_closed = [Closed::HandlerPanicked {
+        pid: std::process::id(),
+    }];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while *handler.closed.lock().expect("closed") != expected_closed {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for HandlerPanicked: {:?}",
+            *handler.closed.lock().expect("closed")
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut child = held
+        .lock()
+        .expect("held")
+        .take()
+        .expect("forked child was held");
+    let execd_before_report = child_execd.load(Ordering::SeqCst);
+    child.release();
+    assert!(
+        !execd_before_report,
+        "unwind waited for the forked child to exec"
+    );
+    assert_eq!(reply(&mut stream), "closed");
+    server.shutdown().expect("shut the server down");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn test_ancestor_shutdown_cancels_a_running_call() {
+    let running = Running::start(Limits::default());
+    running.anchor_self();
+    let Running {
+        server,
+        handler,
+        root: _root,
+    } = running;
+    let socket = server.socket().to_path_buf();
+    let client = std::thread::spawn(move || ask(&socket, b"wait"));
+    handler.wait_for("the call to start", |handler| handler.calls().len() == 1);
+
+    server.shutdown().expect("shut the server down");
+
+    assert_eq!(client.join().expect("client"), "echo:wait");
+    assert!(handler.cancelled.load(Ordering::SeqCst));
+}
