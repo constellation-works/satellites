@@ -82,16 +82,17 @@ const CHILD: &str = r#"
         if (!$member) {
             close STDOUT;
             close STDERR;
-            # A fork does not carry the alarm over. The id is signalled only
-            # while it is still the parent's, so it is no other process's.
-            # The leader is continued once more at the end, so that it is not
-            # left stopped.
+            # A fork does not carry the alarm over. CONT goes to process 0,
+            # the sender's own group, which the leader leads: no process id
+            # is named, so it reaches no other group, even if the leader is
+            # killed and reaped meanwhile. The leader is continued once more
+            # at the end, so that it is not left stopped.
             my $until = time + 10;
             while (held() && time < $until && getppid == $leader) {
                 select undef, undef, undef, 0.05;
-                kill "CONT", $leader;
+                kill "CONT", 0;
             }
-            kill "CONT", $leader if getppid == $leader;
+            kill "CONT", 0;
             exit;
         }
         kill "STOP", $$;
