@@ -576,6 +576,8 @@ jobs:
       # ci-scope-test.py also skips process-supervision cases without os.waitid.
       # Linux runners provide it, so a skip fails here (STD-04 R8, R10).
       CI_SCOPE_REQUIRE_WAITID: "1"
+      # Require Make fixture supervision on a Python with non-reaping waitid.
+      MAKE_GATES_REQUIRE_WAITID: "1"
     # Every input is pinned to an immutable id (STD-05 R23): actions by full
     # commit SHA (the tag in the comment is for humans and Dependabot), the
     # toolchain by version, and each tool by version.
