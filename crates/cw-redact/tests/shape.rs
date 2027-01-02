@@ -479,8 +479,8 @@ fn a_value_that_ends_in_an_assignment_leaves_the_following_text() {
         for value in [
             "x_api_key=".to_owned(),
             "demo x_api_key: ".to_owned(),
-            format!("x_api_key={other}"),
-            format!("{other}demo{other} x_api_key={other}"),
+            format!("{other}demo{other} x_api_key="),
+            format!("it{other}s x_api_key="),
         ] {
             for tail in [
                 String::new(),
@@ -520,8 +520,12 @@ fn a_quote_that_can_open_a_value_still_does() {
             // A stray quote before or after, so the value starts with a space.
             format!("{quote}demo api_key={quote} x_api_key={quote} other{quote} after"),
             format!("api_key={quote} x_api_key={quote} other{quote} after"),
+            format!("it{quote}s api_key={quote}x_api_key={quote} other"),
+            // The outer key can belong to an earlier value.
+            format!("api_key={quote}demo{quote}y_api_key={quote}x_api_key={quote} other"),
+            // The nested value opens in the other quote style.
+            format!("api_key={quote}x_api_key={other}{quote} other"),
             format!("api_key={quote}x_api_key={other}{quote} other{other} after"),
-            format!("it{quote}s api_key={quote}x_api_key={other}{quote} other"),
             // An escaped quote can be a stray one.
             format!(r"api_key={quote}x_api_key={quote} other\{quote} after"),
             format!(r"api_key={quote}x_api_key={quote} other\{quote} more{quote} after"),
@@ -547,6 +551,14 @@ fn a_match_over_the_end_of_a_value_masks_on_to_the_next_end() {
     let filter = Redactor::builder().build().unwrap();
     for (input, expected) in [
         (
+            r#"api_key='x_api_key="'"#,
+            "api_key='[REDACTED:single-quoted]",
+        ),
+        (
+            r#"api_key="x_api_key='" demo"#,
+            "api_key=\"[REDACTED:double-quoted]",
+        ),
+        (
             r#"api_key='x_api_key="'demo" after"#,
             "api_key='[REDACTED:single-quoted]",
         ),
@@ -561,6 +573,10 @@ fn a_match_over_the_end_of_a_value_masks_on_to_the_next_end() {
         ("?key=x_api_key=&demo after", "?key=[REDACTED:query] after"),
         (
             r#"aws_secret_access_key="demo value" after"#,
+            "aws_secret_access_key=[REDACTED:aws-assignment] after",
+        ),
+        (
+            r#"aws_secret_access_key='"api_key='"& after"#,
             "aws_secret_access_key=[REDACTED:aws-assignment] after",
         ),
     ] {

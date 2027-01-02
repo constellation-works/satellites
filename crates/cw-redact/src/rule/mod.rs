@@ -5,10 +5,9 @@ mod quote;
 
 use regex::Regex;
 use std::collections::BTreeSet;
-use std::ops::Range;
 
 use crate::{Error, Finding};
-use quote::{Quotes, follows, passes};
+use quote::{Quotes, Value};
 
 pub(crate) use builtin::ends;
 
@@ -165,40 +164,49 @@ impl Rules {
             // search again from the opening quote and not from the end of the
             // match. A key stands before that quote, so this advances.
             let mut start = 0;
+            let mut past = 0;
             while let Some(captures) = pattern.captures_at(text, start) {
                 let Some(hit) = secret(rule, &captures) else {
                     break;
                 };
                 start = hit.start() - 1;
-                values.push((hit.range(), self.capture(rule, &captures, text, 0, live)));
+                let apart = captures.get_match().start() >= past;
+                if apart {
+                    past = captures.get_match().end();
+                }
+                let span = hit.range();
+                values.push((
+                    Value { span, apart },
+                    self.capture(rule, &captures, text, 0, live),
+                ));
             }
         }
         // The quote that ends a complete value can look like the start of the
         // next one. Drop a match that took only the public text after it.
-        values.sort_by_key(|(span, _)| span.start);
+        values.sort_by_key(|(value, _)| value.span.start);
         let mut quotes = None;
-        let mut closed: [Option<Range<usize>>; 2] = [None, None];
-        for (span, hit) in values {
+        let mut closed: [Option<Value>; 2] = [None, None];
+        for (value, hit) in values {
             let mut passed = closed
                 .iter()
                 .flatten()
-                .filter(|outer| passes(outer, &span))
+                .filter(|outer| outer.passed_by(&value))
                 .peekable();
             let public = whole
                 && passed.peek().is_some()
                 && passed.all(|outer| {
-                    follows(text, outer, &span)
+                    outer.followed_by(&value, text)
                         && quotes
                             .get_or_insert_with(|| Quotes::new(text))
-                            .close(text, outer, &span)
+                            .close(text, &outer.span)
                 });
             if public {
                 continue;
             }
             // Keep the last complete value in each quote style.
-            let quote = &text[span.start - 1..span.start];
-            if text[span.end..].starts_with(quote) {
-                closed[usize::from(quote == "\"")] = Some(span);
+            let quote = &text[value.span.start - 1..value.span.start];
+            if text[value.span.end..].starts_with(quote) {
+                closed[usize::from(quote == "\"")] = Some(value);
             }
             found.extend(hit);
         }

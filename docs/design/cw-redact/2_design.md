@@ -139,7 +139,7 @@ Findings are spans over the original text. Every enumerated occurrence is a find
 
 Two steps adjust assignment matches before the merge:
 
-- **A shared quote.** A quoted value can end in another assignment, as in `api_key="x_api_key=" text`. The quote that closes it then also matches as an opening quote. That second match is dropped when its text is public: it starts with a space, directly or after separators, or holds only separators, and the other quotes on the line pair up. Otherwise it stays. A stream segment that starts or ends inside a line always keeps it.
+- **A shared quote.** A quoted value can end in another assignment, as in `api_key="x_api_key=" text`. The quote that closes it then also matches as an opening quote. That second match is dropped only when its text starts with a space, directly or after separators, or holds only separators. The other quotes of that style on the line must also pair up, and the first assignment must start after the one before it has ended. A stream segment that starts or ends inside a line always keeps the match.
 - **A covered end.** When another shape match covers the character that ends a value, the value's span grows to the next character that can end it. The marker would otherwise hide that end, and a second pass would take the text after the marker as the value. A live value does not extend a match this way.
 
 A merged span takes the label of its winning finding. The winner is chosen from one kind: a live value if the run has one, otherwise a shape. Within that kind it is the first finding by:

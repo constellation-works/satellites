@@ -34,10 +34,13 @@ follows:
 
 A quoted value can end in an assignment of its own, as in
 `api_key="x_api_key=" text`. The quote after it closes the value, so the
-text that follows stays. That text is masked instead when it is attached to
-the quote, directly or after a separator, or when another quote on the line
-has no partner. The quote can then be the start of a value. A stream also
-masks it when a flush or the line limit cuts the line.
+text that follows stays. In these cases the quote can be the start of a value
+instead, and the text is masked:
+
+- It is attached to the quote, directly or after a separator.
+- Another quote of the same style on the line has no partner.
+- The first key is itself part of an earlier value.
+- A flush or the line limit cuts the line in a stream.
 
 When another match covers the character that ends a value, as in
 `api_key='x_api_key="'demo" text`, the value is masked up to the next

@@ -141,7 +141,8 @@ pub(crate) fn ends(id: &str, ch: char) -> bool {
     match id {
         "double-quoted" => matches!(ch, '"' | '\r' | '\n'),
         "single-quoted" => matches!(ch, '\'' | '\r' | '\n'),
-        "aws-assignment" => ch == '&' || ch.is_whitespace(),
+        // The assignment rule reads the same value and goes on past `&`.
+        "aws-assignment" => ch.is_whitespace(),
         "assignment" => ch.is_whitespace() || "\"',;)}]".contains(ch),
         "query" => ch.is_whitespace() || "&\"',;)}]".contains(ch),
         _ => true,
