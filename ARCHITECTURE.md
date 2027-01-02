@@ -43,10 +43,11 @@ sync.rs
 ```
 
 - `dir/` — private directories, trusted root paths, sorted listing, staged tree exchange
-  with generation-checked reads and non-replacing renames (Linux and macOS). On macOS, a
-  destination naming the source succeeds without replacing anything: the same path stays
-  as it is, while a case-only spelling can take effect on a case-insensitive volume. Uses
-  `error`, `file`, `inspect` and `sync`.
+  with generation-checked reads and non-replacing renames (Linux and macOS), which refuse
+  a taken name. The one exception is on macOS, where a destination naming the source is
+  not refused: the same path stays as it is, and a case-only spelling can take effect on a
+  case-insensitive volume. The parent is still synced there, and a failed sync is reported
+  as an unsynced rename. Uses `error`, `file`, `inspect` and `sync`.
 - `error/` — file operation errors and lock-holder details, using
   `cw-base` for error kinds.
 - `file/` — file writes, bounded reads and removals, using `error`, `inspect`
