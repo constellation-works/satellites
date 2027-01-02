@@ -1,6 +1,7 @@
 """Offline regression tests for .github/workflows/ci.yml scope classification and gating."""
 
 from copy import deepcopy
+from functools import wraps
 import errno
 import fcntl
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -3024,6 +3025,8 @@ MAKE_POLL_MIN_SECONDS = 0.001
 MAKE_POLL_MAX_SECONDS = 0.02
 MAKE_SELECT_POLL_SECONDS = 0.05
 _WAITID_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOHANG", "WNOWAIT")
+_WAITID_CAPABILITY_ATTRS = ("waitid", "P_PID", "WEXITED", "WNOWAIT")
+REQUIRE_WAITID_ENV = "CI_SCOPE_REQUIRE_WAITID"
 
 
 class CommandOutputLimitError(RuntimeError):
@@ -3031,12 +3034,34 @@ class CommandOutputLimitError(RuntimeError):
 
 
 def _require_waitid(label):
-    missing = [name for name in _WAITID_ATTRS if not hasattr(os, name)]
+    missing = _missing_waitid_attrs()
     if missing:
         names = ", ".join(f"os.{name}" for name in missing)
         raise RuntimeError(
             f"{label} requires {names} for pre-reap process-group supervision (STD-03 §R13-R14)"
         )
+
+
+def _missing_waitid_attrs():
+    return [name for name in _WAITID_ATTRS if not hasattr(os, name)]
+
+
+def _requires_waitid(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        missing = _missing_waitid_attrs()
+        if missing:
+            names = ", ".join(f"os.{name}" for name in missing)
+            reason = f"requires {names} for pre-reap process-group supervision"
+            if os.environ.get(REQUIRE_WAITID_ENV) == "1":
+                self.fail(
+                    f"{REQUIRE_WAITID_ENV}=1 requires waitid capabilities, "
+                    f"but test cannot run: {reason}"
+                )
+            self.skipTest(reason)
+        return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _only_exited_leader(pgid):
@@ -3418,10 +3443,90 @@ def _assert_fixture_lock_released(testcase, lock_path, label, timeout=1.0):
 
 
 class MissingToolGuidanceTest(unittest.TestCase):
+    WAITID_DEPENDENT_CASES = (
+        "test_missing_tool_clean_make_exit_sweeps_detached_stdio_descendant",
+        "test_missing_tool_make_timeout_terminates_process_group_and_reaps_child",
+        "test_missing_tool_make_output_limit_terminates_and_sweeps_child",
+        "test_bounded_command_setup_and_cleanup_failures_leave_no_leaked_child",
+        "test_local_missing_tool_paths_match_ci_pins_without_unverified_install",
+        "test_ci_missing_tool_paths_still_fail_closed",
+    )
+    WAITID_INDEPENDENT_CASES = (
+        "test_guidance_checker_rejects_unpinned_install_and_version_drift",
+        "test_ci_tool_pin_extractor_rejects_unpinned_or_drifted_workflow",
+    )
+
     @classmethod
     def setUpClass(cls):
         cls.workflow = parse_workflow_yaml(WORKFLOW_PATH.read_text(encoding="utf-8"))
         cls.ci_pins = extract_ci_tool_pins(cls.workflow)
+
+    def _run_without_waitid(self, case_names, *, require_waitid=False):
+        test_path = str(Path(__file__).resolve())
+        case_args = [f"MissingToolGuidanceTest.{name}" for name in case_names]
+        driver = (
+            "import os, runpy, sys\n"
+            f"for name in {_WAITID_CAPABILITY_ATTRS!r}:\n"
+            "    if hasattr(os, name):\n"
+            "        delattr(os, name)\n"
+            f"sys.argv = [{test_path!r}, '-v', *{case_args!r}]\n"
+            f"runpy.run_path({test_path!r}, run_name='__main__')\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="ci-scope-no-waitid-") as root:
+            root_path = Path(root)
+            home_dir = root_path / "home"
+            tmp_dir = root_path / "tmp"
+            home_dir.mkdir()
+            tmp_dir.mkdir()
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(home_dir),
+                "TMPDIR": str(tmp_dir),
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+            }
+            if require_waitid:
+                env[REQUIRE_WAITID_ENV] = "1"
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", driver],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+
+    def test_missing_waitid_skips_supervision_cases_and_runs_independent_checks(self):
+        cases = (*self.WAITID_DEPENDENT_CASES, *self.WAITID_INDEPENDENT_CASES)
+        result = self._run_without_waitid(cases)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn(f"OK (skipped={len(self.WAITID_DEPENDENT_CASES)})", output)
+        for name in self.WAITID_DEPENDENT_CASES:
+            self.assertRegex(
+                output,
+                rf"(?m)^{re.escape(name)} .* skipped .*os\.waitid",
+                f"missing visible waitid skip for {name}: {output}",
+            )
+        for name in self.WAITID_INDEPENDENT_CASES:
+            self.assertRegex(
+                output,
+                rf"(?m)^{re.escape(name)} .* \.\.\. ok$",
+                f"independent test did not run for {name}: {output}",
+            )
+
+    def test_require_waitid_fails_instead_of_skipping_supervision_cases(self):
+        result = self._run_without_waitid(
+            self.WAITID_DEPENDENT_CASES,
+            require_waitid=True,
+        )
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn(f"{REQUIRE_WAITID_ENV}=1", output)
+        self.assertIn("os.waitid", output)
+        self.assertIn(f"FAILED (failures={len(self.WAITID_DEPENDENT_CASES)})", output)
+        self.assertNotIn("skipped=", output)
 
     def _run_make_missing_tool(
         self,
@@ -3548,6 +3653,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         )
         return proc, calls
 
+    @_requires_waitid
     def test_missing_tool_clean_make_exit_sweeps_detached_stdio_descendant(self):
         state_tmp = tempfile.TemporaryDirectory(prefix="satellites-clean-sweep-")
         self.addCleanup(state_tmp.cleanup)
@@ -3603,6 +3709,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
             "detached-stdio descendant outlived clean make exit and wrote marker",
         )
 
+    @_requires_waitid
     def test_missing_tool_make_timeout_terminates_process_group_and_reaps_child(self):
         state_tmp = tempfile.TemporaryDirectory(prefix="satellites-timeout-locks-")
         self.addCleanup(state_tmp.cleanup)
@@ -3655,6 +3762,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         _assert_fixture_lock_released(self, child_lock, "cargo stub child")
         _assert_fixture_lock_released(self, grandchild_lock, "SIGTERM-ignoring grandchild")
 
+    @_requires_waitid
     def test_missing_tool_make_output_limit_terminates_and_sweeps_child(self):
         limit = 4096
         for stream_name in ("stdout", "stderr"):
@@ -3705,6 +3813,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
                     self.assertTrue(ready_file.exists(), "noisy cargo stub did not run")
                     _assert_fixture_lock_released(self, lock_file, f"{mode} {stream_name} child")
 
+    @_requires_waitid
     def test_bounded_command_setup_and_cleanup_failures_leave_no_leaked_child(self):
         tmp = tempfile.TemporaryDirectory(prefix="satellites-setup-fail-")
         self.addCleanup(tmp.cleanup)
@@ -3801,6 +3910,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
                 self.assertIsInstance(raised.exception.__cause__, OSError)
                 self.assertEqual(raised.exception.__cause__.errno, errno.ENOMEM)
 
+    @_requires_waitid
     def test_local_missing_tool_paths_match_ci_pins_without_unverified_install(self):
         proc_deny, deny_calls = self._run_make_missing_tool("deny", ci=False)
         self.assertNotEqual(proc_deny.returncode, 0, proc_deny.stderr)
@@ -3819,6 +3929,7 @@ class MissingToolGuidanceTest(unittest.TestCase):
         self.assertIn("test --workspace --doc --locked", test_calls)
         self.assertFalse(any(call.startswith("install") for call in test_calls))
 
+    @_requires_waitid
     def test_ci_missing_tool_paths_still_fail_closed(self):
         for target, tool, probe in (
             ("deny", "cargo-deny", "deny --version"),
@@ -3939,5 +4050,18 @@ class MissingToolGuidanceTest(unittest.TestCase):
                     extract_ci_tool_pins(parse_workflow_yaml(yaml_text))
 
 
+class _SkipSummaryResult(unittest.TextTestResult):
+    def printErrors(self):
+        super().printErrors()
+        if self.skipped and not self.showAll:
+            self.stream.writeln("Skipped tests:")
+            for test, reason in self.skipped:
+                self.stream.writeln(f"SKIP: {self.getDescription(test)} ({reason})")
+
+
+class _SkipSummaryRunner(unittest.TextTestRunner):
+    resultclass = _SkipSummaryResult
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(testRunner=_SkipSummaryRunner)
