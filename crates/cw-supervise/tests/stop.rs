@@ -5,8 +5,12 @@
 mod support;
 
 use cw_supervise::{End, Error, Finish, Outcome, Run, StopHandle, StoppableRun, Stopped};
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
+use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,6 +55,34 @@ fn stop_after(
     let returned = Instant::now();
     let (accepted, asked) = stopper.join().map_err(|_panic| "the stopper panicked")?;
     Ok((finish, accepted, returned.saturating_duration_since(asked)))
+}
+
+/// Arranges for `command` to start with `SIGTERM` blocked. The mask survives
+/// `exec`, so a signal sent before the program installs its handler stays
+/// pending until the program unblocks it, instead of ending it.
+fn block_sigterm_before_exec(command: &mut Command) {
+    // SAFETY: `pre_exec` runs `block_sigterm` in the forked child before
+    // `exec`; that function makes only async-signal-safe libc calls.
+    unsafe {
+        command.pre_exec(block_sigterm);
+    }
+}
+
+/// Runs in the forked child before `exec`, so it makes only async-signal-safe
+/// calls and allocates nothing.
+fn block_sigterm() -> io::Result<()> {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `set` is writable storage for one signal set. `sigemptyset`
+    // initializes it before `sigaddset` and `sigprocmask` read it.
+    unsafe {
+        if libc::sigemptyset(set.as_mut_ptr()) != 0
+            || libc::sigaddset(set.as_mut_ptr(), libc::SIGTERM) != 0
+            || libc::sigprocmask(libc::SIG_BLOCK, set.as_ptr(), ptr::null_mut()) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -246,12 +278,15 @@ fn the_answer_and_the_result_always_agree() -> TestResult {
     // closes the stop handle before sending SIGTERM and waiting through the
     // grace. The child stays in its handler until the test drops the gate
     // after calling stop, so the refusal does not depend on orphan reaping or
-    // beating the fixed output-drain cutoff.
+    // beating the fixed output-drain cutoff. The child starts with SIGTERM
+    // blocked and unblocks it only behind its handler, so the deadline's
+    // SIGTERM waits for the handler however long the child takes to start.
     let scratch = tempfile::tempdir()?;
     let child_gate = Reaper::new(scratch.path())?;
     let closed = scratch.path().join("closed");
     let mut command = child_gate.perl(
         r#"
+        use POSIX ();
         $SIG{TERM} = sub {
             open my $file, ">", "$ARGV[0].new" or die "open: $!";
             print $file "closed\n" or die "print: $!";
@@ -259,9 +294,12 @@ fn the_answer_and_the_result_always_agree() -> TestResult {
             rename "$ARGV[0].new", $ARGV[0] or die "rename: $!";
             hold(20);
         };
+        POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGTERM()))
+            or die "unblock: $!";
         hold(20);
         "#,
     );
+    block_sigterm_before_exec(&mut command);
     command.arg(&closed);
     let (run, handle) = Run::new(command, Duration::from_secs(1))
         .grace(DEADLINE)
