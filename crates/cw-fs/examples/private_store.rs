@@ -1,17 +1,20 @@
 //! A private data directory: create and check its root, take its lock, write a
 //! record durably, append to a log, and read both back within a cap.
 //!
-//! Run with `cargo run -p cw-fs --example private_store`. It works in a
-//! temporary directory and removes it on exit.
+//! Run with `cargo run -p cw-fs --example private_store` under a umask that
+//! preserves owner write and search permissions on its temporary directory,
+//! and all owner permissions on the nested `store` (for example, `0022`). It
+//! removes the temporary directory on exit.
 
 use cw_fs::dir::private_root;
 use cw_fs::{Cap, Lock, append, list, read, write_atomic};
 use std::io::Write as _;
 use std::time::Duration;
 
-/// A temporary directory only this user can use, whatever the umask: the kit
-/// refuses a data directory that others can write to, or one below such a
-/// directory.
+/// A temporary directory requested at `0700`; the umask can remove owner
+/// permissions. `private_root` needs owner write and search on this directory
+/// to create the nested `store`; subsequent file operations need all owner
+/// permissions on `store`.
 fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
