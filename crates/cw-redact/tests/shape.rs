@@ -817,3 +817,89 @@ fn invalid_rules_are_refused() {
         assert_eq!(refused.unwrap_err(), Error::InvalidRule, "{pattern}");
     }
 }
+
+#[test]
+fn an_invalid_byte_cuts_the_line_for_quoted_assignments() {
+    let filter = Redactor::builder().build().unwrap();
+    // A stream flushed where the invalid byte stands.
+    let flushed = |head: &str, tail: &str| {
+        let mut stream = filter.stream();
+        let mut first = stream.push(head).unwrap();
+        first += &stream.flush().unwrap();
+        let mut second = stream.push(tail).unwrap();
+        second += &stream.finish().unwrap();
+        [first.as_bytes(), &[0xff], second.as_bytes()].concat()
+    };
+    for (quote, label) in [('"', "double-quoted"), ('\'', "single-quoted")] {
+        let shared = format!("api_key={quote}x_api_key={quote} other");
+        let value = format!("{quote}[REDACTED:{label}]");
+        let masked = format!("api_key={value}{quote}[REDACTED:{label}]");
+        for (head, tail, expected) in [
+            // The invalid byte stands after the shared quote, then before it.
+            (
+                shared.clone(),
+                format!(" more{quote} after\n"),
+                (masked.clone(), format!(" more{quote} after\n")),
+            ),
+            (
+                shared.clone(),
+                format!("{quote} after"),
+                (masked.clone(), format!("{quote} after")),
+            ),
+            (
+                format!("say {quote}"),
+                format!("{shared}\n"),
+                (format!("say {quote}"), format!("{masked}\n")),
+            ),
+        ] {
+            let input = [head.as_bytes(), &[0xff], tail.as_bytes()].concat();
+            let output = filter.bytes(&input);
+            let expected = [expected.0.as_bytes(), &[0xff], expected.1.as_bytes()].concat();
+            assert_eq!(output, expected, "{head:?} {tail:?}");
+            assert_eq!(output, flushed(&head, &tail), "{head:?} {tail:?}");
+            assert_eq!(filter.bytes(&output), output, "{head:?} {tail:?}");
+        }
+        // Every position on the line. At the start of the input a flush cuts
+        // nothing, while the byte still stands on the line.
+        let line = format!("say {shared} more{quote} after\n");
+        for split in 1..=line.len() {
+            let (head, tail) = line.split_at(split);
+            let input = [head.as_bytes(), &[0xff], tail.as_bytes()].concat();
+            let output = filter.bytes(&input);
+            assert_eq!(output, flushed(head, tail), "{head:?} {tail:?}");
+            assert_eq!(filter.bytes(&output), output, "{head:?} {tail:?}");
+        }
+    }
+}
+
+#[test]
+fn complete_lines_beside_invalid_bytes_keep_the_one_shot_masking() {
+    let filter = Redactor::builder().build().unwrap();
+    for (quote, label) in [('"', "double-quoted"), ('\'', "single-quoted")] {
+        let line = format!("api_key={quote}x_api_key={quote} public\n");
+        let masked = format!("api_key={quote}[REDACTED:{label}]{quote} public\n");
+        assert_eq!(filter.text(&line), masked);
+        assert_eq!(filter.bytes(line.as_bytes()), masked.as_bytes());
+        let unfinished = line.trim_end();
+        assert_eq!(
+            filter.bytes(unfinished.as_bytes()),
+            filter.text(unfinished).as_bytes()
+        );
+        // The invalid bytes share no complete line, before or after it.
+        let around = |middle: &str| {
+            [
+                &b"before \xff\n"[..],
+                middle.as_bytes(),
+                b"\xff after\n",
+                middle.as_bytes(),
+                b"\xff",
+            ]
+            .concat()
+        };
+        assert_eq!(filter.bytes(&around(&line)), around(&masked));
+        // The last line of the input needs no line ending.
+        let last = [&b"\xff\n"[..], unfinished.as_bytes()].concat();
+        let expected = [&b"\xff\n"[..], masked.trim_end().as_bytes()].concat();
+        assert_eq!(filter.bytes(&last), expected);
+    }
+}
