@@ -11,6 +11,7 @@ mod stream;
 mod value;
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub use error::Error;
@@ -158,10 +159,25 @@ impl Redactor {
     }
 
     /// Preserve invalid bytes and redact every contiguous valid UTF-8 region.
+    /// A line that holds an invalid byte is cut there: quoted assignments on it
+    /// are masked as in a stream segment that starts or ends inside a line.
     pub fn bytes(&self, input: &[u8]) -> Vec<u8> {
         let mut output = Vec::new();
+        let mut after_invalid = false;
         for chunk in input.utf8_chunks() {
-            output.extend_from_slice(self.text(chunk.valid()).as_bytes());
+            let text = chunk.valid();
+            let start = if after_invalid {
+                text.find('\n').map_or(text.len(), |at| at + 1)
+            } else {
+                0
+            };
+            after_invalid = !chunk.invalid().is_empty();
+            let end = if after_invalid {
+                text.rfind('\n').map_or(0, |at| at + 1)
+            } else {
+                text.len()
+            };
+            output.extend_from_slice(self.redact(text, start..end).as_bytes());
             output.extend_from_slice(chunk.invalid());
         }
         output
@@ -181,10 +197,7 @@ impl Redactor {
 
     /// Find merged spans in original byte coordinates without copying secret text.
     pub fn scan(&self, input: &str) -> Vec<Finding> {
-        let (live, active) = self.matcher.find(input);
-        let mut hits = self.candidates(input, &live, &active, true);
-        hits.extend(live);
-        scan::merge(hits)
+        self.findings(input, 0..input.len())
     }
 
     /// Start a new independent UTF-8 stream using this redactor.
@@ -194,18 +207,17 @@ impl Redactor {
 
     /// Render one marker per merged span.
     pub fn text(&self, input: &str) -> String {
-        let mut output = String::with_capacity(input.len());
-        self.render(input, self.scan(input), &mut output);
-        output
+        self.redact(input, 0..input.len())
     }
 
-    // `whole` is false when the text starts or ends inside a line.
+    // `whole` covers the lines of `input` that are complete. A line outside it
+    // starts or ends beyond the text, or is interrupted.
     fn candidates(
         &self,
         input: &str,
         live: &[Finding],
         active: &[bool],
-        whole: bool,
+        whole: &Range<usize>,
     ) -> Vec<Finding> {
         let mut hits = Vec::new();
         self.rules.find(input, active, live, whole, &mut hits);
@@ -234,6 +246,19 @@ impl Redactor {
         }
         scan::settle(input, &mut hits);
         hits
+    }
+
+    fn findings(&self, input: &str, whole: Range<usize>) -> Vec<Finding> {
+        let (live, active) = self.matcher.find(input);
+        let mut hits = self.candidates(input, &live, &active, &whole);
+        hits.extend(live);
+        scan::merge(hits)
+    }
+
+    fn redact(&self, input: &str, whole: Range<usize>) -> String {
+        let mut output = String::with_capacity(input.len());
+        self.render(input, self.findings(input, whole), &mut output);
+        output
     }
 
     fn render(&self, input: &str, hits: Vec<Finding>, output: &mut String) {

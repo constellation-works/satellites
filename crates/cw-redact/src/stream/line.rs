@@ -1,5 +1,7 @@
 //! Line boundaries apply only to finalized bytes, never inside a live union.
 
+use std::ops::Range;
+
 use crate::{Finding, Redactor};
 
 const LINE_LIMIT: usize = 8192;
@@ -29,7 +31,7 @@ impl Line {
     fn candidates(&self, filter: &Redactor) -> Vec<Finding> {
         let mut hits = if self.before.input.is_empty() {
             let active = filter.matcher.active(&self.input);
-            filter.candidates(&self.input, &self.live, &active, self.whole())
+            filter.candidates(&self.input, &self.live, &active, &self.whole())
         } else {
             self.in_context(filter)
         };
@@ -39,8 +41,10 @@ impl Line {
         hits
     }
 
-    fn whole(&self) -> bool {
-        !self.partial && (self.finished || self.input.ends_with('\n'))
+    // The segment is one line, so it is complete or empty of complete lines.
+    fn whole(&self) -> Range<usize> {
+        let complete = !self.partial && (self.finished || self.input.ends_with('\n'));
+        0..if complete { self.input.len() } else { 0 }
     }
 
     fn in_context(&self, filter: &Redactor) -> Vec<Finding> {
@@ -53,7 +57,7 @@ impl Line {
             hit
         }));
         let active = filter.matcher.active(&text);
-        let mut hits = filter.candidates(&text, &live, &active, false);
+        let mut hits = filter.candidates(&text, &live, &active, &(0..0));
         hits.retain(|hit| hit.span.end > cut);
         for hit in &mut hits {
             hit.span.start = hit.span.start.saturating_sub(cut);

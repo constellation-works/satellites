@@ -41,6 +41,8 @@ instead, and the text is masked:
 - Another quote of the same style on the line has no partner.
 - The first key is itself part of an earlier value.
 - A flush or the line limit cuts the line in a stream.
+- An invalid UTF-8 byte interrupts the line in `Redactor::bytes`. Only LF ends
+  a line here.
 
 When another match covers the character that ends a value, as in
 `api_key='x_api_key="'demo" text`, the value is masked up to the next

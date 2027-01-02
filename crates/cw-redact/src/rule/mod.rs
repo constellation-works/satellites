@@ -5,6 +5,7 @@ mod quote;
 
 use regex::Regex;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::{Error, Finding};
 use quote::{Quotes, Value};
@@ -146,7 +147,7 @@ impl Rules {
         text: &str,
         active: &[bool],
         live: &[Finding],
-        whole: bool,
+        whole: &Range<usize>,
         found: &mut Vec<Finding>,
     ) {
         let mut values = Vec::new();
@@ -192,10 +193,12 @@ impl Rules {
                 .flatten()
                 .filter(|outer| outer.passed_by(&value))
                 .peekable();
-            let public = whole
-                && passed.peek().is_some()
+            let public = passed.peek().is_some()
                 && passed.all(|outer| {
-                    outer.followed_by(&value, text)
+                    // The opening and closing quotes are on a complete line.
+                    whole.start < outer.span.start
+                        && outer.span.end < whole.end
+                        && outer.followed_by(&value, text)
                         && quotes
                             .get_or_insert_with(|| Quotes::new(text))
                             .close(text, &outer.span)
