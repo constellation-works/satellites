@@ -98,11 +98,17 @@ pub enum Error {
     },
     /// No ancestor of a path exists, so nothing can be resolved or created
     /// under it.
+    ///
+    /// Also returned for a relative glob rule given to
+    /// [`rule::expand`](crate::rule::expand) or
+    /// [`rule::expand_each`](crate::rule::expand_each), even when its prefix
+    /// exists below the working directory: the crate resolves nothing against
+    /// that directory.
     #[error("{what} `{}` has no existing ancestor", path.display())]
     NoAncestor {
         /// What the path is: "glob root" or "write root".
         what: &'static str,
-        /// The path.
+        /// The path, or a relative rule as it was given.
         path: PathBuf,
     },
     /// A path that had to exist did not resolve to a physical location.

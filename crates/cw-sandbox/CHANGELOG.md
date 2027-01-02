@@ -2,12 +2,31 @@
 
 ## Unreleased
 
+### Newly refused
+
+- `rule::expand` and `rule::expand_each` return `Error::NoAncestor` for every
+  relative rule, including one whose prefix exists below the working directory and used to expand.
+  `bwrap::Rules::expand` refuses a relative rule that needs expansion (one with a wildcard other
+  than a trailing `/**`) the same way.
+- `broker::Server::bind` returns `Error::Limits` for a zero
+  `broker::Limits::operation`.
+
 ### Added
 
 - `broker::Handler::watcher_failed` is told once, with the peer's pid and the `io::Error`, when a
   worker closes a connection because its cancellation watcher pipe or thread could not be started.
   Its default ignores it. A defaulted trait method follows `Handler::accept_failed` and avoids a
   breaking change to the exhaustive `Closed` enum while preserving the structured `io::Error`.
+
+### Changed
+
+- `seatbelt::Profile::read_boundary` keeps a denied directory closed inside a broader readable
+  one. A readable directory deeper inside the denied one is still re-allowed.
+- The rule `/**` names the filesystem root in `bwrap::Rules` and in
+  `landlock::Boundary::read_exclusions`. `bwrap::Rules` used to read it as an empty path, so
+  `/**` gave no writable root. It now makes the root writable, and `!/**` holds it read-only.
+- A broker that cannot start a call's cancellation watcher closes the connection without calling
+  the handler. The watcher now needs a pipe for each call.
 
 ### Fixed
 
@@ -17,6 +36,12 @@
   dropped rather than reported as `Closed::HandlerPanicked`.
 - `broker::Limits::anchor_wait` and `broker::Limits::request` accept any duration, up to
   `Duration::MAX`. Shorter waits end when they did before.
+- A broker reply is sent when the handler returns. It no longer waits for the cancellation
+  watcher's 50 ms poll.
+- A `Grant::WriteTree` extra grant on a file, carved by a read restriction, compiles to
+  `Grant::WriteOnlyFile`.
+- A grant carved from an enumerated one stays enumerated. An enumerated read tree that vanishes
+  after it was carved is skipped instead of failing.
 
 ## 0.2.1
 
