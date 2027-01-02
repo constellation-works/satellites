@@ -187,7 +187,9 @@ the kernel, never from anything the child says.
 
 For tests that call the broker from the test process itself, enable
 `test-support` in `[dev-dependencies]` and use
-`Anchor::for_ancestor(std::process::id())`. On Linux and macOS this admits the
+`Anchor::for_ancestor(std::process::id())`. The same feature adds
+`Server::wait_idle` to wait with a deadline until no connection holds an
+admitted place. On Linux and macOS `Anchor::for_ancestor` admits the
 named process and its descendants, subject to the usual user and process
 identity checks. Ancestry is weaker than Linux pid namespace confinement.
 The feature is off by default. Cargo can unify features across dependencies,

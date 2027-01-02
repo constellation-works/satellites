@@ -1616,6 +1616,12 @@ fn watcher_failure_child() {
             .handler
             .watcher_failed_panics
             .store(panic_in_callback, Ordering::SeqCst);
+        // Wait until the previous worker has dropped its stream, peer
+        // (pidfd on Linux), anchor, and admitted place.
+        assert!(
+            running.server.wait_idle(SETTLE),
+            "timed out waiting for server to become idle before round {round}"
+        );
         let free_before = take_all_descriptors().len();
         assert!(
             free_before >= 4,
@@ -1651,6 +1657,13 @@ fn watcher_failure_child() {
         let answer = reply(&mut failing);
         drop(held);
         assert_eq!(answer, "closed", "round {round}");
+
+        // Wait until the worker has dropped the failing connection and given
+        // its admitted place back before sending the next request.
+        assert!(
+            running.server.wait_idle(SETTLE),
+            "timed out waiting for server to become idle after round {round}"
+        );
 
         let after = format!("after-{round}");
         assert_eq!(ask(socket, after.as_bytes()), format!("echo:{after}"));

@@ -109,6 +109,8 @@ impl Server {
     /// Admit nobody from now on: the sandbox could not be identified.
     pub fn refuse_all(&self);
     pub fn socket(&self) -> &Path;
+    #[cfg(feature = "test-support")]
+    pub fn wait_idle(&self, timeout: Duration) -> bool;
     pub fn shutdown(self) -> Result<(), Error>;
 }
 
@@ -157,7 +159,7 @@ impl ExchangeError {
 
 - **The server owns its run socket.** `Server::bind` takes the `RunSocket`, as Orbit's broker owns its directory, so one drop stops the listener and removes the directory, and no order between two drops can leave a socket behind.
 - **`Anchor` is opaque.** The platform determines the check that `for_sandbox` uses.
-- **Tests can anchor to their own process.** The off-by-default `test-support` feature adds `for_ancestor`. On Linux and macOS it records the process start key and accepts that process or a peer whose checked parent chain reaches it. An unavailable key or unsupported platform gives `Error::Anchor`. User checks, Linux peer pinning and reauthentication still apply. Ancestry is weaker than Linux pid namespace confinement. Use the feature only in dev-dependencies and check the production graph for accidental feature unification.
+- **Tests can anchor to their own process.** The off-by-default `test-support` feature adds `for_ancestor` and `Server::wait_idle`. On Linux and macOS `for_ancestor` records the process start key and accepts that process or a peer whose checked parent chain reaches it. An unavailable key or unsupported platform gives `Error::Anchor`. User checks, Linux peer pinning and reauthentication still apply. Ancestry is weaker than Linux pid namespace confinement. `Server::wait_idle` waits with a deadline until no connection holds an admitted place (after normal worker handling drops the stream, peer and anchor; it does not wait for a refused `Busy` write on the accept thread). Use the feature only in dev-dependencies and check the production graph for accidental feature unification.
 - **`Server::refuse_all`.** Orbit closes its anchor slot when the sandbox cannot be identified, so peers waiting for an anchor are closed at once and not after the anchor wait. The caller needs the same act. It does not reach back: a connection admitted under an anchor set earlier keeps that anchor and is served if it still passes the second check.
 - **A sweep and a removal report.** `sweep_orphaned` returns a `Sweep`, and `RunSocket::remove` and `Server::shutdown` return a `Result`, because the crate logs nothing and section 8 gives each of them something to leave in place.
 - **`Closed::HandlerPanicked`.** See section 8.
