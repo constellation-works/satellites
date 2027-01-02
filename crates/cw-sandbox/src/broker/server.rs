@@ -47,10 +47,10 @@ pub enum Closed {
         /// What the check found.
         reason: String,
     },
-    /// The peer sent no complete request before the request deadline, or
-    /// closed first. On macOS this is also what a peer that closed before a
-    /// worker read its request is reported as, even if the request was
-    /// whole: the kernel refuses the read's timeout on such a socket.
+    /// The peer sent no complete request before the request deadline, or its
+    /// request read failed. On macOS, a peer already closed when the server
+    /// accepts it may fail the read-timeout setup and be closed without a
+    /// report (see [`Handler::closed`]).
     IncompleteRequest {
         /// The peer's pid.
         pid: u32,

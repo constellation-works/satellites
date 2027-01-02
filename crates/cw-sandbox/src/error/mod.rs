@@ -133,7 +133,8 @@ pub enum Error {
     /// as given is refused.
     #[error("{what} `{}` is not an absolute path", path.display())]
     Relative {
-        /// What the path is: "read root", "read deny", "write root".
+        /// What kind of path it was, for example "read root", "read deny"
+        /// or "write root".
         what: &'static str,
         /// The path as given.
         path: PathBuf,
