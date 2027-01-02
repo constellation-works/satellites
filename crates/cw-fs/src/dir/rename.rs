@@ -1,4 +1,4 @@
-//! Renaming to a name that must be free, using `error` and `sync`.
+//! Renaming without replacing a name, using `error` and `sync`.
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +44,10 @@ pub enum RenameError {
 
 /// Rename the directory `from` to `to`, atomically, where nothing of that
 /// name exists yet. It never replaces anything: not a file, not an empty
-/// directory, not a symbolic link, dangling or not.
+/// directory, not a symbolic link, dangling or not. The one exception is
+/// macOS, where a `to` that names `from` itself is not refused and the path
+/// stays as it is. The parent is still synced, so a failed sync is
+/// [`RenameError::Unsynced`].
 ///
 /// The check and the rename are one system call (`renameat2` with
 /// `RENAME_NOREPLACE` on Linux, `renameatx_np` with `RENAME_EXCL` on macOS),

@@ -80,6 +80,21 @@ fn a_taken_name_is_refused_and_nothing_changes() -> TestResult {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_source_itself_is_a_taken_name() -> TestResult {
+    let (_root, from) = prepared()?;
+    let source = inode(&from)?;
+    let result = rename_new(&from, &from);
+    assert!(
+        matches!(&result, Err(RenameError::Occupied { path }) if *path == from),
+        "{result:?}"
+    );
+    assert_eq!(inode(&from)?, source);
+    assert_eq!(fs::read(from.join("value"))?, b"new");
+    Ok(())
+}
+
 #[test]
 fn another_failure_is_not_a_taken_name_or_a_missing_feature() -> TestResult {
     let (root, from) = prepared()?;
