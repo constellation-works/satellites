@@ -565,7 +565,8 @@ class DownstreamTest(unittest.TestCase):
             entries,
         )
 
-    def run_script(self, *command):
+    def run_script(self, *command, scratch_dir=None):
+        scratch_options = [] if scratch_dir is None else ["--scratch-dir", scratch_dir]
         return subprocess.run(
             [
                 sys.executable,
@@ -574,6 +575,7 @@ class DownstreamTest(unittest.TestCase):
                 SCRIPT,
                 "--target-dir",
                 ROOT / "target" / "downstream-test",
+                *scratch_options,
                 self.checkout,
                 *command,
             ],
@@ -1043,6 +1045,60 @@ class DownstreamTest(unittest.TestCase):
         self.assertEqual(list(caller_home.iterdir()), [])
         self.assertEqual(list(caller_xdg.iterdir()), [])
         self.assertEqual(list(caller_tmp.iterdir()), [])
+
+    def test_scratch_dir_holds_the_clone_and_the_command_keeps_its_tmpdir(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        scratch = self.temp_root / "scratch"
+        scratch.mkdir()
+        probe = (
+            "import json, os; print(json.dumps({"
+            "'cwd': os.getcwd(), 'TMPDIR': os.environ.get('TMPDIR')}))"
+        )
+        done = self.run_script(sys.executable, "-c", probe, scratch_dir=scratch)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        seen = json.loads(done.stdout.splitlines()[-1])
+        clone = Path(seen["cwd"])
+        # The clone sits in downstream-*/checkout under the named directory.
+        self.assertEqual(clone.name, "checkout")
+        self.assertEqual(clone.parent.parent, scratch.resolve())
+        self.assertEqual(seen["TMPDIR"], str(self.env_root / "tmp"))
+        # The clone is gone afterwards; the named directory stays.
+        self.assertTrue(scratch.is_dir())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_scratch_dir_is_emptied_when_the_command_fails(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        scratch = self.temp_root / "scratch"
+        scratch.mkdir()
+        done = self.run_script(sys.executable, "-c", "raise SystemExit(3)", scratch_dir=scratch)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertTrue(scratch.is_dir())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_scratch_dir_is_emptied_when_the_script_is_interrupted(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        scratch = self.temp_root / "scratch"
+        scratch.mkdir()
+        # The command's parent is the script, so this interrupts the wait for it.
+        interrupt = "import os, signal; os.kill(os.getppid(), signal.SIGINT)"
+        done = self.run_script(sys.executable, "-c", interrupt, scratch_dir=scratch)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("KeyboardInterrupt", done.stderr)
+        self.assertTrue(scratch.is_dir())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_a_missing_scratch_dir_is_refused_before_anything_runs(self):
+        self.program('cw-base = "=0.1.0"', WORKS)
+        missing = self.temp_root / "missing"
+        before = self.state()
+        done = self.run_script(
+            sys.executable, "-c", 'print("downstream command ran")', scratch_dir=missing
+        )
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("not an existing directory", done.stderr)
+        self.assertNotIn("downstream command ran", done.stdout)
+        self.assertFalse(missing.exists())
+        self.assertEqual(self.state(), before)
 
     def test_cache_seeder_enforces_checksums_and_rejects_tampered_or_linked_cache(self):
         # Verify the class-seeded vendor carries real package + per-file SHA-256 metadata.

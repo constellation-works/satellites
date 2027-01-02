@@ -87,6 +87,21 @@ For another command, such as the program's own gates, call
 `python3 -I scripts/downstream.py <path> make ci`. It exits 2 if preparation fails, including
 when a matching package resolves to a different source or path.
 
+By default the clone goes under the system temporary directory (`$TMPDIR`, such as `/tmp` or
+`/private/tmp`). Pass `--scratch-dir <dir>` when the program runs a sandbox in its tests, such as
+one built on `cw-sandbox`: sandbox profiles treat the temporary directories specially, so a clone
+there can fail tests for a reason that has nothing to do with the crates. `<dir>` must already
+exist and should lie outside the temporary directories. The clone's own temporary directory is
+made inside it and removed afterwards, and `<dir>` stays. Keep `--target-dir` out of the temporary
+directories too. The command keeps the caller's `TMPDIR`, so no `env -u TMPDIR` wrapper is needed:
+
+```sh
+mkdir -p ~/downstream
+python3 -I scripts/downstream.py --scratch-dir ~/downstream --target-dir ~/downstream/target <path> make ci
+```
+
+`make downstream` does not pass `--scratch-dir`; call the script directly for this.
+
 The Linux release checks on stable Rust are:
 
 - `sh scripts/semver.sh` runs cargo-semver-checks 0.52.0 with no explicit baseline version.
