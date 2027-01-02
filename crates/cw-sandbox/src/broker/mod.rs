@@ -19,17 +19,21 @@
 //!
 //! What happens to a connection, in order:
 //!
-//! 1. The socket's read and write timeouts are set. On failure it is closed.
+//! 1. The socket's blocking mode and its read and write timeouts are set. On
+//!    failure it is closed, and the handler is not told.
 //! 2. The server waits for the anchor, up to [`Limits::anchor_wait`].
 //!    Without one the connection is closed ([`Closed::NoAnchor`]).
 //! 3. The peer is authenticated against the anchor. A peer that fails is
 //!    closed ([`Closed::Unauthenticated`]) and learns nothing.
 //! 4. The connection is admitted if there is room, or answered with the
 //!    handler's bytes for [`Refusal::Busy`] without its request being read.
-//! 5. A worker reads one frame against a deadline that starts when it takes
-//!    the connection. A frame over the cap is answered with the handler's
-//!    bytes for [`Refusal::TooLarge`]; an incomplete or late one is closed
-//!    ([`Closed::IncompleteRequest`]).
+//!    A connection the queue cannot take is closed, and the handler is not
+//!    told.
+//! 5. A worker takes the connection. If the server has stopped, it is closed
+//!    and the handler is not told. Otherwise the worker reads one frame against
+//!    a deadline that starts when it takes the connection. A frame over the cap
+//!    is answered with the handler's bytes for [`Refusal::TooLarge`]; an
+//!    incomplete or late one is closed ([`Closed::IncompleteRequest`]).
 //! 6. The peer is authenticated again. A peer that changed is closed
 //!    ([`Closed::PeerChanged`]).
 //! 7. A cancellation watcher pipe and thread are started. On failure the

@@ -32,6 +32,11 @@
   `/**` gave no writable root. It now makes the root writable, and `!/**` holds it read-only.
 - A broker that cannot start a call's cancellation watcher closes the connection without calling
   the handler. The watcher now needs a pipe for each call.
+- `broker::Handler::closed` is documented as told of each connection closed without an answer,
+  except a watcher that could not start (`Handler::watcher_failed`) and three closes no method is
+  told of: a connection whose blocking mode or timeouts could not be set, a connection the queue
+  could not take, and a queued connection still waiting when the server stops. Those three were
+  never reported, and the docs now say so. No behavior changes.
 
 ### Fixed
 

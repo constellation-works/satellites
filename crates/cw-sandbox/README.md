@@ -399,6 +399,14 @@ The broker makes these guarantees with `Anchor::for_sandbox`.
 - **A peer that cannot be placed is closed.** A failed query, a missing kernel
   facility and an anchor that was never set all end the same way: the connection is
   closed with no reply, so nothing shows whether the socket belongs to a live run.
+- **What the handler hears of a close.** `Handler::closed` is told of each connection
+  closed without an answer, except a cancellation watcher that could not start, which
+  goes to `Handler::watcher_failed`, and three closes that no method is told of: a
+  connection whose blocking mode or read or write timeout could not be set, one the
+  queue could not take, and one still queued when the server stops. On macOS a peer
+  that has already closed when the server accepts it can be one of the first kind,
+  while one that closes before a worker reads its request is reported as
+  `Closed::IncompleteRequest`.
 - **The peer is checked twice.** Once when it connects and again after its request
   was read, just before the handler runs. A peer that exited or was replaced in
   between is closed without an answer, even if another process kept its connection.
