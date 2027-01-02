@@ -28,12 +28,15 @@ enum Command {
 enum TallyError {
     #[error("cannot add zero")]
     Zero,
+    #[error("adding {amount} to {current} passes the largest tally")]
+    Overflow { current: u64, amount: u64 },
 }
 
 impl From<TallyError> for Error {
     fn from(error: TallyError) -> Self {
         match &error {
             TallyError::Zero => Error::new(Kind::Usage, "tally_zero", error),
+            TallyError::Overflow { .. } => Error::new(Kind::Refused, "tally_overflow", error),
         }
     }
 }
@@ -62,8 +65,13 @@ impl App for Tally {
         match command {
             Command::Add(0) => Err(TallyError::Zero),
             Command::Add(amount) => {
-                *tally = tally.saturating_add(amount);
-                Ok(*tally)
+                // Refused before the write: the tally keeps its value.
+                let next = tally.checked_add(amount).ok_or(TallyError::Overflow {
+                    current: *tally,
+                    amount,
+                })?;
+                *tally = next;
+                Ok(next)
             }
             Command::Show => Ok(*tally),
         }
