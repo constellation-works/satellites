@@ -689,6 +689,22 @@ In a project of your own, add what the four use and copy the files to `examples/
 cargo add cw-sandbox cw-supervise
 ```
 
+## Moving from 0.2
+
+Code that compiles with 0.2 compiles with 0.3. Three things can behave differently at run time:
+
+- **Relative rules are refused.** `rule::expand` and `rule::expand_each` return
+  `Error::NoAncestor`; `bwrap::Rules::expand`, `bwrap::write_grants` and
+  `bwrap::prepare_write_grants` return `Error::Relative`. Join a rule to an absolute directory
+  before passing it, and keep a leading `!` in front of the joined path.
+- **`/**` is the whole filesystem** in `bwrap::Rules`. It used to grant nothing there. Check a
+  rule list that can contain it.
+- **A readable directory no longer opens a denied one inside it** in
+  `seatbelt::Profile::read_boundary`. Name the inner directory as readable to open it.
+
+`Limits::operation` must not be zero. `Handler::watcher_failed` is new and has a default, so a
+handler need not change.
+
 ## Moving from 0.1
 
 The broker's types changed after 0.1 in ways that need an edit before a caller compiles.
